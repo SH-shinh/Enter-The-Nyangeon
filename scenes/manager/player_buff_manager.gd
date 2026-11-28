@@ -28,6 +28,13 @@ func _host_refresh() -> void:
 
 func _flush_host_refresh() -> void:
 	_refresh_queued = false
+	# skip deferred refresh once manager or player leaves the scene tree
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
+	if body == null or not is_instance_valid(body) or not body.is_inside_tree() or body.is_queued_for_deletion():
+		return
+	if PlayerData.player == null or not is_instance_valid(PlayerData.player):
+		return
 	PlayerData.update_player_ability()
 
 func _can_apply() -> bool:
