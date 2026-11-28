@@ -53,7 +53,10 @@ func add_poison_ring():
 		ring = ins
 
 func update_poison_damage():
-	poison_damage = max(1, player.stats.bullet_damage * player.stats.equip_damage * damage_mult)
+	var current_player := player
+	if current_player == null or current_player.get("stats") == null:
+		return
+	poison_damage = max(1, current_player.stats.bullet_damage * current_player.stats.equip_damage * damage_mult)
 
 func _on_equip():
 	now_cd = poison_cd

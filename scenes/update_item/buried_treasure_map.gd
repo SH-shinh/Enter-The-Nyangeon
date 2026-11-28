@@ -16,7 +16,10 @@ func _on_player_reset():
 # 幸运→暴击率写回管线字段，而非直接改 stats.critical_luck；这样未封顶总量仍供
 # Hasumi PS1/PS3 等溢出消费方使用，判定值则继续受 PlayerData 的 101 上限约束。
 func luck_count():
-	var new_luck_add: int = max(0, round(player.stats.luck * 0.3))
+	var current_player := player
+	if current_player == null or current_player.get("stats") == null:
+		return
+	var new_luck_add: int = max(0, round(current_player.stats.luck * 0.3))
 	if new_luck_add == luck_add:
 		return
 	PlayerData.critical_luck_add -= luck_add
