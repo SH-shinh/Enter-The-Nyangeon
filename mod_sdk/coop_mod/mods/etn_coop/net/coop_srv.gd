@@ -26,22 +26,33 @@ var _state: int = 0  # 0=idle 1=connecting 2=requesting 3=done 4=failed
 var _endpoint: int = 0
 var _domain: String = ""
 var _service: String = DEFAULT_SERVICE
+var _timeout_msec: int = CONNECT_TIMEOUT_MSEC
 var _deadline_msec: int = 0
 var _body: String = ""
 var _result: Dictionary = {"ok": false, "host": "", "port": 0, "error": "idle"}
 
 
 ## 开始解析。domain 为玩家填写的域名（不要带端口）。
+## use_cache=false 用于「端口直连失败后的回退」：必须绕过缓存重新查询，否则旧记录会再失败一次。
 func start(
-	domain: String, service: String = DEFAULT_SERVICE, timeout_msec: int = CONNECT_TIMEOUT_MSEC
+	domain: String,
+	service: String = DEFAULT_SERVICE,
+	timeout_msec: int = CONNECT_TIMEOUT_MSEC,
+	use_cache: bool = true,
 ) -> void:
 	_domain = domain.strip_edges().trim_suffix(".")
 	_service = service if service != "" else DEFAULT_SERVICE
-	_deadline_msec = Time.get_ticks_msec() + maxi(1000, timeout_msec)
+	_timeout_msec = maxi(1000, timeout_msec)
+	# 不在这里计时：场景/项目加载期间可能隔很久才第一次 poll，
+	# 那段耗时不该算进 DNS 超时。首次 poll 时再起算。
+	_deadline_msec = 0
+	if _client != null:
+		_client.close()
+		_client = null
 
 	var cache_key: String = _service + "." + _domain
 	var cached = _cache.get(cache_key, null)
-	if cached is Dictionary and int(cached.get("expires", 0)) > Time.get_ticks_msec():
+	if use_cache and cached is Dictionary and int(cached.get("expires", 0)) > Time.get_ticks_msec():
 		_result = {
 			"ok": true, "host": str(cached["host"]), "port": int(cached["port"]), "error": ""
 		}
@@ -61,6 +72,8 @@ func poll() -> bool:
 		return true
 	if _state == 0:
 		return true
+	if _deadline_msec == 0:
+		_deadline_msec = Time.get_ticks_msec() + _timeout_msec
 	if Time.get_ticks_msec() > _deadline_msec:
 		_fail("timeout")
 		return true
@@ -103,12 +116,16 @@ func poll() -> bool:
 			if chunk.size() > 0:
 				_body += chunk.get_string_from_utf8()
 				var total_length: int = _client.get_response_body_length()
-				if total_length > 0 and _body.length() >= total_length:
+				if total_length > 0 and _body.to_utf8_buffer().size() >= total_length:
 					_parse_answer(_body)
-			elif _body.is_empty():
-				_fail("empty body")
-			else:
-				_parse_answer(_body)
+			elif not _body.is_empty():
+				# 本帧没有新 chunk 但 body 已有内容：服务端可能用 chunked/未知长度，
+				# 状态会长期停在 BODY 不切走；body 看起来收全（以 } 收尾）就解析，
+				# 避免空等直到超时。半包时继续等下一次 chunk。
+				if _body.strip_edges().ends_with("}"):
+					_parse_answer(_body)
+			# body 仍为空：只说明数据还没到，继续等（_deadline_msec 兜底），
+			# 不能在这里判失败，否则慢网/分片响应会被误判成 empty body。
 		HTTPClient.STATUS_DISCONNECTED:
 			# 服务端可能读完 body 就关连接（HTTP/1.0 或 Connection: close），
 			# 这时必须先解析已累积的 body，不能直接换端点。
@@ -141,6 +158,10 @@ func _open_endpoint() -> void:
 
 
 func _try_next_endpoint() -> void:
+	# 换端点前先释放旧连接，否则失败的 HTTPClient 会一直占着 socket。
+	if _client != null:
+		_client.close()
+		_client = null
 	_endpoint += 1
 	if _endpoint >= DOH_ENDPOINTS.size():
 		_fail("all endpoints failed")
@@ -150,20 +171,33 @@ func _try_next_endpoint() -> void:
 	_open_endpoint()
 
 
+## 响应无效（非法 JSON/结构）→ 还有端点就换，否则终态失败。
+## 「无记录」是合法结果，走 _fail 而不是重试另一个端点。
+func _retry_or_fail(reason: String) -> void:
+	if _endpoint + 1 < DOH_ENDPOINTS.size():
+		_try_next_endpoint()
+	else:
+		_fail(reason)
+
+
 func _fail(reason: String) -> void:
 	_result = {"ok": false, "host": "", "port": 0, "error": reason}
 	_state = 4
 	if _client != null:
 		_client.close()
+		_client = null
 
 
 func _parse_answer(text: String) -> void:
 	var data = JSON.parse_string(text)
 	if not (data is Dictionary):
-		_fail("invalid json")
+		_retry_or_fail("invalid json")
 		return
 	var answers = data.get("Answer", [])
-	if not (answers is Array) or answers.is_empty():
+	if not (answers is Array):
+		_retry_or_fail("invalid answer")
+		return
+	if answers.is_empty():
 		_fail("no answer")
 		return
 
@@ -215,3 +249,4 @@ func _parse_answer(text: String) -> void:
 	_state = 3
 	if _client != null:
 		_client.close()
+		_client = null
