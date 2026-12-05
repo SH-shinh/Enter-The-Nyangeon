@@ -33,6 +33,14 @@ const MAX_QUEUED_BYTES: int = 16 * 1024 * 1024
 # 连续发送失败达到该次数即判定中继链路已坏：WS 出缓冲满时 send() 会直接失败，
 # 而引擎不会重试 → 可靠 RPC 静默丢失 → 两端状态永久分叉。宁可不丢不报，也不能静默。
 const MAX_SEND_FAILS: int = 32
+# SRV 发现（PR 提案）：玩家只填域名、不填端口时，先查 _etn._tcp.<域名>
+# 拿 host:port；查不到就回退到原地址（Godot 默认端口），完全向后兼容。
+const SRV_ENABLED: bool = true
+const SRV_DIAG: bool = false  # 排查 SRV/DNS 问题时置 true
+# 明文 ws 用 _etn._tcp，TLS 的 wss 用 _etns._tcp（记录名本身就表达传输方式）
+const SRV_SERVICE: String = "_etn._tcp"
+const SRV_SERVICE_TLS: String = "_etns._tcp"
+const SrvResolverScript := preload("res://mods/etn_coop/net/coop_srv.gd")
 
 var _ws := WebSocketPeer.new()
 var _unique_id: int = 0
@@ -57,8 +65,12 @@ var _pending_name: String = ""
 var _pending_room_code: String = ""
 var _pending_token: String = ""
 var _action_sent: bool = false
-var _admitted: Dictionary = {}          # peer_id -> true（已 emit 过 peer_connected，防重复接入）
+var _admitted: Dictionary = {}  # peer_id -> true（已 emit 过 peer_connected，防重复接入）
 var _relay_debug: bool = OS.is_debug_build()
+# SRV 解析状态（非空表示正在解析，解析完成前不碰 WebSocket）
+var _srv = null
+var _srv_url: String = ""
+var _srv_scheme: String = "ws"
 # 发送失败诊断：WebSocket 出缓冲满等导致 send() 失败时计数（不再静默当作成功）
 var send_fail_count: int = 0
 var _send_fail_warn_msec: int = 0
@@ -90,14 +102,16 @@ func create_relay_host(url: String, player_name: String, token: String = "") -> 
 	_action_sent = false
 	_connect_started_msec = Time.get_ticks_msec()
 	_status = MultiplayerPeer.CONNECTION_CONNECTING
-	var error := _ws.connect_to_url(url)
+	var error := _start_relay_connect(url)
 	if error != OK:
 		_status = MultiplayerPeer.CONNECTION_DISCONNECTED
 		_connect_started_msec = 0
 	return error
 
 
-func join_relay_room(url: String, room_code: String, player_name: String, token: String = "") -> Error:
+func join_relay_room(
+	url: String, room_code: String, player_name: String, token: String = ""
+) -> Error:
 	_pending_action = "join"
 	_pending_name = player_name
 	_pending_room_code = room_code
@@ -105,7 +119,7 @@ func join_relay_room(url: String, room_code: String, player_name: String, token:
 	_action_sent = false
 	_connect_started_msec = Time.get_ticks_msec()
 	_status = MultiplayerPeer.CONNECTION_CONNECTING
-	var error := _ws.connect_to_url(url)
+	var error := _start_relay_connect(url)
 	if error != OK:
 		_status = MultiplayerPeer.CONNECTION_DISCONNECTED
 		_connect_started_msec = 0
@@ -113,6 +127,41 @@ func join_relay_room(url: String, room_code: String, player_name: String, token:
 
 
 func _poll() -> void:
+	# --- SRV 解析阶段：解析完成前 WebSocket 还没创建，必须先于状态机处理 ---
+	if _srv != null:
+		if (
+			_connect_started_msec > 0
+			and Time.get_ticks_msec() - _connect_started_msec > CONNECT_TIMEOUT_MSEC
+		):
+			_srv = null
+			_connect_started_msec = 0
+			_status = MultiplayerPeer.CONNECTION_DISCONNECTED
+			relay_error.emit("Relay resolution timed out")
+			return
+		if not _srv.poll():
+			return
+		var resolved: Dictionary = _srv.result()
+		_srv = null
+		var fallback_url: String = _srv_url
+		_srv_url = ""
+		_connect_started_msec = Time.get_ticks_msec()
+		var connect_error: int
+		if bool(resolved.get("ok", false)):
+			# 关键：Godot 4.7 的 WebSocketPeer 用域名直连会在握手后立刻 RST，
+			# 因此先把 SRV target 解析成 IPv4 再连（中继不校验 Host）。
+			connect_error = _connect_ws(_srv_scheme, str(resolved["host"]), int(resolved["port"]))
+			if SRV_DIAG:
+				print("[etn_coop][srv] connect host=", resolved.get("host"), " port=", resolved.get("port"), " err=", connect_error)
+		else:
+			if SRV_DIAG:
+				print("[etn_coop][srv] lookup failed err=", resolved.get("error"), " fallback=", fallback_url)
+			connect_error = _ws.connect_to_url(fallback_url)
+		if connect_error != OK:
+			_status = MultiplayerPeer.CONNECTION_DISCONNECTED
+			_connect_started_msec = 0
+			relay_error.emit("Relay connection failed")
+			return
+
 	_ws.poll()
 	match _ws.get_ready_state():
 		WebSocketPeer.STATE_CLOSED:
@@ -124,7 +173,10 @@ func _poll() -> void:
 					relay_error.emit("Relay connection failed")
 			return
 		WebSocketPeer.STATE_CONNECTING:
-			if _connect_started_msec > 0 and Time.get_ticks_msec() - _connect_started_msec > CONNECT_TIMEOUT_MSEC:
+			if (
+				_connect_started_msec > 0
+				and Time.get_ticks_msec() - _connect_started_msec > CONNECT_TIMEOUT_MSEC
+			):
 				_connect_started_msec = 0
 				_status = MultiplayerPeer.CONNECTION_DISCONNECTED
 				relay_error.emit("Relay connection timed out")
@@ -146,22 +198,42 @@ func _poll() -> void:
 		# 发送建/入房控制帧即起算握手超时：覆盖「WS 已 open 但首个控制回复迟迟不来」的缺口
 		_join_handshake_started_msec = Time.get_ticks_msec()
 		if _pending_action == "create":
-			_ws.send_text(JSON.stringify({
-				"type": "create_room",
-				"player_name": _pending_name,
-				"token": _pending_token,
-				"ver": client_ver,
-				"proto": client_proto,
-			}))
+			(
+				_ws
+				. send_text(
+					(
+						JSON
+						. stringify(
+							{
+								"type": "create_room",
+								"player_name": _pending_name,
+								"token": _pending_token,
+								"ver": client_ver,
+								"proto": client_proto,
+							}
+						)
+					)
+				)
+			)
 		elif _pending_action == "join":
-			_ws.send_text(JSON.stringify({
-				"type": "join_room",
-				"room_code": _pending_room_code,
-				"player_name": _pending_name,
-				"token": _pending_token,
-				"ver": client_ver,
-				"proto": client_proto,
-			}))
+			(
+				_ws
+				. send_text(
+					(
+						JSON
+						. stringify(
+							{
+								"type": "join_room",
+								"room_code": _pending_room_code,
+								"player_name": _pending_name,
+								"token": _pending_token,
+								"ver": client_ver,
+								"proto": client_proto,
+							}
+						)
+					)
+				)
+			)
 		_pending_action = ""
 
 	# 分帧取包：把积压摊到多帧，避免"恢复那一帧一次性消化几百帧"的尖峰。
@@ -181,6 +253,84 @@ func _poll() -> void:
 	_flush_peer_events()
 
 
+# ---------------- SRV 发现 ----------------
+
+
+## 发起连接：地址没写端口且不是 IP 字面量时，先做一次 SRV 查询。
+## 查询失败/无记录会自动回退到原始地址，行为与原版完全一致。
+func _start_relay_connect(url: String) -> Error:
+	var info: Dictionary = _parse_relay_address(url)
+	if SRV_ENABLED and bool(info.get("need_srv", false)):
+		var resolver = SrvResolverScript.new()
+		_srv = resolver
+		_srv_url = url
+		var srv_scheme: String = str(info.get("scheme", "ws"))
+		_srv_scheme = srv_scheme
+		var service: String = SRV_SERVICE_TLS if srv_scheme == "wss" else SRV_SERVICE
+		if SRV_DIAG:
+			print("[etn_coop][srv] start domain=", info.get("host", ""), " service=", service)
+		_srv.start(str(info.get("host", "")), service, CONNECT_TIMEOUT_MSEC)
+		if _relay_debug:
+			print("[etn_coop][relay] resolving SRV for %s" % str(info.get("host", "")))
+		return OK
+	var scheme: String = str(info.get("scheme", "ws"))
+	var host: String = str(info.get("host", ""))
+	if host == "":
+		return _ws.connect_to_url(url)
+	return _connect_ws(scheme, host, int(info.get("port", 0)))
+
+
+## 连接 WebSocket：域名先解析成 IPv4 再连（Godot 域名直连会握手后 RST）。
+func _connect_ws(scheme: String, host: String, port: int) -> Error:
+	var target: String = host
+	if not host.is_valid_ip_address():
+		var resolved_ip: String = IP.resolve_hostname(host, IP.TYPE_IPV4)
+		if resolved_ip != "":
+			target = resolved_ip
+			if SRV_DIAG:
+				print("[etn_coop][srv] dns ", host, " -> ", target)
+		elif SRV_DIAG:
+			print("[etn_coop][srv] dns failed for ", host, "; trying hostname")
+	var port_part: String = (":%d" % port) if port > 0 else ""
+	return _ws.connect_to_url("%s://%s%s" % [scheme, target, port_part])
+
+
+## 解析玩家填写的地址：scheme / host / port / 是否需要 SRV。
+## 只处理 ws:// wss:// 前缀和 host[:port]；路径部分丢弃（中继不使用路径）。
+func _parse_relay_address(raw: String) -> Dictionary:
+	var text: String = raw.strip_edges()
+	var scheme: String = "ws"
+	if text.begins_with("wss://"):
+		scheme = "wss"
+		text = text.substr(6)
+	elif text.begins_with("ws://"):
+		scheme = "ws"
+		text = text.substr(5)
+	var slash: int = text.find("/")
+	if slash >= 0:
+		text = text.substr(0, slash)
+
+	var host: String = text
+	var port: int = 0
+	if text.begins_with("["):
+		# IPv6 字面量：[::1] 或 [::1]:7716
+		var close_bracket: int = text.find("]")
+		if close_bracket > 0:
+			host = text.substr(0, close_bracket + 1)
+			if text.length() > close_bracket + 1 and text[close_bracket + 1] == ":":
+				port = int(text.substr(close_bracket + 2))
+	else:
+		var colon: int = text.rfind(":")
+		if colon > 0:
+			host = text.substr(0, colon)
+			port = int(text.substr(colon + 1))
+
+	var need_srv: bool = (
+		port <= 0 and host != "" and host != "localhost" and not host.is_valid_ip_address()
+	)
+	return {"scheme": scheme, "host": host, "port": port, "need_srv": need_srv}
+
+
 func _flush_peer_events() -> void:
 	# 同一次 poll 可包含旧连接断开及同 ID 重连：先移除旧身份，再接入新身份。
 	for peer_id in _peers_to_disconnect:
@@ -193,6 +343,7 @@ func _flush_peer_events() -> void:
 				print("[etn_coop][relay] admit peer=%d" % peer_id)
 			emit_signal("peer_connected", peer_id)
 	_peers_to_connect.clear()
+
 
 # 服务端带宽预算（KiB/s 与 Mbps）：只声明一次，变化时发信号。老服务端不带字段 → 保持 0。
 func _read_link_budget(data: Dictionary) -> void:
@@ -275,13 +426,18 @@ func _on_control(text: String) -> void:
 			var disconnected_peer_id := int(data.get("peer_id", 0))
 			_known_peers.erase(disconnected_peer_id)
 			# SceneMultiplayer 会在 _poll 返回后才取包；不能先移除 sender 再交付旧包。
-			_incoming = _incoming.filter(func(packet): return int(packet.peer) != disconnected_peer_id)
+			_incoming = _incoming.filter(
+				func(packet): return int(packet.peer) != disconnected_peer_id
+			)
 			# filter 重建了整表：字节记账必须重算，否则会一直偏大直至误触发上限。
 			_incoming_bytes = 0
 			for q in _incoming:
 				_incoming_bytes += (q["data"] as PackedByteArray).size()
 			_peers_to_connect.erase(disconnected_peer_id)
-			if _admitted.has(disconnected_peer_id) and not _peers_to_disconnect.has(disconnected_peer_id):
+			if (
+				_admitted.has(disconnected_peer_id)
+				and not _peers_to_disconnect.has(disconnected_peer_id)
+			):
 				_peers_to_disconnect.append(disconnected_peer_id)
 			_admitted.erase(disconnected_peer_id)
 			if disconnected_peer_id == 1 and _unique_id != 1:
@@ -312,25 +468,41 @@ func _on_data(packet: PackedByteArray) -> void:
 	# 队列封顶：丢最旧、保最新。超限说明本机已严重落后，此时只有最新数据有意义；
 	# 丢旧包而不是拒收新包，避免"越卡越只拿到旧状态"。不断链——中继上断链会走掉线重连流程，体感更差。
 	var dropped_now: int = 0
-	while not _incoming.is_empty() and (
+	while (
+		not _incoming.is_empty()
+		and (
 			_incoming.size() >= MAX_QUEUED_PACKETS
-			or _incoming_bytes + payload.size() > MAX_QUEUED_BYTES):
+			or _incoming_bytes + payload.size() > MAX_QUEUED_BYTES
+		)
+	):
 		var dropped_packet: Dictionary = _incoming.pop_front()
-		_incoming_bytes = maxi(0, _incoming_bytes - (dropped_packet["data"] as PackedByteArray).size())
+		_incoming_bytes = maxi(
+			0, _incoming_bytes - (dropped_packet["data"] as PackedByteArray).size()
+		)
 		_overload_dropped += 1
 		dropped_now += 1
 	if dropped_now > 0:
 		var warn_now: int = Time.get_ticks_msec()
 		if warn_now - _overload_warn_msec > 5000:
 			_overload_warn_msec = warn_now
-			push_warning("[etn_coop][relay] incoming queue overload dropped=%d backlog=%d" % [_overload_dropped, _incoming.size()])
-	_incoming.append({
-		"data": payload,
-		"peer": source,
-		"channel": 0,
-		"mode": MultiplayerPeer.TRANSFER_MODE_RELIABLE,
-		"t": Time.get_ticks_msec(),
-	})
+			push_warning(
+				(
+					"[etn_coop][relay] incoming queue overload dropped=%d backlog=%d"
+					% [_overload_dropped, _incoming.size()]
+				)
+			)
+	(
+		_incoming
+		. append(
+			{
+				"data": payload,
+				"peer": source,
+				"channel": 0,
+				"mode": MultiplayerPeer.TRANSFER_MODE_RELIABLE,
+				"t": Time.get_ticks_msec(),
+			}
+		)
+	)
 	_incoming_bytes += payload.size()
 
 
@@ -387,10 +559,17 @@ func _put_packet_script(p_buffer: PackedByteArray) -> Error:
 		var now: int = Time.get_ticks_msec()
 		if now - _send_fail_warn_msec > 5000:
 			_send_fail_warn_msec = now
-			push_warning("[etn_coop][relay] send failed err=%d total=%d streak=%d" % [err, send_fail_count, _send_fail_streak])
+			push_warning(
+				(
+					"[etn_coop][relay] send failed err=%d total=%d streak=%d"
+					% [err, send_fail_count, _send_fail_streak]
+				)
+			)
 		# 连续失败 = 链路已坏：升级为会话错误交给上层重连，避免可靠 RPC 被静默吞掉。
 		if _send_fail_streak >= MAX_SEND_FAILS:
-			relay_error.emit("Relay send failed %d times in a row; reconnecting" % _send_fail_streak)
+			relay_error.emit(
+				"Relay send failed %d times in a row; reconnecting" % _send_fail_streak
+			)
 			_close()
 	else:
 		_send_fail_streak = 0
@@ -467,6 +646,11 @@ func _set_refuse_new_connections(p_enable: bool) -> void:
 
 
 func _close() -> void:
+	# SRV 解析中途取消：丢掉解析器，避免解析完成后又发起连接
+	if _srv != null:
+		_srv = null
+		_srv_url = ""
+		_connect_started_msec = 0
 	# 主动离开：先发 leave_room，让中继立即 remove_peer。否则要等 TCP FIN / 心跳超时，
 	# 期间重复点加入会被中继当作新成员反复分配 peer_id、排到后面。
 	if _status == MultiplayerPeer.CONNECTION_CONNECTED:
