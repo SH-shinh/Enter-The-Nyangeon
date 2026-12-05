@@ -103,11 +103,11 @@ test_room.tscn     (Node2D, test_room.gd)  ← 沙盒/测试房（从 menu 进�
 
 | CSV | Languages / 语言 |
 |---|---|
-| `ETN_localization.csv` | zh_CN, en, pt, vi_VN |
-| `ETN_item_localization.csv` | zh_CN, en, pt, vi_VN |
-| `ETN_player_localization.csv` | zh_CN, en, pt, vi_VN |
-| `ETN_shop_localization.csv` | zh_CN, en, pt, vi_VN |
-| `ETN_support_localization.csv` | zh_CN, en, pt, vi_VN |
+| `ETN_localization.csv` | zh_CN, en, pt, vi_VN, ja, ko, ru |
+| `ETN_item_localization.csv` | zh_CN, en, pt, vi_VN, ja, ko, ru |
+| `ETN_player_localization.csv` | zh_CN, en, pt, vi_VN, ja, ko, ru |
+| `ETN_shop_localization.csv` | zh_CN, en, pt, vi_VN, ja, ko, ru |
+| `ETN_support_localization.csv` | zh_CN, en, pt, vi_VN, ja, ko, ru |
 
 规则见 `CONVENTIONS.md` §Localization 与 `AGENTS.md`。
 

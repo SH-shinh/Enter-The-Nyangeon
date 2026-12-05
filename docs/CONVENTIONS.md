@@ -17,7 +17,7 @@
 
 ### 2.1 CSV 格式
 - 逗号分隔，**首行为表头**，**第 0 列是键（表头为空）**，其余列为语言代码，固定顺序：
-  `,zh_CN,en,pt,vi_VN`，**5 个文件（含 `ETN_item_localization.csv`）表头一致**。
+  `,zh_CN,en,pt,vi_VN,ja,ko,ru`，**7 个文件（含 `ETN_item_localization.csv`）表头一致**。
 - 空值语义：值字段**留空**（`<key>,,,,`）= 有意留空（无该行文本），非缺译。⚠️ Godot 不会把空值当空文本：`.translation` 里存的是空 message，`TranslationServer.translate()` 会跳过它**回退成键名**（`tr(key) == key`），所以展示层必须过滤 —— 浮层段落标 `"optional": true`、Label 走 `LocaleText.resolve()`（`script/locale_text.gd`），否则玩家直接看到 `lucky_egg_negative`。旧的「单空格占位」（` , , , `）2026-11-19 已全部清理为真留空（`ETN_item_localization.csv` 331 处 + `ETN_localization.csv` 8 处），代码仍兼容，但新条目不要再写空格。
 - ⚠️ 已知数据坑：`ETN_localization.csv` 的 `vi_VN` 列曾整体错位（键对不上译值），已于 2026-09-27 按 `zh_CN` 重译修正；如再出现键值不匹配优先怀疑此列。
 - 键命名模式：`option_*`/`controls_*`（全局）、`<item>_name|_description|_forward|_negative`（道具/升级）、`<char>_ps_0.._ps_3`（玩家 PS）、`<char>_ps|_ex`（支援）、`arona_head_N|_work_*|plana_*`（商店对白）、`shop_purchase`。
@@ -32,8 +32,8 @@
 - **无** 自动翻译键系统；`script/auto_text.gd` / `auto_text_box.gd` 是**字体自动适配**工具（调用 `atr(text)`），不是翻译器。
 - 机制：① `Label`/`Button` 文本直接设原始键，由 Godot 自动翻译（如 `ui/game_option.tscn` `text="option_full_screen"`）；② 显式 `tr(key)`（如 `ui/ark_of_Shittim/talk_text.gd:8`, `ui/ability_shop_item_card.gd:153-175`）。
 - 卡片文本 key 由资源 `id` 派生：升级/道具卡 `<id>_name` / `_description` / `_forward` / `_negative`（`ui/ability_upgrade_card.gd:76-79`, `ui/test_item_card.gd:139`, `ui/upgrade_item_card.gd:18`）；敌人测试卡 `<id>_name` / `<id>_description`（`ui/test_enemy_card.gd:84`，敌人 id 见 `resources/enemy/*.tres`）。
-- 语言选择器：`ui/langue_button`（主菜单 / 暂停页共用）**数据驱动**——列表来自 `ModManager.get_languages()`（内置 4 种 + mod `ModAPI.register_language` 注册/覆盖），选中后 `TranslationServer.set_locale(...)` 并持久化 `Game.game_language`；启动时 `Game.gd:352` 应用，默认 `"zh_CN"`。mod 注册与字体映射见 `mod_sdk/README.md` §15。
-- 按语言换字体：`script/locale_font.gd` 按当前 locale 查 `_locale_fonts`（内置 `vi_VN` + mod `LocaleFont.register_locale_fonts`）：仅当文本是本地化键、或含注册 `glyph_ranges` 内且像素字缺失的字形时，才把「显示本地化文本」的控件换成替换字体；数字/符号/硬编码/CJK 保持像素字。
+- 语言选择器：`ui/langue_button`（主菜单 / 暂停页共用）**数据驱动**——列表来自 `ModManager.get_languages()`（内置 7 种：zh_CN/en/pt/vi_VN/ja/ko/ru + mod `ModAPI.register_language` 注册/覆盖），选中后 `TranslationServer.set_locale(...)` 并持久化 `Game.game_language`；启动时 `Game.gd:352` 应用，默认 `"zh_CN"`。mod 注册与字体映射见 `mod_sdk/README.md` §15。
+- 按语言换字体：`script/locale_font.gd` 按当前 locale 查 `_locale_fonts`（内置 `vi_VN` + `ko`/`ru` + mod `LocaleFont.register_locale_fonts`）：仅当文本是本地化键、或含注册 `glyph_ranges` 内且像素字缺失的字形时，才把「显示本地化文本」的控件换成替换字体；数字/符号/硬编码/CJK 保持像素字。内置映射：`vi_VN`→Roboto；`ko`/`ru`→Galmuri9/11（西里尔用 `_locale_force_ranges` 强制替换）；`ja` 沿用像素字（`BoutiqueBitmap*` 已含假名）。`ui/langue_button` 的原生 PopupMenu 用 `LocaleFont.get_popup_pixel_font()` 复合字体链（7x7 拉丁 → Galmuri9 西里尔 → 9x9 CJK）。
 
 ### 2.4 编辑规则（来自 `AGENTS.md`，务必遵守）
 - 编码 **UTF-8 with BOM**；行尾 **CRLF**；**新条目一律追加到文件末尾**；改后需在 Godot 中 reimport 重新生成 `.translation`；严禁重编码为 ANSI/GBK；每次修改后校验仍为合法 UTF-8。

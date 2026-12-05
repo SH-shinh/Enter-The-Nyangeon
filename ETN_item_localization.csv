@@ -12,7 +12,7 @@ banana_magazine_description,能够装填更多的弹药，涂装具有一定迷�
 banana_magazine_forward,+8弹匣容量,+8 Max Ammo,+8 Capacidade do Pente,+8 viên đạn tối đa,最大弾数+8,최대 장탄수 +8,+8 к макс. патронам
 banana_magazine_negative,,,,,,,
 exps_3_0_name,全息瞄准镜,EXPS 3.0,Mira Holográfica EXPS 3.0,Ống Ngắm Holographic EXPS 3.0,ホロサイト,홀로그래픽 조준경,EXPS 3.0
-exps_3_0_description,安装后时髦感翻倍，小幅度提高暴击率，降低后坐力。,"After equipping, coolness is doubled. Slightly increases Crit Rate and reduces recoil.",O seu estilo dobra depois de equipar. Concede um leve aumento na Chance Crítica e reduz o recuo.,"Sau khi gắn vô, độ ngầu tăng gấp đôi. Tăng nhẹ tỷ lệ chí mạng và giảm độ giật.",装着するとカッコよさが倍増する。会心率がわずかに上昇し、反動が減少する。,장착하면 멋짐이 두 배가 됩니다. 치명타 확률가 약간 증가하고 반동이 감소합니다.,После экипировки крутость удваивается. Слегка повышает шанс крита и снижает отдачу.
+exps_3_0_description,安装后时髦感翻倍，小幅度提高暴击率，降低后坐力。,"After equipping, coolness is doubled. Slightly increases Crit Rate and reduces recoil.",O seu estilo dobra depois de equipar. Concede um leve aumento na Chance Crítica e reduz o recuo.,"Sau khi gắn vô, độ ngầu tăng gấp đôi. Tăng nhẹ tỷ lệ chí mạng và giảm độ giật.",装着するとカッコよさが倍増する。会心率がわずかに上昇し、反動が減少する。,장착하면 멋짐이 두 배가 됩니다. 치명타 확률이 약간 증가하고 반동이 감소합니다.,После экипировки крутость удваивается. Слегка повышает шанс крита и снижает отдачу.
 exps_3_0_forward,"+5%暴击率
 -15%后坐力","+5% Crit Rate
 -15% Recoil","+5% Chance Crítica
@@ -42,7 +42,7 @@ s_bullet_forward,"独特
 +2 снаряда"
 s_bullet_negative,子弹伤害×40%,Bullet DMG × 40%,Dano de Projétil × 40%,ST đạn × 40%,弾丸ダメージ × 40%,총알 피해 × 40%,Урон от пуль × 40%
 sniper_scope_name,狙击瞄准镜,Sniper Scope,Mira Telescópica,Ống Ngắm Bắn Tỉa,スナイパースコープ,스나이퍼 스코프,Снайперский прицел
-sniper_scope_description,获得更加清晰的视野，提高暴击率和暴击伤害，降低射速。,"Grants a clearer view, increases Crit Rate and Crit DMG, but reduces fire rate.","Proporciona visão cristalina: aumenta a Chance Crítica e o Dano Crítico, mas reduz a Cadência de Tiro.","Mang lại tầm nhìn rõ ràng hơn, tăng tỷ lệ chí mạng và ST chí mạng, nhưng giảm tốc độ bắn.",よりクリアな視界を確保し、会心率と会心ダメージを増加させますが、連射速度は低下します。,"보다 선명한 시야를 확보하여 치명타 확률와 치명타 피해를 증가시키지만, 연사 속도는 감소합니다.","Даёт более чёткий обзор, повышает шанс крита и крит. урон, но снижает скорострельность."
+sniper_scope_description,获得更加清晰的视野，提高暴击率和暴击伤害，降低射速。,"Grants a clearer view, increases Crit Rate and Crit DMG, but reduces fire rate.","Proporciona visão cristalina: aumenta a Chance Crítica e o Dano Crítico, mas reduz a Cadência de Tiro.","Mang lại tầm nhìn rõ ràng hơn, tăng tỷ lệ chí mạng và ST chí mạng, nhưng giảm tốc độ bắn.",よりクリアな視界を確保し、会心率と会心ダメージを増加させますが、連射速度は低下します。,"보다 선명한 시야를 확보하여 치명타 확률과 치명타 피해를 증가시키지만, 연사 속도는 감소합니다.","Даёт более чёткий обзор, повышает шанс крита и крит. урон, но снижает скорострельность."
 sniper_scope_forward,"+10%暴击率
 +25%暴击伤害","+10% Crit Rate
 +25% Crit DMG","+10% Chance Crítica
@@ -200,7 +200,7 @@ flammable_explosives_description,由青色衬衫紫色裤子的匠人打造而�
 flammable_explosives_forward,+1施加的燃烧层数,+1 Burn Stack Applied,+1 Acúmulo de queimadura aplicado,+1 Tầng thiêu cháy,+1 付与される火傷スタック,+1 부여되는 화상 중첩,+1 стак Горения при наложении
 flammable_explosives_negative,,,,,,,
 thermal_scope_name,热成像瞄准镜,Thermal Scope,Mira Térmica,Ống Ngắm Nhiệt,サーマルスコープ,열화상 스코프,Тепловизионный прицел
-thermal_scope_description,未暴击的射击叠加每层+10%暴击率（最大10层），暴击后清空。,Non-critical shots stack +10% Crit Rate per stack (max 10 stacks). Resets on critical hit.,Tiros que não forem críticos acumulam +10% de Chance Crítica cada (máx. 10 acúmulos; zera ao desferir um acerto crítico).,"Phát bắn không chí mạng sẽ cộng dồn thêm +10% tỷ lệ chí mạng mỗi tầng (tối đa 10 tầng), xóa sạch sau khi gây ra chí mạng (bóp vl).",会心が発生しなかった射撃ごとに会心率が10%増加（最大10スタック）。会心発生時にリセットされます。,치명타가 발생하지 않은 사격마다 치명타 확률가 10% 증가(최대 10중첩). 치명타 발생 시 초기화됩니다.,Некритические выстрелы накапливают +10% к шансу крита за стак (максимум 10 стаков). Сбрасывается при критическом попадании.
+thermal_scope_description,未暴击的射击叠加每层+10%暴击率（最大10层），暴击后清空。,Non-critical shots stack +10% Crit Rate per stack (max 10 stacks). Resets on critical hit.,Tiros que não forem críticos acumulam +10% de Chance Crítica cada (máx. 10 acúmulos; zera ao desferir um acerto crítico).,"Phát bắn không chí mạng sẽ cộng dồn thêm +10% tỷ lệ chí mạng mỗi tầng (tối đa 10 tầng), xóa sạch sau khi gây ra chí mạng (bóp vl).",会心が発生しなかった射撃ごとに会心率が10%増加（最大10スタック）。会心発生時にリセットされます。,치명타가 발생하지 않은 사격마다 치명타 확률이 10% 증가(최대 10중첩). 치명타 발생 시 초기화됩니다.,Некритические выстрелы накапливают +10% к шансу крита за стак (максимум 10 стаков). Сбрасывается при критическом попадании.
 thermal_scope_forward,+15%暴击伤害,+15% Crit DMG,+15% Dano Crítico,+15% ST chí mạng,+15% 会心ダメージ,+15% 치명타 피해,+15% к крит. урону
 thermal_scope_negative,,,,,,,
 cowboy_hat_name,破旧牛仔帽,Worn Cowboy Hat,Chapéu de Cowboy Gasto,Mũ Cao Bồi Viễn Tây Nát,使い古されたテンガロンハット,낡은 카우보이 모자,Поношенная ковбойская шляпа
@@ -222,7 +222,7 @@ Viên đầu tiên luôn là chí mạng","固有
 Первая пуля всегда наносит критический удар."
 cowboy_hat_negative,,,,,,,
 concentrated_ammo_name,浓缩炮弹,Concentrated Ammo,Munição Concentrada,Đạn Pháo Nén,濃縮砲弾,농축 포탄,Сконцентрированные боеприпасы
-concentrated_ammo_description,将弹匣内子弹浓缩为一颗，按照消耗数量提升子弹伤害。,Concentrates all bullets in the magazine into a single shot. Increases Bullet DMG based on the total number of bullets in the magazine.,"Condensa todas as balas do pente em um único disparo avassalador, aumentando o dano com base na quantidade consumida.","Nén toàn bộ đạn trong băng thành một viên, tăng ST đạn theo số lượng tiêu thụ.",マガジン内のすべての弾丸を1発に濃縮する。消費した数に応じて弾丸ダメージが増加する。,탄창 안의 모든 총알을 한 발로 농축합니다. 소모된 총알 수에 따라 총알 피해이 증가합니다.,Сжимает все пули в магазине в один выстрел. Увеличивает урон от пуль в зависимости от общего числа патронов в магазине.
+concentrated_ammo_description,将弹匣内子弹浓缩为一颗，按照消耗数量提升子弹伤害。,Concentrates all bullets in the magazine into a single shot. Increases Bullet DMG based on the total number of bullets in the magazine.,"Condensa todas as balas do pente em um único disparo avassalador, aumentando o dano com base na quantidade consumida.","Nén toàn bộ đạn trong băng thành một viên, tăng ST đạn theo số lượng tiêu thụ.",マガジン内のすべての弾丸を1発に濃縮する。消費した数に応じて弾丸ダメージが増加する。,탄창 안의 모든 총알을 한 발로 농축합니다. 소모된 총알 수에 따라 총알 피해가 증가합니다.,Сжимает все пули в магазине в один выстрел. Увеличивает урон от пуль в зависимости от общего числа патронов в магазине.
 concentrated_ammo_forward,"独特
 +20%换弹速度","Unique
 +20% Reload Speed","Único
@@ -296,7 +296,7 @@ pratt_helmet_description,附带枪口的奇怪头盔，每射出7颗子弹可额
 pratt_helmet_forward,+1额外射击数,+1 Additional Shot,+1 Disparo adicional,+1 Số phát bắn thêm,+1 追加発射数,+1 추가 발사 수,+1 дополнительный выстрел
 pratt_helmet_negative,,,,,,,
 ancient_battery_name,古代电池,Ancient Battery,Bateria Antiga,Pin Cổ Đại,古代のバッテリー,고대 배터리,Древняя батарея
-ancient_battery_description,子弹造成击杀+10%子弹伤害，最大叠加5层，射击后清空。,"Bullet kills grant +10% Bullet DMG per stack, up to 5 stacks. Resets after firing.",Abates com tiros concedem +10% de Dano de Projétil por acúmulo (máx. 5; zera após atirar).,"Diệt tiêu diệt kẻ địch +10% ST đạn, cộng dồn tối đa 5 tầng",弾丸で敵を倒すと、スタックごとに弾丸ダメージが+10%増加する（最大5スタック）。発砲後にリセットされる。,총알로 적 처치 시 중첩당 총알 피해이 10% 증가합니다(최대 5중첩). 사격 후 초기화됩니다.,Убийства пулями дают +10% к урону от пуль за каждый стак (до 5 стаков). Сбрасывается после выстрела.
+ancient_battery_description,子弹造成击杀+10%子弹伤害，最大叠加5层，射击后清空。,"Bullet kills grant +10% Bullet DMG per stack, up to 5 stacks. Resets after firing.",Abates com tiros concedem +10% de Dano de Projétil por acúmulo (máx. 5; zera após atirar).,"Diệt tiêu diệt kẻ địch +10% ST đạn, cộng dồn tối đa 5 tầng",弾丸で敵を倒すと、スタックごとに弾丸ダメージが+10%増加する（最大5スタック）。発砲後にリセットされる。,총알로 적 처치 시 중첩당 총알 피해가 10% 증가합니다(최대 5중첩). 사격 후 초기화됩니다.,Убийства пулями дают +10% к урону от пуль за каждый стак (до 5 стаков). Сбрасывается после выстрела.
 ancient_battery_forward,+5最大叠加层数,+5 Max Stack Count,+5 Limite máximo de acúmulos,+5 Tầng cộng dồn tối đa,最大スタック数+5,최대 중첩 수 +5,+5 к макс. стакам
 ancient_battery_negative,,,,,,,
 robotic_vacuum_cleaner_name,扫地机器人,Sweeping Robot,Robô Aspirador,Robot Hút Bụi,お掃除ロボット,청소 로봇,Робот-пылесос
@@ -400,7 +400,7 @@ splashy_helmet_description,被没收的「潮水头盔团」头盔，上面有�
 splashy_helmet_forward,+2护甲值,+2 Armor,+2 Armadura,+2 Giáp,+2 防御力,+2 방어력,+2 брони
 splashy_helmet_negative,-5%子弹伤害,-5% Bullet DMG,-5% Dano de Projétil,-5% ST đạn,-5% 弾丸ダメージ,-5% 총알 피해,-5% к урону от пуль
 weird_fireworks_name,迷你火箭烟花,Weird Fireworks,Minitiroteio de Fogos,Pháo Hoa Kỳ Dị,ミニロケット花火,이상한 폭죽,Мини-фейерверк «Ракета»
-weird_fireworks_description,一个可爱的火箭型烟花，提高燃烧叠加层数。,A cute rocket-shaped firework. Increases burn stack limit.,Foguetes de artifício adoráveis em miniatura. Aumentam o limite máximo de acúmulos de queimadura.,"Một loại pháo hoa hình tên lửa dễ thương, tăng giới hạn cộng dồn thiêu cháy.",可愛いロケット型の花火。火傷の重複上限を増加させます。,귀여운 로켓 모양 불꽃놀이. 화상 중첩 제한을 증가시킵니다.,Милый фейерверк в форме ракеты. Увеличивает лимит стаков Горения.
+weird_fireworks_description,一个可爱的火箭型烟花，提高燃烧叠加层数。,A cute rocket-shaped firework. Increases burn stack limit.,Foguetes de artifício adoráveis em miniatura. Aumentam o limite máximo de acúmulos de queimadura.,"Một loại pháo hoa hình tên lửa dễ thương, tăng giới hạn cộng dồn thiêu cháy.",可愛いロケット型の花火。火傷のスタック上限を増加させます。,귀여운 로켓 모양 불꽃놀이. 화상 중첩 제한을 증가시킵니다.,Милый фейерверк в форме ракеты. Увеличивает лимит стаков Горения.
 weird_fireworks_forward,+3燃烧上限,+3 Burn Stack Limit,+3 Limite de queimadura,+3 Giới hạn thiêu cháy,+3 火傷上限,+3 화상 중첩 제한,+3 к макс. стакам Горения
 weird_fireworks_negative,,,,,,,
 lifebuoy_name,救生圈,Lifebuoy,Boia Salva-vidas,Phao Cứu Sinh,救命浮き輪,투척용 구명환,Спасательный круг
@@ -461,7 +461,7 @@ intact_atlantis_medal_forward,"独特
 At end of round, gain 50 × round number in coins","Único
 No fim da rodada: ganha 50 × Rodada Atual em moedas","Độc Nhất
 Kết thúc lượt nhận 50 × số lượt hiện tại tiền vàng","固有
-ウェーブ終了時、現在のウェーブ数×50のコインを獲得する","고유
+ラウンド終了時、現在のラウンド数×50のコインを獲得する","고유
 라운드 종료 시, 현재 라운드 수 × 50의 코인을 획득합니다.","Уникальный
 В конце раунда даёт 50 × номер раунда в монетах"
 intact_atlantis_medal_negative,每次换弹-10%的金币,Each reload: -10% bonus coins,-10% de moedas a cada recarga,Mỗi khi nạp đạn -10% tiền vàng,リロードごとに獲得コイン-10%,재장전 시마다 보너스 코인 -10%,Каждая перезарядка: -10% бонусных монет
@@ -510,7 +510,7 @@ Each shot stacks +3% Bullet DMG","Único
 Cada disparo acumula +3% de Dano de Projétil","Độc Nhất
 Mỗi phát bắn cộng thêm 3% ST đạn","固有
 射撃ごとに弾丸ダメージが+3%スタック","고유
-사격 시마다 총알 피해이 +3% 중첩","Уникальный
+사격 시마다 총알 피해가 +3% 중첩","Уникальный
 Каждый выстрел накапливает +3% к урону от пуль"
 computational_unit_negative,换弹后清空,Resets on reload,Zera ao recarregar,Xóa sạch sau khi nạp đạn,リロード時にリセット,재장전 시 초기화,Сбрасывается при перезарядке
 student_council_hard_hat_name,学生会安全帽,Student Council Hard Hat,Capacete do Conselho Estudantil,Mũ Bảo Hiểm Hội Học Sinh,連邦生徒会の安全帽,총학생회의 안전모,Каска студсовета
@@ -635,7 +635,7 @@ Crit Rate benefits from Luck","Único
 Chance Crítica recebe bônus com base na Sorte","Độc Nhất
 Tỷ lệ chí mạng tỉ lệ thuận với may mắn","固有
 会心率が幸運の恩恵を受ける","고유
-치명타 확률가 행운의 영향을 받음","Уникальный
+치명타 확률이 행운의 영향을 받음","Уникальный
 Шанс крита получает бонус от удачи"
 buried_treasure_map_negative,,,,,,,
 utaha_turret_name,雷酱MK-Ⅱ,Thundergun MK-II,Torreta Thunder-chan MK-II,Thundergun MK-II,雷ちゃんMK-II,천둥이 MK-II,Thundergun MK-II
@@ -690,7 +690,7 @@ effective_cure_forward,"独特
 End of round: convert 10% Temp HP to Max HP","Único
 No fim da rodada: converte 10% da Vida Temporária em Vida Máxima permanente","Độc Nhất
 Kết thúc màn hiện tại chuyển 10% HP tạm thời thành HP tối đa","固有
-ウェーブ終了時、一時HPの10%を最大HPに変換する","고유
+ラウンド終了時、一時HPの10%を最大HPに変換する","고유
 라운드 종료 시: 임시 체력의 10%를 최대 체력으로 전환","Уникальный
 В конце раунда 10% врем. ХП превращается в макс. ХП"
 effective_cure_negative,,,,,,,
@@ -742,7 +742,7 @@ wavecat_pillow_forward,"独特
 Crit: +35% Melee DMG for 2s (stacks)","Único
 Por 2s após um acerto crítico: +35% Dano Corpo a Corpo (acumulável)","Độc Nhất
 Sau khi gây chí mạng, tăng 35% ST cận chiến trong 2 giây (có thể cộng dồn)","固有
-会心発生後2秒間、近接ダメージが35%増加（重複可）。","고유
+会心発生後2秒間、近接ダメージが35%増加（スタック可）。","고유
 치명타 발생 후 2초간 근접 피해량이 35% 증가(중첩 가능).","Уникальный
 Крит: +35% к урону ближнего боя на 2 сек. (стакается)"
 wavecat_pillow_negative,,,,,,,
@@ -929,7 +929,7 @@ Causar dano corpo a corpo concede 1 ponto de Armadura (zera no fim da rodada)","
 Gây ST cận chiến sẽ nhận thêm 1 điểm giáp
 Mất hết khi kết thúc màn","固有
 近接ダメージを与えるごとに防御力+1
-ウェーブ終了時にリセット","고유
+ラウンド終了時にリセット","고유
 근접 피해를 입힐 때마다 방어력 +1 획득
 라운드 종료 시 초기화","Уникальный
 За нанесённый урон ближнего боя даёт +1 к броне
@@ -943,7 +943,7 @@ Explosion deals more damage for each enemy within its radius","Único
 Quanto mais inimigos estiverem na área da explosão, maior será o dano causado","Độc Nhất
 Càng nhiều kẻ địch trong phạm vi bán kính, ST nổ càng cao","固有
 爆発範囲内の敵の数に応じて爆発ダメージが増加します。","고유
-폭발 범위 내 적의 수에 따라 폭발 피해이 증가합니다.","Уникальный
+폭발 범위 내 적의 수에 따라 폭발 피해가 증가합니다.","Уникальный
 Взрыв наносит больше урона за каждого врага в радиусе"
 peroro_kagami_mochi_negative,,,,,,,
 aether_essence_name,以太精,Aether Essence,Essência Pura de Éter,Dụng Cụ Chiết Tinh Chất,エーテルのエッセンス,에테르 정수,Эссенция Эфира
