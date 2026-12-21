@@ -1,6 +1,5 @@
 [gd_scene format=3 uid="uid://b47lqo0ibtxbt"]
 
-[ext_resource type="FontFile" uid="uid://dixmxc0ljvfh6" path="res://fonts/BoutiqueBitmap9x9_1.9.ttf" id="1_hwm2q"]
 [ext_resource type="Script" uid="uid://dgtoimidj60ok" path="res://ui/option.gd" id="1_ye063"]
 [ext_resource type="Script" uid="uid://cxexg1p6wvaks" path="res://script/ScrollBox.gd" id="2_43twi"]
 [ext_resource type="PackedScene" uid="uid://fw7vqomk7irr" path="res://ui/game_option.tscn" id="2_evgqw"]
@@ -8,15 +7,20 @@
 [ext_resource type="Shader" uid="uid://d3frxix26ovel" path="res://shaders/scrolling_bkgd.gdshader" id="3_pigju"]
 [ext_resource type="Texture2D" uid="uid://btpgxdxikpay2" path="res://ui/option_icon.png" id="4_li6t4"]
 [ext_resource type="PackedScene" uid="uid://sosltotyod01" path="res://ui/option_button.tscn" id="5_evgqw"]
+[ext_resource type="FontFile" uid="uid://dixmxc0ljvfh6" path="res://fonts/BoutiqueBitmap9x9_1.9.ttf" id="6_43twi"]
 [ext_resource type="PackedScene" uid="uid://16ybq5tjkt1a" path="res://ui/return.tscn" id="7_mdhts"]
 [ext_resource type="PackedScene" uid="uid://dc68yuhrg5tet" path="res://ui/mod_option.tscn" id="9_mod"]
+[ext_resource type="Script" uid="uid://dkwqr377cp5yf" path="res://script/auto_text.gd" id="10_title_fit"]
+[ext_resource type="Texture2D" uid="uid://4d4ff0hkjxle" path="res://ui/close_pixel.svg" id="11_close_icon"]
+[ext_resource type="Theme" uid="uid://hn8wfogubms0" path="res://ui/pixel_scrollbar_theme.tres" id="12_scroll_theme"]
 
-[sub_resource type="Gradient" id="Gradient_2hgmk"]
-colors = PackedColorArray(0, 0, 0, 1, 0, 0, 0, 0)
+[sub_resource type="Gradient" id="Gradient_sidebar_shadow"]
+offsets = PackedFloat32Array(0, 0.4, 1)
+colors = PackedColorArray(0, 0, 0, 0.35, 0, 0, 0, 0.12, 0, 0, 0, 0)
 
-[sub_resource type="GradientTexture2D" id="GradientTexture2D_t5b6m"]
-gradient = SubResource("Gradient_2hgmk")
-width = 16
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_sidebar_shadow"]
+gradient = SubResource("Gradient_sidebar_shadow")
+height = 1
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_ynnsn"]
 shader = ExtResource("3_pigju")
@@ -150,11 +154,20 @@ _data = {
 position = Vector2(-717, 0)
 script = ExtResource("1_ye063")
 
+[node name="SidebarShadow" type="TextureRect" parent="." unique_id=603394005]
+offset_left = 140.0
+offset_right = 154.0
+offset_bottom = 360.0
+mouse_filter = 2
+texture = SubResource("GradientTexture2D_sidebar_shadow")
+expand_mode = 1
+
 [node name="menu_box" type="Control" parent="." unique_id=105523954]
 layout_mode = 3
 anchors_preset = 0
 offset_right = 40.0
 offset_bottom = 40.0
+theme = ExtResource("12_scroll_theme")
 
 [node name="Game" parent="menu_box" unique_id=1798086965 instance=ExtResource("2_evgqw")]
 layout_mode = 0
@@ -167,97 +180,76 @@ layout_mode = 0
 
 [node name="Node2D" type="Node2D" parent="." unique_id=1324082405]
 
-[node name="TextureRect" type="TextureRect" parent="Node2D" unique_id=1524171556]
-offset_left = 135.0
-offset_top = 20.0
-offset_right = 151.0
-offset_bottom = 360.0
-mouse_filter = 2
-texture = SubResource("GradientTexture2D_t5b6m")
-
 [node name="ColorRect" type="ColorRect" parent="Node2D" unique_id=1182313058]
-offset_top = 20.0
-offset_right = 139.0
+offset_right = 140.0
 offset_bottom = 360.0
 mouse_filter = 2
 color = Color(0.0768358, 0.0768358, 0.0768358, 1)
 
+[node name="Title" type="Label" parent="Node2D" unique_id=2135950218]
+offset_left = 20.0
+offset_top = 28.0
+offset_right = 98.0
+offset_bottom = 54.0
+theme_override_fonts/font = ExtResource("6_43twi")
+text = "OPTION"
+vertical_alignment = 1
+script = ExtResource("10_title_fit")
+base_font_size = 16
+base_size_y = 26.0
+base_size_x = 78.0
+min_font_size = 9
+
 [node name="option_button_box" type="ScrollContainer" parent="Node2D" unique_id=2117185160]
-offset_left = 24.0
-offset_top = 40.0
-offset_right = 139.0
-offset_bottom = 325.0
-horizontal_scroll_mode = 3
+offset_left = 12.0
+offset_top = 68.0
+offset_right = 140.0
+offset_bottom = 332.0
+theme = ExtResource("12_scroll_theme")
+follow_focus = true
+horizontal_scroll_mode = 0
 vertical_scroll_mode = 3
 script = ExtResource("2_43twi")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="Node2D/option_button_box" unique_id=1004792157]
 layout_mode = 2
+theme_override_constants/separation = 3
 
 [node name="Game" parent="Node2D/option_button_box/VBoxContainer" unique_id=34050120 instance=ExtResource("5_evgqw")]
 layout_mode = 2
 button_id = "option_game"
-
-[node name="option_game" type="Label" parent="Node2D/option_button_box/VBoxContainer/Game" unique_id=1014121525]
-layout_mode = 2
-theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_colors/font_shadow_color = Color(1, 1, 1, 1)
-theme_override_colors/font_outline_color = Color(1, 1, 1, 1)
-theme_override_constants/shadow_offset_x = 0
-theme_override_constants/shadow_offset_y = 3
-theme_override_constants/outline_size = 4
-theme_override_constants/shadow_outline_size = 2
-theme_override_fonts/font = ExtResource("1_hwm2q")
-theme_override_font_sizes/font_size = 19
 text = "GAME"
 
 [node name="Controls" parent="Node2D/option_button_box/VBoxContainer" unique_id=1298314490 instance=ExtResource("5_evgqw")]
 layout_mode = 2
 button_id = "option_controls"
-
-[node name="option_controls" type="Label" parent="Node2D/option_button_box/VBoxContainer/Controls" unique_id=481088825]
-layout_mode = 2
-theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_colors/font_shadow_color = Color(1, 1, 1, 1)
-theme_override_colors/font_outline_color = Color(1, 1, 1, 1)
-theme_override_constants/shadow_offset_x = 0
-theme_override_constants/shadow_offset_y = 3
-theme_override_constants/outline_size = 4
-theme_override_constants/shadow_outline_size = 2
-theme_override_fonts/font = ExtResource("1_hwm2q")
-theme_override_font_sizes/font_size = 19
 text = "CONTROLS"
 
 [node name="Mod" parent="Node2D/option_button_box/VBoxContainer" unique_id=1300843777 instance=ExtResource("5_evgqw")]
 layout_mode = 2
 button_id = "option_mod"
-
-[node name="option_mod" type="Label" parent="Node2D/option_button_box/VBoxContainer/Mod" unique_id=211840416]
-layout_mode = 2
-theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_colors/font_shadow_color = Color(1, 1, 1, 1)
-theme_override_colors/font_outline_color = Color(1, 1, 1, 1)
-theme_override_constants/shadow_offset_x = 0
-theme_override_constants/shadow_offset_y = 3
-theme_override_constants/outline_size = 4
-theme_override_constants/shadow_outline_size = 2
-theme_override_fonts/font = ExtResource("1_hwm2q")
-theme_override_font_sizes/font_size = 19
 text = "MOD"
 
 [node name="Label" type="Label" parent="Node2D" unique_id=1933588260]
-offset_left = 4.0
-offset_top = 344.0
-offset_right = 81.0
+offset_left = 20.0
+offset_top = 340.0
+offset_right = 120.0
 offset_bottom = 357.0
 theme_override_font_sizes/font_size = 11
 text = "ESC: RETURN"
 
 [node name="return" parent="Node2D" unique_id=1593675103 instance=ExtResource("7_mdhts")]
-offset_left = 108.0
-offset_top = 329.0
-offset_right = 134.0
-offset_bottom = 355.0
+auto_translate_mode = 2
+texture_filter = 1
+offset_left = 104.0
+offset_top = 28.0
+offset_right = 130.0
+offset_bottom = 54.0
+offset_transform_enabled = true
+offset_transform_scale = Vector2(0.8, 0.8)
+text = ""
+icon = ExtResource("11_close_icon")
+icon_alignment = 1
 
 [node name="ColorRect2" type="ColorRect" parent="." unique_id=1867407432]
 offset_left = -41.0

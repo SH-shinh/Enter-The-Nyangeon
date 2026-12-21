@@ -1,5 +1,8 @@
 extends Control
 
+## 暂停菜单要高于 Hare/Kotama 屏幕滤镜（3）与普通弹窗（4），但仍低于 CRT（90）。
+const PAUSE_CANVAS_LAYER: int = 5
+
 @export var up_item_card: PackedScene
 @export_file("*.tscn") var path: String
 
@@ -34,13 +37,18 @@ var can_pause: bool = true
 var _pause_locked: bool = false
 
 func _ready():
+	var host_layer := get_parent() as CanvasLayer
+	if host_layer != null:
+		host_layer.layer = PAUSE_CANVAS_LAYER
 	hide()
 	visibility_changed.connect(func():
-		if ExtensionHooks.pause_visibility.is_valid():
-			ExtensionHooks.notify(ExtensionHooks.pause_visibility, [visible, self])
+		if ExtensionHooks.is_hook_active("pause_visibility"):
+			ExtensionHooks.notify_named("pause_visibility", [visible, self])
 		else:
 			get_tree().paused = visible
 		)
+	# 全屏暂停菜单：显隐自动压/弹 UIMode，鼠标/准星由模式栈统一派生。
+	UIMode.bind_visibility(self)
 	GameEvents.get_player.connect(get_player)
 	get_player()
 	GameEvents.ability_upgrade_added.connect(add_player_up_item_card)
@@ -76,7 +84,7 @@ func _input(event: InputEvent) -> void:
 			return
 		
 		# LAN：打开由 player._unhandled_input 负责；隐藏时此处直接返回，避免重复 toggle
-		if not self.visible and ExtensionHooks.is_lan_session.is_valid() and bool(ExtensionHooks.is_lan_session.call()):
+		if not self.visible and ExtensionHooks.intercept_named("is_lan_session", []):
 			return
 		
 		if on_menu_selected == true:
@@ -86,17 +94,13 @@ func _input(event: InputEvent) -> void:
 				option_menu.out_option_selected()
 		else:
 			SoundManager.play_sfx("UISounds2")
-			SoundManager.bgm_player.volume_db = linear_to_db(1)
-			Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-			hide()
-			button_close()
-			get_window().set_input_as_handled()
+			_pause_close()
 
 func hide_pause_screen():
 	if self.visible == true:
 		SoundManager.play_sfx("UISounds2")
-		SoundManager.bgm_player.volume_db = linear_to_db(1)
-		# 不写鼠标：升级页/商店接管时应由 crosshair(VISIBLE) 持有指针，此处强改会丢失鼠标
+		SoundManager.set_bgm_base_db(linear_to_db(1))
+		# 鼠标/准星由 UIMode 随 visible 自动切换，这里不再直接写 Input.mouse_mode。
 		hide()
 		button_close()
 		get_window().set_input_as_handled()
@@ -113,11 +117,7 @@ func auto_text():
 func game_over_no_pause(_player_dead: bool):
 	can_pause = false
 	if self.visible == true:
-		SoundManager.bgm_player.volume_db = linear_to_db(1)
-		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-		hide()
-		button_close()
-		get_window().set_input_as_handled()
+		_pause_close()
 
 func is_can_pause():
 	can_pause = true
@@ -129,9 +129,8 @@ func no_can_pause():
 func _on_pause_lock(locked: bool):
 	_pause_locked = locked
 	if locked and self.visible:
-		# 仅在确实关闭了可见菜单时隐藏指针（Boss 演出需要）；升级场景菜单通常已隐藏，不误伤
+		# 关闭暂停菜单；鼠标/准星交给 UIMode 随 visible 自动恢复
 		hide_pause_screen()
-		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
 
 func on_menu_selected_false():
 	on_menu_selected = false
@@ -177,11 +176,10 @@ func show_pause() -> void:
 	
 	show()
 	SoundManager.play_sfx("ButtonSounds2")
-	SoundManager.bgm_player.volume_db = linear_to_db(0.6)
+	SoundManager.set_bgm_base_db(linear_to_db(0.6))
 	get_player_coin()
 	random_player_p()
 	animation_player.play("pause_in")
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func get_player_coin():
 	coin.text = str(player.stats.coin)
@@ -228,7 +226,6 @@ func resume_mouse_selected(event: InputEvent):
 			SoundManager.play_sfx("ButtonSounds")
 			hide()
 			button_close()
-			Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
 	
 	if event.is_action_pressed("shoot"):
 		SoundManager.play_sfx("UISounds2")
@@ -236,7 +233,6 @@ func resume_mouse_selected(event: InputEvent):
 		SoundManager.play_sfx("ButtonSounds")
 		hide()
 		button_close()
-		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
 
 func option_mouse_in():
 	SoundManager.play_sfx("ButtonSounds2")
@@ -315,65 +311,36 @@ func yes_mouse_out():
 
 func yes_mouse_selected(event: InputEvent):
 	if event as InputEventScreenTouch and event.pressed and on_quit_yes == false:
-		if PlayerData.on_test_room == true:
-			quit_button_close()
-			on_quit_yes = true
-			SoundManager.play_sfx("ButtonSounds")
-			SoundManager.bgm_fade_out()
-			Transition.play_left_start()
-			await Transition.left_end_start
-			get_tree().paused = false
-			GameEvents.change_scene(path,"")
-		else:
-			if PlayerData.on_endless == false:
-				SoundManager.play_sfx("UISounds2")
-				SoundManager.bgm_player.volume_db = linear_to_db(1)
-				Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-				hide()
-				button_close()
-				get_window().set_input_as_handled()
-				var player_dead = true
-				GameEvents.emit_game_over(player_dead)
-			else:
-				SoundManager.play_sfx("UISounds2")
-				SoundManager.bgm_player.volume_db = linear_to_db(1)
-				Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-				hide()
-				button_close()
-				get_window().set_input_as_handled()
-				var player_dead = false
-				GameEvents.emit_game_over(player_dead)
-	
+		_confirm_quit()
+
 	if event.is_action_pressed("shoot") and on_quit_yes == false:
-		if PlayerData.on_test_room == true:
-			quit_button_close()
-			on_quit_yes = true
-			SoundManager.play_sfx("ButtonSounds")
-			SoundManager.bgm_fade_out()
-			Transition.play_left_start()
-			await Transition.left_end_start
-			get_tree().paused = false
-			GameEvents.change_scene(path,"")
-		else:
-			if PlayerData.on_endless == false:
-				
-				SoundManager.play_sfx("UISounds2")
-				SoundManager.bgm_player.volume_db = linear_to_db(1)
-				Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-				hide()
-				button_close()
-				get_window().set_input_as_handled()
-				var player_dead = true
-				GameEvents.emit_game_over(player_dead)
-			else:
-				SoundManager.play_sfx("UISounds2")
-				SoundManager.bgm_player.volume_db = linear_to_db(1)
-				Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN
-				hide()
-				button_close()
-				get_window().set_input_as_handled()
-				var player_dead = false
-				GameEvents.emit_game_over(player_dead)
+		_confirm_quit()
+
+# 关闭暂停菜单并复位 BGM/鼠标（hide_pause_screen 因升级页鼠标归属不同而不走此处）
+func _pause_close():
+	SoundManager.set_bgm_base_db(linear_to_db(1))
+	hide()
+	button_close()
+	get_window().set_input_as_handled()
+
+# 退出确认（触屏/shoot 共用）：测试房直接回菜单，否则按模式结束本局
+func _confirm_quit():
+	if PlayerData.on_test_room == true:
+		quit_button_close()
+		on_quit_yes = true
+		SoundManager.play_sfx("ButtonSounds")
+		SoundManager.bgm_fade_out()
+		Transition.play_left_start()
+		await Transition.left_end_start
+		get_tree().paused = false
+		GameEvents.change_scene(path,"")
+	else:
+		SoundManager.play_sfx("UISounds2")
+		_game_over_close(PlayerData.on_endless == false)
+
+func _game_over_close(player_dead: bool):
+	_pause_close()
+	GameEvents.emit_game_over(player_dead)
 
 func no_mouse_in():
 	SoundManager.play_sfx("ButtonSounds2")

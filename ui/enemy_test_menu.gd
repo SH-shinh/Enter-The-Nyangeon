@@ -18,6 +18,7 @@ func _ready():
 	# 点空白处（未落在卡片上）收起卡片文本；卡片点击会被 GridContainer 拦下，不会触发这里
 	scroll_container.gui_input.connect(_on_scroll_gui_input)
 	add_enemy_card()
+	UIMode.bind_visibility(self)
 
 func _on_scroll_gui_input(event: InputEvent) -> void:
 	if event as InputEventScreenTouch and event.pressed:

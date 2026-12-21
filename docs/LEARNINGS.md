@@ -21,8 +21,16 @@
 ## 待确认 / To Confirm
 
 > 高影响、低置信的结论；用户确认或纠正后按格式移入下方正文。
->
-> （暂无）
+
+### [Coop/Testing] `relay_rejoin3` 的 host 侧偶发引擎错误会让整套回归判失败
+- Evidence / 证据: `tests/run_coop_recovery_checks.py`（`--cases relay_rejoin3`，日志目录 `--log-dir`）、`tests/coop_recovery_checks.gd`；现象日志 `.godot/coop_recovery_checks/` 与 `.godot/coop_recovery_rerun/`
+- Notes / 说明: 同一天三次运行（全量失败 → 单例通过 → 全量通过）中，仅首次全量执行的 `relay_rejoin3/host` 失败，报 Godot 引擎 `ERROR: Condition "!connected_peers.has(sender)" is true. Continuing.`（中继拆除阶段）。runner 会合并 stdout/stderr 并把任何非豁免 ERROR 当作失败，因此这条时序抖动会伪装成功能回归。未复现期间不要据此判定中继重连被改坏：先看是否只出现在 host 侧、再单独重跑该用例确认。尚不清楚触发条件（疑与上一用例的中继连接释放时序有关），待确认。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+
+- Follow-up / 后续（2026-10-14，来源：test）：新一轮 full 的 `relay_rejoin3` 通过，但 LAN `rejoin3/host` 出现三条 `Unable to send packet on channel 0, max channels: 0`，功能断言仍为 0 失败；LAN/Relay 单独重跑通过。两种报错不能直接认定同根因；新增 AUD-TEST-002 跟踪，保持严格日志判定与原始失败证据。
+
+- SUPERSEDED: 2026-10-14 同类 Relay 报错已由排队旧包/断线事件顺序的确定性守卫复现并修复；LAN 同 poll 多端退出另复现 ENet 原生成员通知及玩法发送错误，薄适配器修复后全套与复跑严格通过。旧历史现象不删除，详见下方新记录（来源：test）。
 
 ---
 
@@ -43,6 +51,7 @@
 - Notes / 说明: WeakPart 命中会加 `TRUE_DAMAGE`，从而跳过应用与重置，pending multiplier 泄漏到下一次非真实伤害。
 - Source / 来源: code
 - Date / 日期: 2026-09-25
+- SUPERSEDED: 2026-10-14 HealthComponent 统一消费倍率，真实伤害和拒绝/零伤害命中也清理；伤害契约守卫覆盖前后两次命中。来源：code | test。
 
 ### [Combat] 空的 `source_type` 被当作玩家方
 - Evidence / 证据: `script/faction.gd:9-14`
@@ -88,6 +97,7 @@
 - SUPERSEDED: 2026-10-08 `get_pool` 重写为空闲优先（返回的必为空闲节点或 `null`），`FloatingPool` 已删除；见下一条。
 
 ### [Pooling] `get_pool` 空闲优先，无空闲未达上限返回 null，满额才静默回收（2026-10-08 重写）
+- Follow-up / 后续（2026-11-27，来源：test）：同一物理帧内，敌弹可以刚回池就被下一发取用，不能把“全忙”缓存到下一帧。用 `is_idle` 状态变更跟踪候选后，200 发敌弹全忙时每次取弹的扫描读取由 200 次降至 0 次，单发刚回池时由 200 次降至 1 次。多个候选仍按注册顺序回填，避免改变复用次序。证据为本地 `tests/projectile_pool_scan_probe.tscn`、敌弹生命周期、Hare 子弹池与弹幕回归。
 - Evidence / 证据: `scenes/manager/PoolManager.gd`（`get_pool`/`get_pool_idle`/`_recycle`/`detach`/`_node_pool`/`tree_exiting`、`IDLE_LIMITS`）、coop `mods/etn_coop/net/coop_visual_sync.gd`（改用 `PoolManager.detach`）
 - Notes / 说明: 旧实现 `max_value > limit` 时**无条件** `idle_state()` 掉索引处节点，会把存在空闲时的活跃子弹/金币也回收（瞬移/丢值）；且空闲扫描上限 `min(size,64/32)` 会造成「假性无空闲」→ 继续实例化 → 无界增长。现改为：① `get_pool` 空闲优先——先弹 `entry.idle` 懒缓存（O(1)），缓存空则整表扫描并回填缓存（**无扫描上限**）；② 无空闲且 `body.size() < limit` 返回 `null`（调用方新建）；③ 仅 `size >= limit` 且无空闲时静默回收轮转槽位（`_recycle` 优先 `deactivate_silent()`，否则 `idle_state()`）。`limit = -1`（未列出的池）不设限、永不强收。`get_pool_idle` 永不强收（`CoinManager` 依赖，避免回收活跃金币丢值）。`IDLE_LIMITS` 兼作并发上限，故**不抬高**既有值即可保持原游戏手感；新增 `stone_bullet:40`/`cannon_bullet_1:20`/`cannon_flash_1:10` 收敛原先的无上限池。`detach(node)` 公开剥离（纯表现副本）；`_node_pool` + `tree_exiting` 自注销取代热路径 O(n) `_prune_freed_bodies`。⚠️ 调用方**仍应检查 `is_idle`**（防御自定义/异常池）；`clear_pool`/`erase_pool` 仍不释放节点。
 - Source / 来源: code
@@ -100,7 +110,7 @@
 - Date / 日期: 2026-10-08
 
 ### [Dead code] 多处遗留物，勿依赖
-- Evidence / 证据: `script/transition_manager.gd`（未注册）, `scenes/game_camera/transition.gd`, `DamageData.check()`, `GameTags.CONVERT`（`FloatingPool.gd`/`scenes/manager/floating_pool.tscn` 已于 2026-10-08 删除）
+- Evidence / 证据: `script/transition_manager.gd`（未注册，已于 2026-10-24 删除）, `scenes/game_camera/transition.gd`, `DamageData.check()`, `GameTags.CONVERT`（`FloatingPool.gd`/`scenes/manager/floating_pool.tscn` 已于 2026-10-08 删除）
 - Notes / 说明: `GameEvents.enemy_critical_hurt/fire_hurt/explosion_hurt/poison_hurt/normal_hurt` 无发射者；`on_hit_effects` 无填充者。
 - Source / 来源: code
 - Date / 日期: 2026-09-25
@@ -125,7 +135,7 @@
 
 ### [Pooling] `PooledFollowFx` 默认跟随且目标失效即回收；「对象池 + 定点爆发」需覆写
 - Evidence / 证据: `script/pooled_follow_fx.gd:23-29,31-39`, `scenes/update_item/sugar_cube_steam.gd:6-7`, `scenes/manager/PoolManager.gd:148-155`
-- Notes / 说明: `PooledFollowFx._physics_process` 每帧把 `global_position` 对齐 `target`，且 `target` 失效即 `idle_state()`；而敌人池化死亡后 `Enemy.idle_state()` 会把 `global_position` 置回 `(0,0)`，若特效仍跟随就会跳回原点。要「在生成点爆发、用对象池回收」时，覆写 `_physics_process` 为空（停在生成坐标），仍由 `spawn_fx` 的 `follow_body`/`play_anim` 定位并播放，动画 method track 调 `idle_state` 回收。音效可放在覆写的 `play_anim()` 里（同 `convert_damage.gd`），如 `sugar_cube_steam.gd` 用 `SoundManager.play_sfx_once("EquipSounds7")`。
+- Notes / 说明: `PooledFollowFx._physics_process` 每帧把 `global_position` 对齐 `target`，且 `target` 失效即 `idle_state()`；而敌人池化死亡后 `Enemy.idle_state()` 会把 `global_position` 置回 `(0,0)`，若特效仍跟随就会跳回原点。要「在生成点爆发、用对象池回收」时，覆写 `_physics_process` 为空（停在生成坐标），仍由 `spawn_fx` 的 `follow_body`/`play_anim` 定位并播放，动画 method track 调 `idle_state` 回收。音效可放在覆写的 `play_anim()` 里（写法同 `sugar_cube_steam.gd`：`SoundManager.play_sfx_once("EquipSounds7")`）。
 - Source / 来源: code
 - Date / 日期: 2026-09-25
 
@@ -154,7 +164,7 @@
 - Date / 日期: 2026-09-25
 
 ### [UI] 社团卡固定 4 槽；显示取决于 `PlayerData.character` / `group`
-- Evidence / 证据: `ui/society_card.gd:3-14`, `scenes/main/menu_screen.gd:276-281`
+- Evidence / 证据: `ui/society_card.gd:3-14`, `scenes/main/menu_screen.gd:295-299`
 - Notes / 说明: `player_card_1..4`；`menu_screen` 按 `for i in 4` 且 `PlayerData.character.has(id)` 过滤实例化，社团卡可见性由 `PlayerData.group.has(group_id)` 决定。新增角色需同时进入 unlock 列表与对应 group（无商店资源则没有购买路径）。
 - Source / 来源: code
 - Date / 日期: 2026-09-25
@@ -231,6 +241,8 @@
 - Source / 来源: test
 - Date / 日期: 2026-09-26
 - SUPERSEDED: 2026-09-28 「追加用 LF」改定为 **CRLF**（来源：user；规则见 `AGENTS.md` / `docs/CONVENTIONS.md` §2.4）。各文件既有行尾仍按实况保留，避免整文件转换。
+- SUPERSEDED: 2026-10-13 5 组源文件已规范为 UTF-8 BOM/CRLF，`.gitattributes` 为 CSV 单独覆盖 eol，旧“既有行尾保留”说明不再描述当前状态。格式防护见 `tests/check_localization.py`（来源：test）。
+- SUPERSEDED: 2026-11-19 「值留空」的规范写法改为**直接留空** `<key>,,,,`（来源：user）；本条里的 `key, , , ,` 是旧的「单空格占位」，2026-11-19 已全部清理，展示层也已能正确处理真留空。
 
 ### [Time] `process_mode` 只绕开 paused，不绕开 `Engine.time_scale`
 - Evidence / 证据: `ui/transition.tscn:733,1004`（`process_mode=3`）, `scenes/enemies/boss/goliath.tscn:2704,2740`, `scenes/game_camera/gamecamera.gd:41`
@@ -405,6 +417,8 @@
 - Notes / 说明: Resource 反序列化只填充脚本仍声明的属性，未声明者被丢弃（无警告）——所以**改名/删除存档字段是破坏性变更**：改名前须在迁移期按旧名读取再写新名，删除前确认确为冗余。`SceneData.save_version` 默认值必须是 **0** 而非当前版本：旧档无该字段会解析为默认值，若默认=当前版本则旧档被误判为最新、永久跳过迁移。`save_playerdata` 采用「临时文件 → 备份旧档 `.bak` → 替换」的原子写，避免写坏唯一存档。
 - Source / 来源: code + test
 - Date / 日期: 2026-10-04
+- SUPERSEDED: 2026-10-13 仅修正末句“原子写”的可靠性结论：当前是两次 rename，无失败回滚或备份加载；损坏主档还会在首次货币变化时覆盖有效 `.bak`。字段迁移结论仍有效。隔离复现见 `docs/CODEBASE_AUDIT_20261018.md`（归档） 的 AUD-SAVE-001，准确流程已更新 `ARCHITECTURE.md` §2（来源：test）。
+- SUPERSEDED: 2026-10-13 本轮已修复恢复/写入路径：`scene_data_store.gd:15,41` 验证主档后读取备份，只轮换有效主档，不先移走主路径；双坏档/未来版本禁止自动覆盖。7 类回归通过。原字段迁移结论保留（来源：test）。
 
 ### [UI] 升级卡/道具卡文本只来自 `id` 派生的翻译 key，不读 `AbilityUpgrade` 文本字段
 - Evidence / 证据: `ui/ability_upgrade_card.gd:76-79`（`upgrade.id + "_name"/"_description"/"_forward"/"_negative"`）、`ui/upgrade_item_card.gd:34-37`（同）；全项目无 `upgrade.name/description/forward/negative` 的显示消费
@@ -472,6 +486,7 @@
 - Notes / 说明: `ui/society_card.gd` **没有 `class_name`**，子类必须用 `extends "res://ui/society_card.gd"`（路径继承）而非标识符继承。MOD 社团卡覆写 `check_group()`（按 `ModManager.get_characters()` 是否非空显隐，绕过 `PlayerData.group` 门）与 `mouse_select_anim`/`mouse_out_anim`/`on_select_handle`/`out_select_card`（避免依赖 AnimationPlayer 动画资源）。通用卡实例化后**必须在 `add_child` 前**设 `player_card`（否则 `_ready` 读到 null）。`game_eval` 验证：`society_card_box` 出现 MOD 卡、`populate_player_cards` 填入 1 张卡、`_on_pressed` 后 `LevelSelect.player == card.player`。
 - Source / 来源: test
 - Date / 日期: 2026-10-04
+- SUPERSEDED: 2026-10-17 通用「MOD」卡现于 `ui/mod_society_card.gd` 照搬本体社团卡的悬停/选中动画；`mod_society_base` 的空实现仍适用于 mod 自带卡。
 
 ### [Mod] 补丁/依赖引擎（P0.5）：注册表内存合并 + 拓扑排序
 - Evidence / 证据: `script/mod_patch.gd`（`class_name ModPatch`；`apply_all`/`apply_one`/`_op_set`/`_op_inherit`）、`script/mod_manager.gd`（`_resolve_order`/`_apply_patches`/`_collect_patch_files`/`_register_path` 覆盖分支）。
@@ -550,6 +565,13 @@
 - Notes / 说明: 无敌帧分两档（`script/hurt_box.gd`）：`set_invulnerable(v)` 切 `monitoring`/`contact_invincible`（普通档，挡目标侧检测）；`set_dodge(v)` 在其上再切 `monitorable`（闪避档，连来源侧检测即激光也挡）。**不要**把 `monitorable` 无条件折进普通档——那会让激光也被 i-frame 挡住，破坏「激光无视无敌帧」。新增敌人攻击时按「由谁检测」决定归属：目标 HurtBox 监听的走普通档规则，来源自查询的（`get_overlapping_areas`）走 `monitorable`。同构应用到召唤物：跳跃=`set_dodge`，受击 `invincibility_frames`=`set_invulnerable`，还原由 `HurtAnim` 的 `.:monitoring`/`.:contact_invincible` 轨道负责。
 - Source / 来源: user
 - Date / 日期: 2026-09-28
+- SUPERSEDED: 2026-10-21 玩家侧不再按「检测发起方」自动决定：普通爆炸/接触也吃普通无敌帧，激光改为在 `DamageData.flags` 显式打 `GameTags.IGNORE_IFRAME`；详见下一条。召唤物仍沿用本条 Area2D 检测层语义。
+
+### [Combat] 玩家受击统一无敌帧门控（2026-10-21）
+- Evidence / 证据: `script/game_tags.gd:42` 新增 `IGNORE_IFRAME`；`script/player_health_component.gd:44-60` `_is_iframe_blocked()`、`:65-83` 早退分支、`:111-116` 门控与同步 `contact_invincible`；`scenes/bullet/laser_bullet.gd:76-85` 给激光 `DamageData.flags` 打标记；`script/hurt_box.gd:30-37` 普通档/闪避档、`:90-105` 接触探针。实机 `game_eval`（FakePlayer + Stats + HurtBox）结果 `[990.0, 990.0, 980.0, 980.0, true]`（同帧两爆炸只扣一次、IGNORE_IFRAME 穿透普通档、闪避挡 IGNORE_IFRAME）与 `[false, true, 87.0]`（DOT 后不置 contact，普通命中后置 true）；`tests/test_player_iframe_gate.gd` 7/7 通过。
+- Notes / 说明: 非治疗正伤害在 `hurt_invalid` 之前统一过门控：`hurt_box.monitorable=false`（跳跃/闪避）优先拦截；`IGNORE_IFRAME` 放行普通档；其余按 `hurt_box.contact_invincible` 拦。非 DOT 放行时**同步**置 `contact_invincible=true`，同一物理帧后续接触/爆炸立即被挡；DOT 不置（DOT 只 `start()` 计时器、不调 `_on_invincible_frame()`，置了会永久残留）；被挡时重置 `damage_multiplier`。不要改回查 `invincible_frame.time_left`：DOT 分支会启动计时器但不走 `_on_invincible_frame()`，因此必须看 `contact_invincible`。`HurtBox.set_invulnerable()` 仍用 deferred 切 `monitoring`，避免 Area2D 信号锁内改状态。DOT、治疗、0 伤害击退、友军、倒地、作弊 `is_invincible` 保持原语义。召唤物未接此门控。
+- Source / 来源: user
+- Date / 日期: 2026-10-21
 
 ### [Physics] `Area2D.monitorable=false` 能挡「新建立」的重叠，但**不清除既有重叠**（Rapier2D）
 - Evidence / 证据: `game_eval`（mobu 场景）：目标 HurtBox `monitorable` 置 false 前建立的重叠，观察 6 个物理帧后 `probe.get_overlapping_areas().has(hb)` 仍为 `true`；反过来，在 `monitorable=false` 状态下**先**建好 probe 再等帧，则 `count=0`（不建立）；恢复 true 后 `count=1`。
@@ -697,6 +719,7 @@
 
 ### [Enemy/Boss] 血量归零不结算：`EnemyStats.hp` setter 提前 return 漏发死亡事件；聚合型 Boss 结算又依赖子单位 `hp_changed`
 - Evidence / 证据: `script/EnemyStats.gd:77-97`（死亡分支原在 `if hp == v: return` / `if hp > max_hp: return` **之后**）；三塔 Boss：`resources/enemy/erosion_tower.tres`→`erosion_tower_group.tscn`（`BossHP`/聚合 `EnemyStats`）、`erosion_tower_group.gd:34-38 count_hp`/`:127-128 count_now_hp`/`:89-91 boss_dead`（`if stats.hp <= 0` 才 `emit_boss_round_end()`）；`goliath.gd:182-187`（`hp==0` 返回 `IDLE`，**无状态机 DEAD 兜底**）。
+- UPDATE 2026-10-25: 塔组改为出招序列驱动后 `count_hp` 已移除（阶段判断改由 `_phase_for_hp` 计算），聚合血量逻辑仍在 `count_now_hp`/`boss_dead`；上文 `erosion_tower_group.gd:34-38` 锚点作废，现见 `erosion_tower_group.gd:201-204,270-282,381-389`。
 - Notes / 说明: **现象**：kitchen_knife 斩杀后有时 Boss 血条归零但不出结算、继续攻击。**机制**：① `EnemyStats.hp` setter 把死亡判定放在两个提前 `return` 之后；当 `hp==0` 再受击（`hp == v`）或 `max_hp` 被下调导致旧 `hp > max_hp` 时，`hp` 被写成 0 却**跳过死亡分支** → 无 `hp_changed`、无 `is_dead`、无 `on_dead`。② 三塔 Boss 的结算门 `boss_dead` 只读聚合 `stats.hp`，而聚合值由 `count_now_hp` 挂在**每座塔的 `hp_changed`** 上维护；塔的死亡一旦被 ① 吞掉，聚合值停留 >0 → `boss_dead` 不结算，其余塔继续打。Goliath 单 Boss 共用同一 setter，且没有状态机 `DEAD` 兜底，一旦命中同样「0 血继续打」。**修法**：① `EnemyStats.hp` 把 `v <= 0 and dead_lock == false` 的死亡分支提到所有提前 `return` **之前**（先 `hp = v` 再 emit）。② `erosion_tower_group.boss_dead()` 开头强制 `count_now_hp()` 重算聚合值，并加 `_dead_started` 幂等门（`active_state()` 复位）。③ `erosion_tower.on_dead()` / `goliath.on_dead()` 加 `if is_idle == 1: return` 幂等门（`erosion_tower` 有 `is_dead`+状态机 DEAD 双路）。**通用教训**：事件型 setter 的副作用（信号/结算）不要放在「值未变就提前 return」之后；聚合型实体的结算不要只信任「子单位信号已同步」，入口处显式重算更稳。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-02
@@ -744,12 +767,34 @@
 - Notes / 说明: **现象**——Boss 死掉 100 枚 `coin_box` 金币（`add_coin()` 每 0.03s 掉一枚、每枚抛物线 3s 落地），在没掉完时拾取青辉石，**只自动拾取了已掉完的金币**。**根因**：`coin.gd` 原先每枚金币各自在 `_ready` 连 `GameEvents.pyroxenes_pick_up.connect(auto_pick)`，而该信号是**一次性**的——信号发射后才由 `coin_box` 生成的金币在连接前信号已成过去式，永远收不到。**修法**：① 用持久「全局状态」（`CoinManager.auto_pick`）替代逐枚订阅，`coin.active_state()`/`absorb()` 时读取并置 `can_pick/pick_up`；② 活跃集生命周期登记（`CoinManager._active`）让事件发射时能遍历到已存在对象（含抛物线飞行中金币）；③ `coin_box` 对同一事件置 `_flushed`，把**异步节流循环**（`await timer.timeout`）改为 `if _flushed: continue` 立即补发剩余；④ `round_start` 复位状态。**通用教训**：凡「某一次性事件要让**事件之后陆续生成**的对象也生效」，不要用逐对象订阅该信号（必然漏新对象），要用持久状态位 + 生命周期登记在对象激活时读取；异步生成器（带 `await` 的循环）在需要「立即全量」时要提供 flush 通道。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-02
+- UPDATE: 2026-11-20 金币改为代码弹道：`coin_box` 每枚约 0.95s 首落 + 2 次弹跳（总约 1.66s），不再是 3s 贝塞尔；`_flushed` 立即补发与 `CoinManager.auto_pick` 状态位逻辑不变。
 
 ### [Input] 移动端外接键鼠/手柄：`control_mode` 与虚拟摇杆脚本态会跨设备/回合残留，导致触屏 UI 消失且全部输入失效
 - Evidence / 证据: `script/Game.gd`（`_unhandled_input` 事件推断 `control_mode`、新增 `reset_control_mode()` 连 `round_start`）、`ui/game_ui.gd:40-47`（`control_mode != 1` 隐藏 `VirtualJoypad`）、`ui/Knob.gd`/`ui/MouseKnob.gd`（新增 `_release_all()`、`event.canceled`、`visibility_changed`、`NOTIFICATION_APPLICATION_FOCUS_OUT|SUSPENDED|PAUSED|EXIT_TREE`、`game_mode_changed`、`round_start` 清理）、`script/player.gd:97`（`reset_control_flags()` 连 `round_start`）、`scenes/manager/upgrade_manager.gd:54-59`、`scenes/manager/round_manager.gd:98,116`、`ui/UpgradeScreen.gd`（`_closed` 幂等）。
 - Notes / 说明: **0.4 回归背景**——0.4 加入 `InputEventJoypadButton → control_mode = 2`（`Game.gd:48`）后，移动端接外接键鼠/仿 Xbox 手柄时，`GameUI` 会按 `control_mode` 隐藏/显示触摸摇杆。旧实现下：① `control_mode` 只在设备事件时改、**回合边界不复位**；② `TouchScreenButton` 隐藏时引擎会 `set_process_input(false)`（并只释放其自身 `action`），但 `Knob/MouseKnob` 的脚本态（`finger_index` + `Input.action_press("move_*")`）不会被清；③ `InputEventScreenTouch.canceled`（4.7 有该字段）未处理。于是切换设备/隐藏摇杆时摇杆脚本态残留，触摸 UI 不再恢复。本次加固：`control_mode` 增识别 `InputEventKey`(→0)/`InputEventJoypadMotion`(→2)，并在 `round_start` 按平台复位（移动端=1/桌面=0）；摇杆 `_release_all()` 覆盖 canceled/不可见/焦点/暂停/退出/模式切换/回合；`player` 回合边界复位 `player_stop/can_control/can_move/can_jump`（`player_stop` 旧实现一旦为真无复位路径）；升级页移动端改用 `MOUSE_MODE_VISIBLE`（旧 `MOUSE_MODE_HIDDEN` 会让外接鼠标指针不可见）；`_on_round_start` 的 timer 加 `ignore_time_scale=true`，`UpgradeScreen` Next/Refresh 加 `_closed` 幂等防触摸双触发。**踩坑**：Godot 3 的 `NOTIFICATION_SUSPENDED` 在 Godot 4 不存在（会 `Parser Error: Identifier not declared`），移动端挂起通知应写 `NOTIFICATION_APPLICATION_PAUSED`（2015，配合 `NOTIFICATION_APPLICATION_FOCUS_OUT` 2017）。**通用教训**：设备驱动的全局 UI 状态（`control_mode`）必须在回合/场景边界复位；手写的触摸摇杆必须处理 `canceled` 与「不可见/失焦/暂停」并显式清 `Input.action_*`，不能依赖引擎对 `TouchScreenButton` 的自动释放。
 - Source / 来源: user + code
 - Date / 日期: 2026-10-02
+- UPDATE: 2026-11-21 用户补充复现：外接键鼠/手柄**一直用着**时会途中突然全设备失效、游戏世界继续跑；纯触屏从不发生。重新审查后的关键结论：**`control_mode` 只能解释"用哪种瞄准/显示哪套触摸 UI"，解释不了"所有设备都推不动"**——故障时模式多为 0/2（触摸 UI 按设计隐藏），真正候选是 ①窗口/App 失焦（系统通知栏、蓝牙配对弹窗、游戏助手浮层等）②玩家控制态残留（`player_stop`/`can_control`/`can_move`/`can_jump`/`gun.can_shoot`）③树被暂停但暂停页不可见。旧实现的确定缺陷：`_unhandled_input` 推断会漏掉被 GUI 消费的触摸；单事件锁存、无按下沿/`echo`/`DEVICE_ID_EMULATION` 过滤；无手柄断连与静默回落；**完全没有失焦处理**（游戏继续跑但 OS 不再给输入）；`TouchScreenButton` 不处理 `APPLICATION_FOCUS_OUT`，失焦时按着 JUMP/MELEE/RELOAD/EX 会永久卡住；`AutoButton` 隐藏后 Timer 仍发 `fire`。已核实 `scenes/main/main.tscn:198` 的全屏背景 `TextureRect` 默认是 **PASS**（不是 STOP，不吞点击）；`vending_machine.gd`/`game_tv.gd` 的 `on_chose` 全仓无写入点，商店当前不可用，排除"商店锁"。本次修法：`Game` 用 `_input`+`_unhandled_input` 双通道；触摸无条件优先并保留 400ms 窗口；鼠标/键盘只看真实按下沿（忽略 `echo` 与模拟设备）；手柄按钮立即判、轴 `>=0.9` 立即、`0.75~0.9` 保持 150ms；`Input.joy_connection_changed` 断连回退；触屏设备上外设静默 5s 自动回落触屏；失焦在移动端单机自动暂停并清理输入（有 `pause_lock`/`pause_visibility` hook 时不抢），回前台只重发 UI 同步；新增 `input_debug_snapshot()` + 控制态看门狗 + 移动端三指恢复；新增 `ui/virtual_joypad.gd` 统一清理引擎触摸按钮残留；`AutoButton` 隐藏/失焦停表；准星改"触摸拖动 250ms 优先"；`player.reset_control_flags()` 补 `gun.can_shoot`；Hoshino `control_reset()` 对称复位。验证：`tests/_input_mode_probe.gd`（本地）0 失败；`tests/run_hare_lock_input_probe.py`、`tests/run_kotama_touch_fire_checks.py` 通过；真机失焦/蓝牙睡眠待用户复测。
+
+### [Input] 桌面触屏 + 多手柄：触摸默认值与无条件 action_release 会让键盘"失灵"
+- Evidence / 证据: `script/Game.gd`（`_detect_touch_device()` 把 `DisplayServer.is_touchscreen_available()` 当移动端 → `_default_control_mode()` 返回 TOUCH、`reset_control_mode()`/`round_start` 复位到 1；`_tick_external_idle_fallback()`/三指恢复同样按触摸设备启用）、`ui/virtual_joypad.gd:32-45`（旧实现对**每个** `TouchScreenButton` 无条件 `Input.action_release(action)`）、`ui/Knob.gd:33-37`（旧 `_release_all()` 无条件释放 `move_left/right/up/down`）、`ui/AutoButton.gd:35-41`（`auto_close()` 无条件补 `fire=false`）；用户 PC 的 HID 设备表含 3 个触摸屏与多个 Xbox/HID 手柄；日志 `ETN_debug.log` 含 `[etn_coop]` 与 `Embedded window can't be resized.`，**无 GDScript 错误**。
+- Notes / 说明: **现象（user）**：PC 上按键后出现鼠标、鼠标可点可移，但键盘无反应；游戏世界仍跑。**根因**：桌面触屏使 `is_mobile_platform` 缺失、默认模式变成 TOUCH，摇杆显示；第一次按键切 MOUSE、摇杆隐藏；触摸清理把 `move_jump/kick/reload/EX_skill/pause` 等**键盘/鼠标共享**动作全部释放，`Knob` 把 `move_*` 释放，`AutoButton` 把 `fire` 补发 false；多个手柄/模式切换会让这个清理反复发生，于是键盘像死了一样，而鼠标点击/移动不受动作释放影响。**修法**：新增 `Game.is_mobile_platform = OS.has_feature("mobile")`，`touch_device_available` 只表示能接收触摸；`_default_control_mode()`、静默回落、三指恢复都按移动端；`_on_joy_connection_changed()` 不再全量释放动作；`virtual_joypad._release_touch_state()` 只切换 `is_pressed()` 的按钮（引擎内部 `_release()` 只释放它自己按下的 action）；`Knob` 用 `_owned_actions` 只释放自己按过的方向键；`AutoButton.auto_close()` 只在 `on_press` 时补 `fire=false`。**通用教训**：共享 InputMap 动作只能由实际按下它的输入源释放；"桌面有触摸屏"不等于"移动端"，默认模式必须按平台而不是按设备能力决定。验证：`tests/_input_mode_probe.gd`（本地）0 失败；`run_hare_lock_input_probe.py`、`run_kotama_touch_fire_checks.py`、`run_ui_ux_checks.py` 全通过；PC 真机待复测（若键盘仍完全无响应，优先排查编辑器嵌入窗口焦点——`Embedded window can't be resized.` 提示，改用独立窗口/exe 并点击游戏窗口）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-22
+
+### [Input] 关卡内鼠标指针：Game._input 的鼠标按下不得写 MOUSE_MODE_VISIBLE
+- Evidence / 证据: `script/Game.gd`（`_track_input_device()` 鼠标分支，2026-11-21 重写后每次真实鼠标按下都 `Input.mouse_mode = VISIBLE`）、`scenes/crosshair/crosshair.gd:18`（关卡 `_ready` 设 `CONFINED_HIDDEN`）、`scenes/manager/round_manager.gd:118,145`（回合边界设 `CONFINED_HIDDEN`）、`script/ui_cursor.gd` / `ui/pause_screen.gd` / `ui/UpgradeScreen.gd` / `ui/game_over_page.gd`（菜单类显式显示指针）。
+- Notes / 说明: 旧 `_unhandled_input` 仅在从非键鼠切到键鼠时 `VISIBLE`；重写后变成**每次真实鼠标按下**都 `VISIBLE`，PC 关卡内用鼠标瞄准/开火就弹出系统指针。修法：删除该写入，鼠标按下只 `_apply_control_mode(MOUSE)`；关卡内保持 `CONFINED_HIDDEN`，准星即指针；不新增全局强制隐藏，避免误伤暂停/升级/菜单/联机聊天。headless 的 `DisplayServer` 会把 `Input.mouse_mode` 强制成 `VISIBLE`，探针改用源码断言 `Game.gd` 不含 `Input.mouse_mode = Input.MOUSE_MODE_VISIBLE`，真机由人工验收。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-22
+- UPDATE: 2026-11-22 后续升级为 `UIMode` 模式栈（见下一条），不再由 crosshair/暂停各自写鼠标。
+
+### [Input] 指针改为 UI 模式栈（UIMode）：唯一真源、鼠标与准星都派生
+- Evidence / 证据: `script/ui_mode.gd`（`Mode`/`_base`/`_entries`/`apply()`/`bind_visibility()`/`register_crosshair()`）；`scenes/crosshair/crosshair.gd`（`_ready` register+enter_gameplay、`_notification` 回前台 apply、`set_view_visible` 仅视图）；`ui/pause_screen.gd`、`ui/cheat_menu.gd`、`ui/game_over_page.gd`、`ui/player_up_screen_date.gd`、`ui/test_menu.gd`、`ui/character_test_menu.gd`、`ui/enemy_test_menu.gd`（`UIMode.bind_visibility`）；`scenes/manager/round_manager.gd` / `upgrade_manager.gd`、`ui/UpgradeScreen.gd`、`scenes/main/menu_screen.gd`（移除直写）；`script/ui_cursor.gd`（兼容门面）；`Game.input_debug_snapshot()` 的 `ui_mode` / `ui_cursor_visible` / `ui_entries`。
+- Notes / 说明: 旧 `UICursor` 只是鼠标引用计数、不知道准星；暂停/升级/结算/cheat/round 各自直写，顺序与生命周期难保证。主流做法是输入/UI 模式栈：UI 只 push/pop 模式，`apply()` 统一输出鼠标和准星；场景根设基底，UI `bind_visibility` 自动注册，回前台重放。`GAMEPLAY` 鼠标隐藏/准星显示，`MENU/UI` 鼠标显示/准星隐藏，`CINEMATIC` 两者隐藏。`UICursor` 仅门面；coop mod 聊天仍直写，已知例外。验证：`tests/test_ui_mode.gd` 8/8（含 `test_zz` 恢复编辑器鼠标）、`tests/test_ui_cursor.gd` 4/4、输入探针 0 失败（含直写审计）、UI 套件 147/0。
+- Source / 来源: code + test + user
+- Date / 日期: 2026-11-22
+- UPDATE: 2026-11-22 MCP `ui_mode` 套件运行在编辑器进程，曾把编辑器 `Input.mouse_mode` 留在 `CONFINED_HIDDEN`（编辑器鼠标消失）；测试已加 `prev` 保存/还原 + `test_zz_restore_editor_mouse` 兜底恢复 `VISIBLE`（`tests/` 本地，不提交）。
 
 ### [Combat] 玩家侧爆炸「爆炸伤害」加成统一收口在 `ExplosionDamage`（不再各创建点手写）
 - Evidence / 证据: `script/explosion_damage.gd:103-142`（`add_damage_data()` 调 `apply_player_explosion_bonus`；静态 `should_apply_player_explosion_bonus`/`apply_player_explosion_bonus`）；`scenes/bullet/yuzu_bullet.gd:95-99`（爆炸本身打 `EXPLOSION_DAMAGE` 标签）；已删除手写乘算：`scenes/update_item/ink_cartridge.gd`、`scenes/update_item/matcha_ramune.gd`、`scenes/update_item/cherino_matryoshka.gd`、`scenes/player/kasumi/kasumi_drill.gd`、`scenes/player_support/ayane/ayane_as.gd`、`scenes/update_item/shiroko_drone_icon_2.gd`；PS 不再全局打标：`scenes/player/yuzu/YuzuPS.gd`、`scenes/player/hibiki/HibikiPS.gd`；测试 `tests/test_explosion_bonus.gd`。
@@ -801,9 +846,15 @@
 
 ### [Perf] 玩家子弹 rotation 改「初始化 + 变向」更新；子弹拖尾 `line.gd` 空闲停物理
 - Evidence / 证据: `script/player_bullet.gd`（`active_state` 末尾 `rotation = direction.angle()`；`_physics_process` 删除每帧 `rotation = velocity.normalized().angle()`；反弹分支与 `r_move` 补 rotation；`flight_time` 保留）、`scenes/bullet/megu_bullet.gd`（自反弹后补 rotation）、`scenes/line.gd`（`is_idle` setter → `set_physics_process(not v)`）。
-- Notes / 说明: Profiler 见 `PlayerBullet._physics_process 1.60ms×755`（Nonomi 弹数放大）与拖尾 `_physics_process 1.65ms×212`（每弹 2 条 `Line2D`）。① 原实现每弹每帧 `rotation = velocity.normalized().angle()`（normalize+atan2+写 transform），直线弹纯浪费；改为 `active_state()` 定型一次、仅在 `r_move()`（追踪/`can_r`）与反弹时更新。`flight_time += delta` 保留（`mint_chocolate_parfait.gd:22-24` 依赖）。② 拖尾 `line.gd` 空闲子弹仍每帧回调（原只靠 `is_idle` 早退）；`is_idle` 改带 setter，空闲 `set_physics_process(false)`、激活开，去掉池中空闲拖尾空转（**未改更新频率**）。`game_eval` 验证：`line.is_idle=true` → `is_physics_processing()==false`、`false`→`true`；子弹 `active_state` 后 `rotation==direction.angle()`、直线帧 `_physics_process` 不改 rotation、`r_move` 后 rotation 随速度更新。⚠️ `megu_bullet` 自写 `active_state`（不调 super）且反弹在自身闭包，需自行补 rotation；`yuzu_bullet`/`normal_bullet` 各有 `_physics_process`，不受影响。
+- Notes / 说明: Profiler 见 `PlayerBullet._physics_process 1.60ms×755`（Nonomi 弹数放大）与拖尾 `_physics_process 1.65ms×212`（每弹 2 条 `Line2D`）。① 原实现每弹每帧 `rotation = velocity.normalized().angle()`（normalize+atan2+写 transform），直线弹纯浪费；改为 `active_state()` 定型一次、仅在 `r_move()`（追踪/`can_r`）与反弹时更新。`flight_time += delta` 保留（`mint_chocolate_parfait.gd:22-24` 依赖）。② 拖尾 `line.gd` 空闲子弹仍每帧回调（原只靠 `is_idle` 早退）；`is_idle` 改带 setter，空闲 `set_physics_process(false)`、激活开，去掉池中空闲拖尾空转（**当时未改更新频率**；2026-11-18 已由 `update_hz` / 距离剔除 / 内线降级接管，见下方条目）。`game_eval` 验证：`line.is_idle=true` → `is_physics_processing()==false`、`false`→`true`；子弹 `active_state` 后 `rotation==direction.angle()`、直线帧 `_physics_process` 不改 rotation、`r_move` 后 rotation 随速度更新。⚠️ `megu_bullet` 自写 `active_state`（不调 super）且反弹在自身闭包，需自行补 rotation；`yuzu_bullet`/`normal_bullet` 各有 `_physics_process`，不受影响。
 - Source / 来源: code + test
 - Date / 日期: 2026-10-02
+
+### [Perf] 玩家子弹双 Line2D 拖尾：每条线是独立 draw call，降采样/降级/单线合并各自解决不同问题
+- Evidence / 证据: `scenes/line.gd`（`update_hz=60` 默认、`<38fps` 降到 30；`max_points=3` / `min_step_px=2` / `cull_radius=520` / `cull_hysteresis=60` / `_refresh_visibility`；`points = _buf` 单次赋值；材质为 `ShaderMaterial` 时每线 duplicate 并写 `tail_pos/head_pos/core_half_*`）、`resources/vfx/bullet_trail_core.tres`（14 场景共享）+ `shaders/bullet_trail_core.gdshader`（局部坐标胶囊内芯）、`scenes/line.tscn`、14 个角色/支援弹场景（已删除全部 `Line2` 与 `texture_mode=2`）、`script/player_bullet.gd` / `scenes/bullet/normal_bullet.gd` 的可选 `line_2` 判空、`PoolManager.get_fps_ema()`；本地探针 `tests/_trail_probe.gd`（窗口渲染，150 发：双线基线 301 draw call / 450 objects；全量单线 151/300；全部剔除 1/150）、`tests/_trail_check.gd`（headless：60Hz/30Hz 节奏、剔除、降级、idle/reset、14 场景结构，共 75 项全过）、`tests/_trail_visual.gd`（并排截图）。
+- Notes / 说明: ① `Line2D` 不是可合批对象：300 条拖尾 = **301 draw call**（`RENDER_TOTAL_DRAW_CALLS_IN_FRAME` 实测），所以**只降更新频率不降绘制**；真正减少条数要靠单线合并，屏幕外靠距离剔除。② 原实现每帧 `add_point` +（满点后）`remove_point`，稳态只有 **3 个点**（`timer` 加满即减），等价 2 个采样间隔：60Hz×3 点 ≈33ms（旧观感）；30Hz×3 点 ≈66ms 且头部滞后 `speed/30`（600px/s 约 20px），**实机被用户判为明显卡顿**，故默认回 60Hz（满池约 +1ms/帧，draw call 不变）。③ 隐藏后再恢复必须先清点，否则旧世界坐标点会连出跨屏长线（`_refresh_visibility` 首次隐藏时 `_buf.clear()`）。④ 距离剔除以屏幕中心为准（相机优先、玩家兜底），520px 覆盖 640×360 可见半对角线（≈367px）；无相机/玩家时不做剔除。⑤ 低帧降级只保留 `<38fps → 30Hz`（恢复 45 滞回，`fps<=0` 按健康处理）；双线时代的 `<50fps 隐藏内芯` 已随 Line2 删除。⑥ 空闲池仍走 `is_idle` 停物理（2026-10-02 已做）。⑦ **单线胶囊（B）**：`Line2D` 只有在 `texture_mode != NONE` 时才写 UV，但 **cap 里的 UV 映射的是圆弧、不是横向 0→1**，所以 `UV.y` 只能画直条内芯，圆头处会变成平头（user 截图反馈）。圆头必须按**局部坐标到拖尾弦的距离**画胶囊：顶点传 `v_local = VERTEX`，片元用 `tail_pos/head_pos` 求最近点，半宽 `core_half`；端点/半宽只能**每条线独立材质 + 每采样写 uniform**（共享材质会互相覆盖）。半宽用旧内线还原：`width_f*scale_mult*0.5*(7/12)*curve`（curve 0.527→0.670），kei 的 10.5/18 同比例；150 线 × 60Hz × 2 次 ≈1.8 万次/秒（估算 0.05–0.3ms/帧）。单线 60Hz 的采样量 = 双线 30Hz（150×60 = 300×30），但 draw call 减半（301→151）。⑧ 全量后已删除 `secondary`/`enabled`/`life_timer`/`texture_mode` 与全部 `Line2` 节点；共享材质放在 `resources/vfx/`，`player_bullet`/`normal_bullet` 的 `line_2` 只作为双线基线探针的可选路径保留。⑨ 探针注意：窗口模式首轮 `fps` 被启动/编译拖慢，必须加一轮重复 `on2` 复核；CPU 时间噪声大，验收优先看 draw call / objects / 点节奏。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-18
 
 ### [Enemy] 恶寒把 `MAX_SPEED` 压低会让加速度归零 → 击退后持续滑行
 - Evidence / 证据: `script/EnemyStats.gd`（`MAX_SPEED = base_MAX_SPEED * max(0.1, MAX_SPEED_mult)` `:167`；新增 `move_acceleration()` `:172`）；7 处原 `ACCELERATION = stats.MAX_SPEED / stats.SPEED_TIME` 改为 `stats.move_acceleration()`（`automaton.gd:78` / `sweeper.gd:47` / `tester_automaton_shield.gd:94` / `enemy_tank.gd:168` / `sandbag.gd:124` / `boss/goliath.gd:136` / `boss/erosion_tower.gd:70`）；`entity_ENEMY.move()` `:171-172`；恶寒 `CHILL_SPEED_PENALTY=-0.02`（`enemy_buff_manager.gd`）改 `MAX_SPEED_mult`。
@@ -831,6 +882,7 @@
 
 ### [Enemy] `@export` 变量直接当运行期倒计时自减 → 配置值一次性消耗、第二次失效
 - Evidence / 证据: `scenes/bullet/launcher/laser_launcher.gd` 原 `time_count()` 里 `life_time -= 1`（`@export var life_time`），`active_state()` 未重置；`scenes/enemies/boss/erosion_tower.tscn:1571-1579` 两 launcher 设 `life_time=500`；塔组窗口 `erosion_tower_group.gd:19 shoot_time_max=60`。
+- UPDATE 2026-10-25: 塔组已改为序列驱动，`shoot_time_max` 字段移除；窗口计算现见 `erosion_tower_group.gd:188-199` 与 `resources/boss/tower_attack/*.tres`。
 - Notes / 说明: **现象**：erosion_tower 激光的 `life_time` 改了没效果。**机制**：`@export` 值被当运行期计数器自减，第一次激活后就到 0，之后 `if life_time > 0` 永不成立 → 不再 `stop_rotating`（配置只生效一次）；且倒计时从 `active_state()` 起算、把固定 `warning_time=15` 预警也算进去，`life_time ≤ 15` 时预警阶段就“到期”，而 `stop_rotating()` 有 `is_rotating` 门被静默丢弃，随后预警结束 `start_rotating()` 照启动 → 反转不停。**修法**：配置与运行期分离（`life_time` 保持不动的 `@export`，新增 `life_time_left`，`active_state()` 重装并同时重置 `warning_time`/`end_time`/`is_stop`），life 计时移到预警之后。**通用教训**：任何 `@export`/`const`/场景覆盖值都不可在运行期被原地自减当计数器；要倒计时应另存私有计数器并在每次激活重装。`game_eval` 验证：`life_time=20` 35 tick 后 `is_stop=true`；第二次激活仍按 20 停止（重置生效）；`life_time=0` → 预警后直接 idle 不出光；`total_active_ticks(100)==130`。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-02
@@ -941,6 +993,8 @@
 ### [Mod/UI] MOD 管理迁入 option 页签：排序持久化 + 图标 + 共享 toggle；页签列会遮挡左对齐内容
 - Evidence / 证据: `script/mod_manager.gd`（`ORDER_PATH=user://mods/mods_order.json`；`_load_order`/`_save_order`/`get_order`/`set_order`；`_cmp_order` 先用户序、后 `(load_order,id)`；`list_mods()` 返回 `icon` 并按 `_cmp_order` 排序；`_mod_icon_path` 先 loose `rec.dir/icon.png` 再 `manifest.icon`）；`script/mod_option.gd`（`extends OptionMenu`；行 = SelectBar + `TextureRect` 图标 + Label + `ui/option_toggle.tscn`；`_input` 手写鼠标/触屏拖动 + `_target_index`/spacer 换位；`_move_selected` 上下箭头；`Image.load`→`ImageTexture`）；`script/option_toggle.gd`（`set_on(v, animate)`，`seek(current_animation_length, true)` 无动画定位）；`ui/mod_option.tscn`（`Scroll.offset_left=122` 避开页签列、`Content.size_flags_horizontal=3`）；`ui/option.tscn`（`menu_box/Mod` + 第三个 `option_button.tscn`，`button_id=option_mod`）；`scenes/main/menu_screen.gd`（删自建 MOD 按钮，`ensure_unlocked()` 移入 `_ready`）；`ETN_localization.csv`（`mod_*`）。
 - Notes / 说明: ① **页签列遮挡**：`ui/option.tscn` 内页签列 `Node2D`（含 `ColorRect` x 0..139）排在 `menu_box` **之后** → 绘制在子页内容之上；GAME 页靠 Label `horizontal_alignment=2`（右对齐）+ `offset_transform_position` 规避，**左对齐的新子页**必须把 `Scroll.offset_left` 推到页签列（≈139）之外，否则开头被裁（本次 MOD 提示首两字消失即此因）。② `user://` 下的裸 PNG **不能用 `load()`**（未 import），须 `Image.load(path)`→`ImageTexture.create_from_image()`；`res://`（pck 内）才走 `load()`。③ 用户排序只作**同级 tie-break**，依赖/冲突仍由拓扑强约束；且与启停一样**重启生效**（pck 不可卸载）。④ 小坑：`@onready var x: Button = %UpBtn` 若节点实为 `TextureButton` → 运行时 `Trying to assign value of type 'TextureButton' to a variable of type 'Button'`（断点），类型须写 `TextureButton`/`BaseButton`。⑤ 共享 `ui/option_toggle.tscn` 抽自 game_option 的开关三件套，仅 MOD 页使用（未重构 game 页）。
+- SUPERSEDED: 2026-10-18 管理页改为分栏布局（Content 左 144、左侧分组列表/右侧详情），旧 `Scroll.offset_left=122`、`SelectBar` 与行内 tooltip 描述失效；页签列遮挡仍需保持内容左边界在 139 之外。（来源：code）
+- SUPERSEDED: 2026-10-18 GAME 页改为卡片分区并复用 `ui/option_toggle.tscn`；GAME 不再靠 Label 右对齐 + `offset_transform_position` 规避页签列，内容统一从 x=150 起排；共享开关现同时服务 GAME 与 MOD，并补了 focus/`ui_accept`。（来源：code）
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-04
 
@@ -1022,6 +1076,8 @@
 - Notes / 说明: **目标**：每个玩家的道具/PS 只为**自己的伤害**触发，且触发在**自己端**；host 不再被客机伤害误触发。**机制**：`owner_peer` 作"独立 id"落点；host 结算后按 `owner_peer` 决定：本机 → 自然 emit；客机 → `suppress_proc` 抑制 host 本地 emit + `_remote_enemy_proc` 发回归属端发射。击杀（`hp_before>0 && hp_after<=0`）与 DOT（`entry.applier_peer`）同归属。**为什么不是"过滤 51 个监听器"**：全局信号无法按归属过滤；但每个客户端进程只有本机玩家的道具/PS，故"只在归属端发射"即等价归属。**β 难点（`source_node` 需活来源）**：权威回传是延迟的，届时来源子弹已 `idle_state` 回池 → `iori_ps`（分裂）/`mint_chocolate_parfait`（按 `flight_time` 加乘）失效；改为二者监听 `GameEvents.player_projectile_hit`（`HitBox._emit_self_hit` 命中瞬间发射、携带 live bullet），其余仍走权威回传。**通用教训**：① 多玩家共享"全局权威事件"（如 `enemy_damage_taken`）时，用"归属 id + 只在归属端发射"代替"在权威端统一发射"，可零侵入所有监听器地实现归属；② 需要"活对象"的旧式 proc（从事件里 `get_node(source_node)`）与"权威延迟回放"天然冲突，应改挂到**命中瞬间**的信号；③ 一次性/延迟回放路径要把**权威数值**与**归属 id**一起带回，且击杀判定用 hp 前后差比 `is_dead` 信号更精确（复活型敌人）。验证：`--coop-devowner` 客机命中 → host `proc=0`、客机 `proc=1`（`op=<客机 id>`）；`--coop-devbattle --coop-devreset --coop-devpause --coop-devpreplaced --coop-devfollow --coop-devbuff` 无 `SCRIPT ERROR`。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-05
+- 补充 / 2026-10-14: 活对象信号迁移不等于前置数值已跨端生效；COOP-008 的实际 wire roundtrip 证明仍缺伤害修饰契约，见文末 [Coop/Combat] 条目。
+- SUPERSEDED: 2026-10-14 随后以本体前置阶段和协议 v5 补齐数值契约，真实双端 damage 场景已通过；上述补充保留为修复前观察。
 
 ### [Mod] 命中闭包本地回放 / 测试房重置-换角色同步 / 道具视觉同步
 - Evidence / 证据: `scenes/bullet/poison_ring.gd:44-57`（`apply_buff` 在 `hit_box.damage_data.on_damage_dealt` 闭包内，只在 `_take_damage_internal` 执行）、`ui/character_test_menu.gd:31-47 reset_player()`（`emit_test_room_reset`）、`scenes/main/test_room.gd:56-91`（`reset_clear_unit` 清 PlayerRoot 非"Player"/召唤物/特效；`refresh_enemies` 清非 `initial_enemies`）、mod `net/coop_net.gd`（`_intercept_enemy_damage`/`_gate_projectile_self_hit` 本地跑 `on_damage_dealt`；`_replace_player_for_peer` 远端分支补 `player_scene_by_peer`；`_on_local_test_room_reset`/`_despawn_owned_summons_local`；`_remote_item_visual`/`_hook_visual_roots`/`_remote_visual_node`）；本体 `script/hit_box.gd`（**移除** `on_remote_hit`/`run_remote_hit`）、`script/player_bullet.gd`/`normal_bullet.gd`/`megu_bullet.gd`。
@@ -1353,8 +1409,8 @@
 - Date / 日期: 2026-10-07
 
 ### [Mod] 聊天室升级页按钮：升级页背景不透明且 layer 更高，按钮须放到上层 CanvasLayer
-- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/ui/coop_chat.tscn`（`%UpgradeChatButton` 挂 `CoopChat` layer 119；HUD 按钮在本地玩家 `$GameUI/AmmoPosition`）、`ui/coop_chat.gd`（`_upgrade_active` 由 `GameEvents.round_upgrade`→true / `round_upgrade_end`+`round_upgrade_closing`+`round_start`+`game_over`→false 驱动；`_ensure_upgrade_button()`；`_pointer_free()`）、`ui/UpgradeScreen.tscn:440-456`（`layer=2`，不透明 `ColorRect`）、`ui/game_ui.tscn:182`（`GameUI` 默认 `layer=1`）。
-- Notes / 说明: **现象**：升级页里看不到/点不到手机开聊按钮。**根因**：升级页 `UpgradeScreen` 是 `layer=2` 且背景不透明，玩家 HUD 按钮在 `$GameUI`（默认 `layer=1`）→ 被完全盖住（视觉与命中都被遮挡）。**修法**：在 `CoopChat`（`layer=119`）放第二个按钮 `%UpgradeChatButton`（场景节点，位置/大小编辑器可调），升级阶段显示；用事件（而非轮询）控制显隐，兼容升级页「刷新」重建（刷新不重发 `round_upgrade`，但仍在升级阶段，按钮保持）。**门控放宽**：鼠标分支由「仅 `_is_open`」改为「指针空闲」`_is_open or Input.mouse_mode==MOUSE_MODE_VISIBLE`——游玩期准星把鼠标设为 `CONFINED_HIDDEN`（不处理也不 consume，不误触/不挡开火），升级页/暂停等鼠标 `VISIBLE` 时桌面可点。**无头限制**：headless 会把 `Input.mouse_mode` 强制为 VISIBLE（写 `CONFINED_HIDDEN` 读回仍为 `0`），故「隐藏」分支只能靠条件本身保证、无法无头断言。**Enter 仍归聊天**（LAN 下不触发升级页 `ui_accept`；升级确认走空格/手柄A/鼠标）。验证（无头探针）：两按钮鼠标(VISIBLE)命中=true、触摸=true、触摸后同帧鼠标被守卫忽略=false、升级态开关 `begin=true/end=false`；双进程 LAN `--coop-devchat` 两端 `log=2` 无 `SCRIPT ERROR`。
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/ui/coop_chat.tscn`（`%UpgradeChatButton` 挂 `CoopChat` layer 119；HUD 按钮在本地玩家 `$GameUI/AmmoPosition`）、`ui/coop_chat.gd`（`_upgrade_active` 由 `GameEvents.round_upgrade`→true / `round_upgrade_end`+`round_upgrade_closing`+`round_start`+`game_over`→false 驱动；`_ensure_upgrade_button()`；`_pointer_free()`）、`ui/UpgradeScreen.tscn:440-456`（`layer=4`，不透明 `ColorRect`）、`ui/game_ui.tscn:182`（`GameUI` 默认 `layer=1`）。
+- Notes / 说明: **现象**：升级页里看不到/点不到手机开聊按钮。**根因**：升级页 `UpgradeScreen` 是 `layer=4` 且背景不透明，玩家 HUD 按钮在 `$GameUI`（默认 `layer=1`）→ 被完全盖住（视觉与命中都被遮挡）。**修法**：在 `CoopChat`（`layer=119`）放第二个按钮 `%UpgradeChatButton`（场景节点，位置/大小编辑器可调），升级阶段显示；用事件（而非轮询）控制显隐，兼容升级页「刷新」重建（刷新不重发 `round_upgrade`，但仍在升级阶段，按钮保持）。**门控放宽**：鼠标分支由「仅 `_is_open`」改为「指针空闲」`_is_open or Input.mouse_mode==MOUSE_MODE_VISIBLE`——游玩期准星把鼠标设为 `CONFINED_HIDDEN`（不处理也不 consume，不误触/不挡开火），升级页/暂停等鼠标 `VISIBLE` 时桌面可点。**无头限制**：headless 会把 `Input.mouse_mode` 强制为 VISIBLE（写 `CONFINED_HIDDEN` 读回仍为 `0`），故「隐藏」分支只能靠条件本身保证、无法无头断言。**Enter 仍归聊天**（LAN 下不触发升级页 `ui_accept`；升级确认走空格/手柄A/鼠标）。验证（无头探针）：两按钮鼠标(VISIBLE)命中=true、触摸=true、触摸后同帧鼠标被守卫忽略=false、升级态开关 `begin=true/end=false`；双进程 LAN `--coop-devchat` 两端 `log=2` 无 `SCRIPT ERROR`。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-07
 
@@ -1375,6 +1431,7 @@
 - Notes / 说明: **① 抛物线金币**：`drop()` 里 `body.active_state()`（触发 `on_coin_spawned`）**早于** `curve` 构建，故只能按 `net_id` 延后一帧读 `parabola.curve` 转世界坐标广播；客机按折线+**墙钟**驱动 `coin_traj` 飞行、落地才 `can_pick`（拾取仍走 host 共享）。**② 角色状态**：`cstate` 是 int 且 `player.gd` 对直接子节点 OR 聚合；**`apply_network_character_state` 只准写视觉节点**——Aris 若写 `gun_heat.k` 会触发 `k_changed`→`add_heat_critical`/`gun_ammo_count` 玩法；Hoshino 若写 `melee_rank/shot_rank` setter 会 emit `*_rank_change`→`enhancement_shot_count`。**③ Kasumi 钻头是瞬态**（`kasumi_melee` 临时实例化、非持续状态、且无 `on_player_melee` 调用点）→ 用预留的 M5 角色事件通道广播、镜像生成 `set_script(null)` 的纯视觉钻头。**④ Hina QTE**：`Engine.time_scale=0.07` 是**每进程**的；客机只慢自己、房主会连同 mod 的 delta 发送节奏（`_state_timer`/`_snapshot_timer`）一起饿死→全场卡顿，且客机镜像跳帧、敌人仍常速（子弹时间手感失效）。联机改为**等比慢放 QTE 动画**（`qte_bar/AnimationPlayer.speed_scale=0.07`；bar 本就由 `qte_anim` 的 `bar:position` 轨道驱动），世界不减速。**通用教训**：跨端回放"角色持续状态"一律只动视觉、别碰会发 gameplay 信号的 setter；会改 `Engine.time_scale` 的本地机制在联机下要么改动画慢放、要么 host 权威广播。
 - Source / 来源: user + code
 - Date / 日期: 2026-10-07
+- SUPERSEDED: 2026-11-20 金币弹道重做：`drop()` 先建代码弹道状态再 `active_state()`，host 经 `get_trajectory()` 同步读世界折线并随包下发 `duration`（协议 v12 / mod 0.1.25），不再延后一帧读 `curve`；本条其余角色状态/QTE 结论仍有效。
 
 ### [Mod] 聊天室「发送即释放」：控件占用/释放与窗口淡出解耦
 - Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/ui/coop_chat.gd`（`_acquire_controls`/`_release_controls`/`_controls_held`；`_open_chat`/`_refocus` 占用、`_submit`/`_hide_now` 释放）。
@@ -1629,6 +1686,7 @@
 - Date / 日期: 2026-10-08
 
 - UPDATE 2026-10-08: 补 `_ako_force_release_owner`/`_remote_ako_force_release`（`coop_net.gd`）——host 因 BOSS/超距/看门狗/敌人失效强制释放时，回通知 owner 本机链 `release_enemy()`，避免客机链一直显示锁定到自身超时。
+- UPDATE 2026-10-25: 上述 host 夹取只对带 `frozen` 的本体敌人成立；侵蚀之塔这类「聚合实体根」（Node2D，无 `frozen`）现在会被拒绝并收回链，不再把整组 Boss 拖走（见下方「[Coop] Ako 链锁到塔组根…」）。
 
 ### [Mod] tsurugi 第二枪后坐同步：开火事件带枪节点路径 + 镜像第二枪一并禁用
 - Evidence / 证据: 本体 `scenes/player/tsurugi/second_shoot.gd`（按住 kick → `second_gun.is_shoot=true`；第二枪=`Kick/blood_n_gunpowder`=PlayerGun，主枪=`GraphicsGun/Gun`）；`script/player_gun.gd:_shoot()` → `GameEvents.emit_player_gun_shoot(self)`；子弹走 `ProjectileSpawner.spawn_core`→`on_projectile_spawned`（已同步），枪口走 `on_visual_activated`（已同步）。mod `coop_net.gd`：`_on_local_gun_shoot`（`:7513`，改带 `p.get_path_to(gun)`）、`_server_player_gun_shoot`（`:7530`）、`_remote_player_gun_shoot`（`:7547`，按路径解析镜像枪 `_shootAnim`，失败回退主枪）；`coop_player_proxy.gd:setup`（`second_gun` 同主枪关 physics/process + 锁 `is_shoot=false`）。`coop_player_proxy._apply_weapon_look` 已对 `second_gun.look_at`。
@@ -1653,18 +1711,26 @@
 - Notes / 说明: 需求（user）：MOD 行悬停显示跟随鼠标的描述框（名字+版本+作者+描述）、触屏点按显示/再点或点空白隐藏/拖动隐藏。**复用模式**：① 鼠标悬停用 `_process` 每帧 `get_global_mouse_position()` + 整行 `get_global_rect().has_point()` 轮询（比 `mouse_entered/exited` 稳，且覆盖行内开关等子控件），并用 `_touch_mode`（`_input` 里 `InputEventScreenTouch` 置真、真实 `InputEventMouse`（`device != DEVICE_ID_EMULATION`）置假）在触屏时关闭轮询；② 触屏点按切换、点列表空白/拖动隐藏。**坐标要点**：MOD 面板挂在 `CanvasLayer` 下且无缩放，`get_global_mouse_position()` 与 `get_global_rect()` 同系可直接比较；列表空白处用 `list_scroll.get_global_transform_with_canvas() * event.position` 把 `gui_input` 本地坐标换算到画布（同 `enemy_test_menu`）。tooltip 节点是场景静态节点（便于可视化编辑），描述为空时隐藏描述行、不加新本地化键。`game_eval` 实测：悬停跟随、触摸点按切换、`_row_at` 整行命中、长描述自动换行均正常。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-08
+- SUPERSEDED: 2026-10-18 管理页改为右侧常驻详情，tooltip 节点、`_process` 轮询与触屏点按显隐逻辑已移除；描述改由详情页 Label 常驻显示。（来源：code）
 
 ### [Mod] MOD 描述本地化用「中文原句作翻译键」+ PowerShell 读 mod.json 必须 UTF-8
 - Evidence / 证据: `mods/etn_coop/mod.json`、`mod_sdk/coop_mod/mods/etn_coop/mod.json`（`author` / `description`）；`mods/etn_coop/i18n/coop_i18n.gd` 与打包源同名文件（`MESSAGES` 新增「中文原句」为键 + en，`install()` 对缺失语言回落 en）；`mod_sdk/build_coop_mod.ps1`（原 `Get-Content -Raw | ConvertFrom-Json` 改为 `[System.IO.File]::ReadAllText(path, UTF8) | ConvertFrom-Json`）。
 - Notes / 说明: ① 本体 MOD 面板 tooltip 的 `TipDesc` 是**默认自动翻译的 Label**，故 mod.json `description` 可直接填中文原句（它同时作为翻译键），mod 侧在 `coop_i18n.gd` 以该原句为 key 提供 en 即可中英切换。相比用语义键（如 `coop_description`）：这样在 mod 未挂载/未启用、i18n 未注册时仍显示可读中文，而非露出原始键。未给 pt/vi 时 `install()` 自动回落 en。② **坑**：`mod.json` 一旦含中文，`build_coop_mod.ps1` 原用 `Get-Content -Raw | ConvertFrom-Json` 在 PowerShell 5.1 下按 ANSI(GBK) 读取 → JSON 解析失败、`$version` 变空（漏生成版本化 zip）并刷 `ConvertFrom-Json` 报错；改 `ReadAllText(..., UTF8)` 后正常。**通用规则：脚本/工具读取可能含非 ASCII 的 UTF-8 文件必须显式指定 UTF-8。**
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-08
+- SUPERSEDED: 2026-10-18 `description` 现由 MOD 管理页右侧详情常驻展示；自动翻译规则与中文原句作 key 的用法不变。（来源：code）
 
 ### [Buff] buff 场景→组件重构丢失 `player_buff_success` 广播：tsurugi PS[1] 濒死复活加成失效
 - Evidence / 证据: 旧 `scenes/player_buff/last_stand_buff.gd:clear_buff()` 调 `GameEvents.emit_player_buff_success(self)`；新组件 `resources/buff/components/last_stand_component.gd` 成功路径 `check_player_hp()`→`_remove_self()`→`deactivate()` 未再发。`GameEvents.emit_player_buff_success` 定义于 `script/GameEvents.gd`，全仓仅 `scenes/player/tsurugi/tsurugi_ps.gd:35` 订阅（`add_player_ability`）。修法：组件在 `deactivate()` 非超时分支 `manager.buff_success.emit(resource)`，`scenes/manager/player_buff_manager.gd:_relay_buff_success` 转发到 `GameEvents.player_buff_success(buff: Buff)`；payload 由 Node 改为 Buff（无其它订阅者/mod 引用）。
 - Notes / 说明: **同类孤儿信号**：同次重构还遗留 `GameEvents.enemy_hit_position`（`emit_enemy_hit_position` 从未被调用，唯一订阅者 `scenes/update_item/test_ammo.gd:5`；`test_ammo` 无任何 item/shop 引用，已删除信号+场景）。**通用教训**：信号从"场景脚本"迁移到"资源 + 组件"时，旧场景里 emit 的全局事件必须逐个迁移；审计法=对每个 `GameEvents` 信号交叉检查 `emit_*` 调用与 `.connect`，"有订阅、无发射"即回归。另：编辑器 `@tool` 测试上下文**没有 autoload 实例**，组件内对 `GameEvents`/`PlayerData` 的访问需 `!= null` 短路守卫，`tests/` 才能覆盖该路径（`test_last_stand_success.gd`）。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-08
+
+### [Perf/Combat] 追踪激光的等距锁定顺序会改变折线路径
+- Evidence / 证据: `script/targeting.gd:64`、`scenes/update_item/homing_bullet.gd:41`、本地 `tests/laser_targeting_probe.tscn`。
+- Notes / 说明: 对称站位、同点堆叠时，距离相等的敌人在旧版完整排序中未必按注册先后排列。直接按遍历顺序截取前九名会改变途经目标或末位目标。探针按槽位对照旧版，覆盖同距、移动枪口、缩减上限、帧内释放目标和回池。在 Windows Godot 4.7 headless 中，96 个随机分布候选时每次选敌并填槽由 238 µs 降至 33 µs；大量并列时为 185 µs／150 µs。测量复用物理帧候选缓存。
+- Source / 来源: test
+- Date / 日期: 2026-11-27
 
 ### [Mod] player_laser_beam 远端不跟随/不追踪：一次性特效通道不足，需按 effect_id 建持续光束状态通道
 - Evidence / 证据: `scenes/bullet/player_laser_beam.gd`（无 `velocity`；`follow()` `:99`；新增 `network_get_beam_state`/`network_apply_beam_state`、`_physics_process` 远端插值）；`scenes/weapon/Supernova_Abi_Eshuhs_Sword_of_Light/charge_laser_gun.gd:120-124`（`active_state`→`notify_local` 早于 `:155-158` 的 `follow`）；`mods/etn_coop/net/coop_net.gd`（`_on_projectile_spawned` 无 velocity → 一次性特效通道；新增 `_follow_nodes`/`_flush_follow_states`/`_sanitize_follow_entry`/`_server_effect_follow_batch`/`_remote_effect_follow_batch`/`_apply_remote_follow`）、`mods/etn_coop/net/coop_visual_sync.gd`（`get_effect`）；`scenes/update_item/homing_bullet.gd:32-46`（仅本地设 `point_targets`）。
@@ -1677,6 +1743,13 @@
 - Notes / 说明: **现象**（user 追问「其它同类问题」）：`murky_hand_scythe` 远端飞出/环绕段正常，回程段却飞向**接收端自己的玩家**，到不了拥有者身边就隐藏。**根因**：与 `player_laser_beam` 同源——无 `velocity` 走一次性视觉通道，克隆后按**本机**外部驱动（`player` 引用）继续跑，未同步拥有者轨迹。**修法**：把已建的持续状态通道泛化为通用形态（`network_get_visual_state`/`network_apply_visual_state(p,r,sc)`），`_on_visual_activated` 也登记实现该方法的节点；镜像 `_net_remote_driven` 时 `_physics_process` 只把位置/朝向/缩放插值到网络目标并保留 `sprite_2d` 自旋、跳过本地归位；采集端跳过 `is_idle==1`（视觉通道节点 idle 不回收 `net_effect_id`）。**判据**：自驱型（`laser_launcher` 自行计时旋转）本就无需通道；外部驱动型（跟随/追踪/归位 owner）必须持续同步。**排错法**：审「无 velocity 但被本体每帧驱动」的持续视觉，凡克隆端自己按本机 `Player`/状态机跑的都属此类。两份副本同步。待双端实机验收。
 - Source / 来源: user + code
 - Date / 日期: 2026-10-08
+- SUPERSEDED: 2026-10-24 「采集端跳过 `is_idle==1`」已被「idle 显式通知远端 + 克隆按 eid 复用」替代，见下方《远端镰刀回收后不消失/越打越多》。（来源：code + test）
+
+### [Mod] 远端镰刀回收后不消失/越打越多：spawn 必须按 effect_id 复用克隆，idle 必须显式通知远端
+- Evidence / 证据: `scenes/update_item/murky_hand_scythe.gd:49/77`（每次激活 `on_visual_activated`，`net_effect_id` 不变）；`mods/etn_coop/net/coop_net.gd:3853-3885`（同节点重播 spawn）、`:6795-6802`（旧：`is_idle==1` 直接跳过）、`:6911-6936`（follow 套用）；`mods/etn_coop/net/coop_visual_sync.gd:186`（旧：先取共享池任意空闲节点）、`:198-206`（旧克隆映射被覆盖后既不隐藏也不释放）、`:255-273`（池上限 24 才回收）；`scenes/update_item/murky_hand_scythe_icon.gd:70-81`（`_net_remote_driven` 分支跳过本地归位）。复现：HEAD 旧 PCK 双进程 LAN，3 轮 idle/shoot 远端克隆 `count=2→3→4` 且旧克隆保持可见。
+- Notes / 说明: **现象**（user）：联机时远端视角的镰刀回收到拥有者身边后不消失，反复射击后场面残留多把。**根因**：池化道具特效节点由本体复用、`net_effect_id` 不变，但接收端 spawn 不按 eid 复用克隆；同时拥有者 idle 时 follow 通道直接 `continue`，远端克隆因 `_net_remote_driven` 跳过本地归位而永不自行隐藏 → 每轮激活新增一个可见克隆，旧克隆被覆盖映射后无人回收。**修法**：① `CoopVisualSync.spawn_visual_effect` 同 eid 优先复用 `_by_effect_id` 中的同一节点（失效/待删先剔除），`_acquire_effect` 跳过被其它 eid 占用的节点；② 新增 `idle_effect(eid)`：`idle_state()` 隐藏但保留映射、不写 `_ended_effect`（该 eid 之后还要复用）；③ `_flush_follow_states` 对 `network_get_visual_state` 的 idle 节点按 `FOLLOW_IDLE_RESYNC_MSEC=500` 节流发 `{eid,h}`（unreliable，转入 idle 立即发、重发自愈），`_sanitize_follow_entry` 在坐标校验前分流 `h`，`_apply_remote_follow` 收到 `h` 调 `idle_effect`；④ 本体 `network_apply_visual_state` 收到活跃状态时若处于 idle 则恢复 `is_idle=0`/`visible=true` 并吸附到目标（不重跑 `active_state()`，避免重启飞/环绕计时）。**通用教训**：① 稳定 `effect_id` 的持续视觉，接收端必须按 id 复用节点，「共享池取空闲」只适用于一次性/无稳定 id 的特效；② 空闲通知要区分「暂时隐藏（保留映射、可复用）」与「终态 despawn（写 ended、不可复活）」，混用会让 id 永久失效或克隆永久残留；③ 以 unreliable 传可见性状态必须配节流重发 + 活跃状态自愈，否则迟到的隐藏包会把克隆永久隐藏。协议 v5→v6（follow 载荷新增 `h`），`MOD_VERSION` 0.1.12→0.1.13；两份 mod 副本同步。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-24
 
 ### [Mod] 联机延迟基线：中继链路/服务器是主因，mod 侧为固定插值滞后与 WS 可靠化
 - Evidence / 证据: 同机两 headless peer 实测（`--coop-host`/`--coop-relay-host`）+ `sim-report`：LAN RTT ~4–10ms；默认中继 `mc.yqst.top:32085` RTT ~115ms；对服务器基础 TCP 握手 RTT ~27–61ms（中位 31）。代码：`mods/etn_coop/net/coop_snapshot_buffer.gd:compute_delay`（floor `snapshot_interval*2`、clamp `[0.05,0.20]`）、`coop_relay_peer.gd:_put_packet_script`（`_ws.send` 可靠有序）、`:212-224`（收到一律标 reliable）、`coop_net.gd`（`unreliable_ordered` 玩家/敌人状态 `:4440/4460/5520`）、`coop_sim_regression.ps1`。
@@ -1966,6 +2039,7 @@
 ### [Support] 支援 EX 开局可用/无 cd 连放：`SupportData.ex_cost` 未初始化（=0）使门槛恒真
 - Evidence / 证据: `script/support_as.gd:43`（`now_cost >= ex_cost` 门槛）、`:58`（`skill_end` 复位 `now_cost=0`）、`:35-40`（`cost_count` 达标发 `support_ex_ready`）；`script/support_data.gd:132-154`（`get_card` 的 `has_card` 分支不直接设 `ex_cost`）、`:184`（`count_exp` 仅在 `now_lv>0` 设 `ex_cost`）、`:59-80`（`game_add_support` 不保证 `ex_cost` 与生成的支援一致）、`:42-49`（`ex_cost`/`now_cost` 定义）；`script/Game.gd:235`（`load_playerdata` 设 `game_support` 不调 `get_card`）；`mods/etn_coop/ui/coop_select.gd:31-33`（默认空支援不调 `get_card`）。修复：`mods/etn_coop/net/coop_net.gd`（`_on_first_round_add` → `_normalize_support_cost`）、`ui/coop_select.gd`（默认空支援补 `get_card`）。
 - Notes / 说明: **现象**（user，配图）：支援 HUD 显示 READY 但充能条为空——`cost_count` 在 `now_cost>=ex_cost` 时发 `support_ex_ready`（`support_card.gd:29` 的 `value=now_cost/ex_cost` 画成 `0/0` 空条），两者同时成立只可能 `ex_cost==0`；此时 `now_cost(0)>=ex_cost(0)` 恒真 → 开局即可放，`skill_end` 又把 `now_cost` 归 0 → 无限连放。**根因**：`SupportData.ex_cost` 只在 `get_card()` 里赋值，而 `get_card` 的 `has_card` 分支靠 `count_exp()`，`count_exp` 又只在 `now_lv>0` 时 `ex_cost=now_support.ex_cost`；一旦「支援场景被生成但 `get_card` 未按本体语义设 ex_cost」（存档 `load_playerdata` 设 `game_support` 不调 get_card、`coop_select` 默认空支援不调 get_card），`ex_cost` 停在默认 0。**联机侧修复（随 mod 分发）**：`CoopNet._on_first_round_add` 末尾 `_normalize_support_cost.call_deferred()`——在 `main.first_round` 的 `game_add_support()` 之后 `get_card(game_support)` 同步 + 兜底 `if ex_cost<=0: ex_cost=game_support.ex_cost` + `now_cost=0`；`coop_select._ready` 默认空支援补 `get_card`。**留档（本体根治，暂不改）**：① `support_data.gd:get_card` 的 `has_card` 分支应无条件 `ex_cost=now_support.ex_cost`，`game_add_support` 生成前调 `get_card(game_support)`；② `support_as.gd` 的 `_unhandled_input`/`skill_active` 加 `ex_cost>0` 门。**关键约束/实测**：`SupportData` 是 autoload 且先于 `ModManager` 加载 → `support_data.gd` **不可**随 mod `replace_files` 覆盖；而 `support_as.gd`（`class_name SupportAS`，子类 `extends SupportAS`）**可**覆盖且作用于子类——实测：临时 pck 覆盖 `res://script/support_as.gd`（加标记方法）后，`serina_as.tscn` 实例 `has_method(marker)==true`、`get_base_script().resource_path==res://script/support_as.gd` 且源码含标记。故将来做本体防御门可经 replace 分发。
+- SUPERSEDED: 2026-10-21 本体已根治：`support_data.get_card` 无条件写 `ex_cost`、`game_add_support` 生成前同步并清零、`support_as` 加 `ex_cost>0` 门控；mod 的 `_normalize_support_cost` 已删除。本条「本体根治暂不改」不再适用。（来源：user + code + test）
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-10
 
@@ -2032,6 +2106,7 @@
 ### [UI] 角色卡尺寸动画期间必须显式指定左右焦点邻居
 - Evidence / 证据: 用户 2026-10-11 反馈「角色已完全显示后，连续按左右键」「Esc 可以正常返回」并再次复现；真实 `user://logs/ETN_debug.log` 出现角色卡 → `BranchButton` → null；`scenes/main/menu_screen.gd:_link_player_card_focus`；`ui/player_card.gd:_has_card_focus/_on_card_focus_exited/switch_branch`；`ui/player_card_anim.tres:1020`；`tests/test_ui_ux_regressions.gd:_check_character_focus`。
 - Notes / 说明: 爱丽丝预览展开后，左移柚子并在 0.1 秒退场动画中右返，卡片宽度变化会使原生几何搜索选中仍可见的分支按钮；随后文本面板隐藏释放焦点，方向键与 Enter 均失效，Esc 仍走菜单返回逻辑。修复前折返检查失败，修复后通过。社团填卡后统一设置角色卡的左右邻居，边界指向自身，避免动画影响目标；本体分支按钮沿用同一左右路径。Tab 仍能进入分支按钮，卡片把子按钮焦点视为自身预览焦点；切换分支的 RESET 隐藏面板前先将焦点交回角色卡，避免另一条丢焦点路径。
+- SUPERSEDED: 2026-10-19 分支切换不再先播 `RESET`（改为 `branch_anim` 从展开态直接过渡，结束后按焦点确定性复位），因此不再有「RESET 隐藏面板」这一路径；`switch_branch` 仍会先把焦点交回角色卡，并新增 `_switching` 防重入。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-11
 
@@ -2107,6 +2182,104 @@
 - Source / 来源: test
 - Date / 日期: 2026-10-13
 
+### [UI/Mod] 页签工厂只统一采用接口的控件，旧安装包不会自动变样式
+- Evidence / 证据: 用户确认目标为已安装 COOP；直接挂载其 `etn_coop.pck` 核对 `entry/coop_entry.gd:138`、`ui/coop_ui_style.gd:23`，与工作区 `mods/etn_coop/` 副本一致；`script/mod_api.gd:13`；`tests/test_ui_ux_regressions.gd:_check_settings`。
+- Notes / 说明: 已安装 COOP 0.1.14 自建 `Button`，使用 11 号字、独立绿色主题和 32 像素最小高度；本体页签为带动画的 `PanelContainer` 和 19 号文字。隔离验证确认即使移除 mod 主题，组件和动画差异仍在。新增 `ModAPI.create_option_tab` 后，本体与采用接口的 mod 页签共用场景；带原安装包的渲染检查中，测试页签外观统一，旧 COOP 页签仍保持其自定义样式。SDK 示例更新不会替换玩家已有 `.pck`，需 mod 作者采用接口并重新发布。不要把“共存检查通过”写成“旧 COOP 样式已修复”。
+- Follow-up / 后续（2026-10-16，来源：user | code | test）：用户指出当前 COOP 导航仍有细微差异。隔离复制并挂载当前安装的 **0.1.10** 后，运行时确认它与本体共用 `res://ui/option_button.tscn` 根组件，但其已打包 entry 仍自行 `Label.new()`，节点名 `coop_option`，字体/字号/描边由 Mod 写死；本体的 `Label` 文本为空。两者同为 19 号字，差异来自新共享 Label 的内部留白、裁切及垂直排版：本体 Label 局部矩形 `(6,3,116,25)`、`clip_text=true`，Mod 自建 Label 为 `(6,5,116,22)`、`clip_text=false` 且未采用内部留白；因此仅根节点一致不能证明文字一致。工作区 `mod_sdk/coop_mod/mods/etn_coop/entry/coop_entry.gd:139` 已用 `ModAPI.create_option_tab`，需重新打包安装才影响实际游戏。此次 0.1.10 与此前 0.1.14 是不同安装包的观察，不能混写为同一实现。核对记录：`.godot/settings_nav_audit_20261016/installed-tab-inspection.log`。
+- SUPERSEDED: 2026-10-16 上述将旧文字实现归因于“当前已安装 PCK”的结论不成立。空工程独立挂载重装前备份 `installed-backup/etn_coop.pck`，输出 `OLD_PCK_USES_FACTORY=true`、`OLD_PCK_MANUAL_LABEL=false`；旧实现实际来自项目内 `mods/etn_coop/` 镜像。此前只隔离了 user://，未隔离 res://，读取的虚拟路径不能证明来自安装包。用户指出的视觉差异仍成立，原因修正为旧镜像遮蔽安装包（来源：code | test）。
+- Follow-up / 后续（2026-10-16，来源：code | test）：按用户“重新安装”要求，已用当前 SDK 源构建 87 文件 PCK，并替换用户安装目录，同时备份并同步项目镜像。空工程校验新 PCK entry 与源文件 SHA-256 一致；运行时 COOP 只有共享 Label，矩形、字体、留白与本体一致。82 项设置断言通过，存档、联机配置、Mod 状态和 project.godot 哈希不变；旧包/镜像保留于 `.godot/coop_reinstall_20261016/2db82db4/`。现有插件及退出资源报错仍保留。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-13
+
+
+### [Mod] ZIP 中存在 PCK 条目不等于安装成功；重装失败不会自动保留旧包
+- Evidence / 证据: `script/mod_manager.gd:1241,1255,1259`、`script/mod_option.gd:457`；`docs/CODEBASE_AUDIT_20261018.md`（归档） AUD-MOD-001。
+- Notes / 说明: 当前导入先清旧目录，文件打开失败时跳过但仍返回 `ok=true`。隔离探针先安装真实 PCK，再用 PCK 同路径目录/文件冲突包重装，结果提示成功却无 PCK。需要先暂存并完整校验，再交换目录；修复前调用者不能把成功返回当作所有文件写入成功，也不能依赖失败回滚。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+- SUPERSEDED: 2026-10-13 本轮已改为 `mod_installer.gd:4` 的暂存/验证/交换事务，文件/目录冲突、写入/交换失败及超限明确失败并保留旧安装。真实已挂载 PCK 更新亦通过。旧“失败不保留旧包”仅描述修复前行为（来源：test）。
+
+### [Testing] Godot 退出 0 与断言完成标记不能排除原生错误
+- Evidence / 证据: `tests/run_ui_ux_checks.py:98`、`tests/test_ui_ux_regressions.gd:127`；`docs/CODEBASE_AUDIT_20261018.md`（归档） AUD-TEST-001。
+- Notes / 说明: 两次隔离 UI 回归均 133 项断言通过、runner 退出 0，仍打印信号发射期间同步 `free()` 导致的原生 `ERROR:`。当前 runner 只检查 stderr 的 `SCRIPT ERROR:` 和 stdout 完成标记。错误检查应合并两条流，精确区分退出资源计数例外和真正错误；在动画信号恢复栈中拆除场景要延迟/队列释放并等待完成。此现象定位于测试拆除，不能直接当作正式 UI 故障。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+- SUPERSEDED: 2026-10-13 runner 已使用 `godot_check_output.py` 合并检查两条输出流，只精确豁免退出资源计数；动画信号恢复后的场景改为 queue_free 并等待一帧。133 项 UI 回归通过，原信号释放错误消失；通用“退出 0 不足以证明成功”结论保留（来源：test）。
+
+### [Android] 自适应图标必须按安全圆校验，不能只检查方形留白
+- Evidence / 证据: `android/icons/launcher_foreground.svg:2`、`android/icons/launcher_monochrome.svg:2`、`export_presets.cfg:137`；维护规则见 `docs/CONVENTIONS.md` §6.1。
+- Notes / 说明: 432×432 图层的安全区为居中、直径 264 px 的圆，位于同尺寸方形角落的猫耳仍可能被裁切。隔离 APK 中实际导出的前景及单色层最远像素半径约 127.47 px，低于安全半径 132 px；后续调整需要重新校验完整主体。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+
+### [Android] 图层尺寸合规与主体最小尺寸需分别核验
+- Evidence / 证据: `android/icons/launcher_foreground.svg:1`、`:2`、`android/icons/launcher_monochrome.svg:2`、`export_presets.cfg:138`；[Android 官方设计要求](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive)。
+- Notes / 说明: 当前自适应图层 432×432 px 对应 xxxhdpi 下的 108×108 dp；彩色前景与单色层可见主体均为 216×174 px，即 54×43.5 dp。SVG 矩形轮廓顶点距中心最远约 128.16 px，小于安全圆半径 132 px，且主体距画布四边至少 108 px，大于外缘保留区 72 px。安全区与留白符合要求，但若按主体宽高均至少 48 dp 严格核验，高度仍不足；不能用画布大小代替可见主体大小。轮廓顶点距离与上条 APK 栅格像素距离采用不同测量口径。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-13
+
+### [Coop] 选人准入与共享金币规则由用户敲定
+- Evidence / 证据: 当前会话用户选择；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:1046,6941,6954`；`docs/SYSTEMS.md` §5.8 / §8。
+- Notes / 说明: 选人开始后拒绝新加入、允许原身份断线重连；共享金币按拾取者倍率向上取整后共享全队。后续不得仅凭旧实现恢复成 SELECT 中随意接纳新身份，或对客机只结算未乘倍率的币值。倍率属性继续沿用现有客机自报、有界同步模型。
+- Source / 来源: user
+- Date / 日期: 2026-10-13
+
+### [Coop] 延迟节点回调传 ObjectID；重连中的召唤物必须等待连接与握手
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:4200,7230`、`net/coop_summoned_proxy.gd:98`；`tests/coop_recovery_checks.gd`。
+- Notes / 说明: `call_deferred(child)` 传入类型为 Node 的参数时，child 若已释放，错误发生在参数转换阶段，函数内部 is_instance_valid 尚未执行。改为传 instance_id 和会话代次，执行时重新解析、校验节点和所属会话。另一处实测错误来自保留场景重连时召唤物 proxy 在 CONNECTING 阶段发送 RPC：不仅需要 peer 非 null，还要 CONNECTED 及客机握手通过，再标记 despawn_sent 或发送状态。两项错误均被严格日志回归捕获并修复。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+
+### [Localization] Python strict CSV 仍会漏掉 Godot 吞引号的写法
+- Evidence / 证据: `tests/check_localization.py:10`、`tests/test_localization_format.py`；`.godot/repository_audit_full/csv_messages.log`。
+- Notes / 说明: 原字段中裸 `"Samuela the Beyond"` / `"Fruit Jelly"` / `"Momoyodou"` 被 Python csv.reader(strict=True) 保留，却被 Godot importer 去掉引号。须将整个字段括起、内部双引号写为两个。本分支原本修正 5 处 CSV 写法并重新生成 3 个 item 翻译资源；对齐上游时确认 `3e77cb5`/`44e2651` 已独立落地同样的修正（合并后 CSV 逐字节一致），故 rebase 后本分支不再改动 CSV 与 `.translation`，只保留 `.gitattributes` 行尾规则与守卫脚本。新守卫同时检查裸引号。
+- Source / 来源: test
+- Date / 日期: 2026-10-13
+
+### [Mod] `ExtensionHooks` 的命名链式钩子（add_hook/run_hooks）全仓库零调用，实际语义是「后赋值者覆盖」
+- Evidence / 证据: `script/extension_hooks.gd:128-174`（定义 add_hook/remove_hook/has_hook/run_hooks/notify_hooks）；本体 78 个调用点全部走单 Callable 的 `ExtensionHooks.intercept/notify`（如 `script/buff_router.gd:5`、`script/GameEvents.gd:186`）；联机 Mod 直接赋值约 40 个槽（`mod_sdk/coop_mod/mods/etn_coop/entry/coop_entry.gd:63-64`、`net/coop_net.gd:1780-1830`）。
+- Notes / 说明: `:129` 的注释宣称「多个 mod 需要挂钩同一扩展点时用 add_hook/remove_hook，避免直接赋值互相覆盖」，但本体从未调用 `run_hooks/notify_hooks`，该能力实际未接通：第二个 Mod 挂钩同类扩展点会静默覆盖前一个，无告警。要真正支持多 Mod 共存，需让本体调用点改走命名钩子并按 Mod 归属登记。
+- SUPERSEDED: 2026-10-13 已修复——新增 `intercept_named`/`notify_named`/`is_hook_active`，本体 86 处调用点迁移到命名入口，命名回调与字段赋值双轨共存（见下方同名条目的新记录）。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
+### [Mod] 启动期自动停用（缺依赖/依赖环/冲突）会被写进 `mods_state.json`，造成永久禁用
+- Evidence / 证据: `script/mod_manager.gd:344-350`（`_fail_mod` 写 `_mods[id]["enabled"] = false`）、`:119-127`（`_save_state` 遍历全部 Mod 落盘）、`:1171-1176`（`set_enabled` 触发保存）。
+- Notes / 说明: Mod A 因依赖 B 缺失被停用时，用户此后任意一次切换别的 Mod 开关都会把 `A: false` 持久化；即使之后装上 B，A 也不会自动恢复。应把「用户启用状态」与「本次解析结果」分开存储。
+- SUPERSEDED: 2026-10-13 已修复——`_fail_mod()` 不再改 `enabled`（只写 `error`/`mounted`），`enabled` 回归「用户启用意图」并被 `_save_state` 持久化；另新增 `_disable_dependents()`：某 Mod 挂载失败时递归摘除依赖它的 Mod（同样只写运行期字段）。已用隔离 user 目录 + 3 个测试 Mod（缺依赖 / 缺 pck / 依赖缺 pck）验证：自动停用不再落到 `mods_state.json`，依赖方被正确摘出 `_resolved_order`。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
+### [Coop] 本体倒地文案键由联机 Mod 提供，本体 CSV 未定义
+- Evidence / 证据: `script/player.gd:138,144` 使用 `lan_player_down` / `lan_player_revived`（`_downed_text` 在同名或空翻译时回退英文 `DOWN!`/`REVIVED!`）；5 个 `ETN_*localization.csv` 均无这两个键；由 `mod_sdk/coop_mod/mods/etn_coop/i18n/coop_i18n.gd:130-132` 注入。
+- Notes / 说明: 未安装联机 Mod 时这两条文案永远是英文，单机中文本地化被 Mod 绑架。跨模块复用文案键应回归本体 CSV。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
+### [Coop] 联机信任模型由用户敲定：好友房默认可信，不做反作弊校验
+- Evidence / 证据: 用户 2026-10-13 判断（主机/客机数据校验「没有必要，而且对主机性能和延迟都拖累比较大」）；涉及 `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:3776-3784`（青辉石来源）、`:5988-6028`（命中位置历史）、`:6007`（回滚校验）、`:7479-7523`（召唤物所有权）；性能相关 `:325-358`（限流）、`:6157-6159`、`:6260-6262`（per-peer 转发）、`:1084`、`:6240`（reliable 大包）。
+- Notes / 说明: **反作弊类语义校验＝可选/可删**：青辉石来源校验、命中位置历史回滚、召唤物所有权拒绝分支、`max_hp`/`ammo` 语义上限、命中音效 key 白名单。**必须保留的三类护栏不是反作弊**：① 防崩 / 防远程代码执行——`_is_safe_remote_path` 路径白名单（客机可借此在 host 上 `load()` 任意场景并执行其脚本）、`is_finite`/`_finite_v2` 有限性、条目数上限（`BULLET_BATCH_LIMIT`、召唤物 32 上限）；② 防会话错乱——`_server_sender_ok()` 握手门控、`_session_generation` 代次校验；③ 玩法正确性——召唤物 owner 路由、`MapBounds.nearest_inside` 位置夹取、青辉石同颗 key 去重、客机拾取医疗箱后 host 端实体必须移除。性能事实：`_rate_allow`/`_rate_allow_tokens` 与 `_sanitize_*` 都是每 RPC / 每视觉条目一次的本地计算（量级 μs，无往返），且限流是**提前丢弃洪泛的性能保护**——删校验基本省不到 CPU，也不会降低延迟。真正拖累 host 与延迟的是：客机→host 视觉转发的 per-peer `rpc_id` 循环（每条包序列化 `peers-1` 次）、发送侧视觉队列无上限、以及 reliable 通道承载大包（`:1084` 全表广播、`:6240` 可靠视觉批）造成的队头阻塞。**落地（2026-10-13，code）**：已删除命中位置历史回滚及其全部连带结构（`_record_enemy_pos` / `_enemy_expected_pos` / `_enemy_pos_history` / `HIT_VALIDATE_MAX_DIST` / `HIT_VALIDATE_TOL` / `HIT_HISTORY_MAX` 与调用点），`_validate_enemy_hit` 精简为「目标存活」检查，`attacker`/`victim_pos` 保留为参数占位以免改动 RPC 签名；纯表现发送队列封顶（`_queue_visual`/`_queue_effect` + `PENDING_VISUAL_MAX=256`/`PENDING_VISUAL_RELIABLE_MAX=512`/`PENDING_EFFECT_MAX=256`）；UI 每帧轮询加早退与节流（`coop_menu`/`coop_room_label`/`coop_chat`/`coop_downed_indicator`）。per-peer 扇出改广播、reliable 全表 roster 改增量经评估后**未做**：前者需在包内携带来源 peer id 才能让 sender 忽略自身，后者要同步改 5 处 `_client_sync_roster` 接收语义，收益与风险不匹配。
+- Source / 来源: user
+- Date / 日期: 2026-10-13
+
+### [Mod] ExtensionHooks 命名钩子已接通：本体调用点走 `*_named`，字段直接赋值继续兼容
+- Evidence / 证据: `script/extension_hooks.gd:134-160`（`intercept_named`/`notify_named`/`_slot_of`/`is_hook_active`）；本体 78 处 `intercept/notify(ExtensionHooks.xxx,...)` 迁移为 `*_named("xxx",...)`，另有 8 处改用 `is_hook_active`（`scenes/main/main.gd:71`、`scenes/main/menu_screen.gd:52`、`script/projectile_spawner.gd:83,96`、`scenes/manager/enemy_buff_manager.gd:67`、`ui/pause_screen.gd:39,79`、`ui/round_timer.gd:73`、`scenes/player/hina/hina_ps.gd:36`、`scenes/player_support/ayane/ayane.gd:7`、`script/summoned_follower.gd:233`）。
+- Notes / 说明: 语义＝先跑 `add_hook` 命名回调（按 priority，接管类任一 true 短路），再跑同名字段赋值；`hook_name` 必须与字段同名，拼错在运行期 `push_error`（不再静默失效）；`is_hook_active(name)` 供「注入才覆盖默认值」的查询式分支。**例外**：`enemy_spawn_stat_scale` / `enemy_spawn_count_scale` 返回数值，属覆盖语义，仍走字段直接调用，不参与命名链式。旧 `intercept(cb,args)`/`notify(cb,args)` 保留给已发布 mod（本体已不再调用）。验证：56→58 个改动脚本 Godot 解析全过；`enemy_*_scale` 之外的直连 `.call()/.is_valid()` 已清零（静态集合比对 45 个调用名全部命中声明字段）。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
+### [Relay] `relay_server.py` 加固：CSPRNG 房间码、join 限速、资源上限、丢帧背压与并发心跳
+- Evidence / 证据: `mod_sdk/coop_mod/server/relay_server.py`（608 → 760 行）—— `_secure_choice = secrets.choice`、`generate_room_code()`（长度/字母表不变）、`join_block_reason`/`record_join_fail`（每连接 8 次/60 s、每 IP 40 次/60 s、30 s 冷却）、`MAX_ROOMS=256` / `MAX_TOTAL_CLIENTS=512`、`send()` 超水位丢帧 + 连续 3 次断开、`heartbeat_peers()` 并发 gather；`tests/test_relay_limits.py`。
+- Notes / 说明: 帧格式、控制消息类型与字段名、房间码字母表、帧长上限全部未变（客户端无需改动）；新增行为均由带默认值的环境变量控制：`MAX_ROOMS`、`MAX_TOTAL_CLIENTS`、`WRITE_OVERFLOW_LIMIT`、`JOIN_FAIL_WINDOW_SEC`、`MAX_JOIN_FAILS_PER_PEER`、`MAX_JOIN_FAILS_PER_IP`、`JOIN_BLOCK_SEC`。原实现「超水位 `await drain()` 5 s」会让一个只发不读的客户端拖住整条广播链与心跳，现改为丢帧保全部。注意：房间码仍是 4 字符（20 bit），限速只缓解枚举、不改变熵；如需强抗枚举必须加长或引入口令（会破坏现有 UI/客户端约定）。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
+### [Mod] `etn_coop` 不再整文件覆盖本体脚本：manifest 去掉 `replace_files`/`replace_paths`
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/mod.json`（删除 `replace_files: true` 与 `replace_paths: ["res://ui/round_timer.gd","res://scenes/item/pyroxenes.gd"]`，`name` 改为「ETN Coop 联机」）；本体这两个文件已内建 `ExtensionHooks` 调用（`ui/round_timer.gd:73,77,81`、`scenes/item/pyroxenes.gd:20,63`）。
+- Notes / 说明: 覆盖是冗余的，且经 `ModPackReplace` 构建时会把打包时刻的本体脚本嵌进 pck，在用户机上覆盖本体、把本体后续修复回退；`docs/ARCHITECTURE.md:161` 记录过同类事故（0.1.9 携带 `ScrollBox.gd.remap`）。`version` 字段刻意未改：它需与 `coop_net.gd` 的 `MOD_VERSION` 保持一致。
+- Source / 来源: code
+- Date / 日期: 2026-10-13
+
 ### [Render] 2D 物理插值开启后：逐帧 `_process` 驱动的节点须关插值，传送/复用点须 `reset_physics_interpolation()`
 - Evidence / 证据: `project.godot` `[physics] common/physics_interpolation=true`；`scenes/game_camera/gamecamera.tscn`、`camera_2d.tscn` 的 Camera2D `physics_interpolation_mode = 2`(OFF)；`script/player.gd` 的 `halo` 设 OFF；池化基类 `script/player_bullet.gd`、`script/entity_ENEMY.gd`、`scenes/item/coin.gd` 等的 `active_state()`/`idle_state()` 顶部 `reset_physics_interpolation()`；`script/map_bounds.gd` 拉回后 reset；coop 镜像 `coop_enemy_proxy.gd`/`coop_summoned_proxy.gd` 关插值、`coop_visual_sync.gd`/`coop_net.gd` 出生点 reset。依据 issue #4（Naitrate，高刷显示器角色/摄像机抖动）。
 - Notes / 说明: 高刷屏下渲染帧率 > 物理 60Hz 时，物理体按 60Hz 跳步、而相机在 `_process` 每帧跟随 → 相对抖动。开启插值让物理体在 tick 间平滑，但：① 位置在 `_process` 每帧赋值的节点（相机、逐帧 lerp 的视觉子节点）会与内插叠加 → 必须 `physics_interpolation_mode = OFF`（相机建议配 `position_smoothing` 由引擎在 `_process` 平滑）；② 对象池复用/传送时若不理会，会从旧坐标插值「拉丝」一帧 → 在最终定位后 `reset_physics_interpolation()`；③ 在 `_physics_process` 内移动的节点**不要**每 tick reset（会抵消内插）；④ 迁移期：新增需要逐帧 `_process` 定位的视觉节点应主动设 OFF，新增池化/传送点应补 reset。移动端原先硬编码 `Engine.max_fps = 60` 的 workaround 已由「帧率上限设置」取代。
@@ -2131,3 +2304,3021 @@
 - Notes / 说明: ①「下拉 + 手输」用 Godot 原生 `PROPERTY_HINT_ENUM_SUGGESTION`（`@export_custom`）——`@export_enum` 只能下拉、不能输入（`core/object/property_info.h` 列有 `PROPERTY_HINT_ENUM_SUGGESTION`）。② `_scan_content()`（`mod_manager.gd:87`）早于 `_run_entry_scripts`（`:90`），mod 在 entry 里注册的类型扫描期不可见 → 合成商店卡只存 `weapon_type` code，名称/图标延迟到 `character_shop_card.get_card()` 用注册表解析（卡片自带非空优先）。③ `register_weapon_type` 的 code 仅允许字母/数字/下划线/短横线（防路径穿越），图标只从“已注册 `icon_path`”加载；内置图标目录固定 `res://ui/weapon/<code>_icon.png`。④ 未知类型：名称回退原 code、图标 null，不崩。⑤ 编辑器 inspection：`@export_custom` 不做语法校验，但 hint 简单无碍。
 - Source / 来源: user + code + test
 - Date / 日期: 2026-10-13
+
+### [Mod] 角色 id 必须 `<mod_id>_` 前缀；想「无后缀」只能把 mod_id 取短
+- Evidence / 证据: `script/mod_manager.gd:930-937`（`if not id.begins_with(mod_id + "_"): return "缺少 mod 前缀..."`）
+- Notes / 说明: 自动注册 id 一律要求以 `<mod_id>_` 开头，否则被拒、角色不出现（非致命：push_warning + 跳过）。若想让角色 id 无额外后缀（如 `foo_izzy`），须令 `mod_id=foo` + 角色 id=`foo_izzy`；`mod_id=foo_izzy` + 角色 id=`foo_izzy` 不合法。`overrides` 可绕过该前缀校验（`_validate_id` 开头 `if overrides.has(id): return ""`），但语义不符且丧失 reserved 冲突保护，勿用。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-14
+
+### [Mod] 复制本体角色场景做 mod 角色：删 `[gd_scene]` 的 uid，只改 3 处引用
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_izzy.tscn:1`（`[gd_scene format=3]` 去 uid）、`:4`（`player_card`→mod `.tres`）、`:7`（`ps_card`→mod PS `.tres`）、`:29`（PS 节点→mod `_ps.tscn`）；游戏进程实测 `get_characters()` 含该角色、`mounted=true`、无 `player_card 对齐` 告警。
+- Notes / 说明: 场景 `uid` 全局唯一，复制必须删（编辑器重分配）；指向**新建** mod 资源的 `ext_resource` 只写 `path`（不写 uid），指向本体资源的保留原 uid/path。节点 `unique_id` 是场景内唯一，整树复制安全。PS 节点由 `script/player.gd:169-186` 按**方法名**扫描子节点定位 → 节点名可任意改（如 `MomoiPS`→`PS`）。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Mod] mod 源放项目根 `mods/` 时别用 `build_coop_mod.ps1`（会镜像自拷贝）
+- Evidence / 证据: `mod_sdk/build_coop_mod.ps1:51-67`（`$mirror = <Project>/mods/<ModId>`；Source 与 mirror 同为项目根 `mods/<id>` 时 `Copy-Item` 自我复制报错）；`mod_sdk/build_local_mod.ps1`（PCKPacker 直打 + `-Install`）
+- Notes / 说明: `build_coop_mod.ps1` 假设「源在 `mod_sdk/coop_mod/mods/`、镜像在项目根 `mods/`」两者不同；源若直接放项目根 `mods/`，Source==mirror → `.uid` 同步阶段自我复制报错。改用 `build_local_mod.ps1`（直接 `--script pack_mod.gd` 打 `mods/<id>/**`，无需工程副本/镜像），pck 输出 `mods/_build/`（落在 gitignore 的 `/mods/` 下，保持 git 干净）。边界：PCKPacker 原样打包**打不进 PNG 贴图**（运行时无导入器，需 `.ctex`）→ 自带贴图走「工程副本 + `setup_mod_project.ps1` + `build_mod.ps1`（ModPack 预设）」。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Tooling] 含中文的 `.ps1` 必须存为 UTF-8 **带 BOM**（PS 5.1 否则按 ANSI 解析）
+- Evidence / 证据: `mod_sdk/build_local_mod.ps1` 无 BOM 时 `Write-Host "已生成：$pck（...）"` 的中文引号被 ANSI 撕裂 → `TerminatorExpectedAtEndOfString`；`mod_sdk/build_coop_mod.ps1`/`setup_mod_project.ps1` 均为 UTF-8 BOM。
+- Notes / 说明: Windows PowerShell 5.1 读无 BOM 脚本按系统 ANSI(GBK)。写文件用 `[IO.File]::WriteAllText(path, text, (New-Object System.Text.UTF8Encoding($true)))` 生成 BOM。同理：从 PS 读含中文的 JSON 用 `[IO.File]::ReadAllText(path,[Text.Encoding]::UTF8)`，别用 `Get-Content`（默认 ANSI，会把合法 JSON 读坏报错）。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Editor] 在 `mods/` 下新增文件后，编辑器 Errors 面板可能残留 stale parse error（游戏进程正常）
+- Evidence / 证据: 新增 mod 文件后编辑器报 `Function "_seed_weapon_types()" not found in base self`（`res://script/mod_manager.gd:86`），但磁盘 `mod_manager.gd:1184` 有该定义；从编辑器运行游戏时 `/root/ModManager` 存在、`doom_slayer_izzy` `mounted=true`、角色注册成功。
+- Notes / 说明: 属编辑器脚本重载缓存滞后（与 AGENTS 所述新增 autoload 的静态分析滞后同类）；重启编辑器可清。判定以「磁盘 grep + 游戏日志/`game_eval`」为准，勿据编辑器残留报错否定改动。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Mod] 聊天窗释放鼠标须按「当前阶段」还原，不能写回过期快照
+- Evidence / 证据: `mods/etn_coop/ui/coop_chat.gd` 与 `mod_sdk/coop_mod/mods/etn_coop/ui/coop_chat.gd`（`_acquire_controls` 记 `_prev_mouse_mode` + 新增 `_prev_overlay_active`；`_release_controls` 仅当 `_pointer_overlay_active()` 与捕获时相同才 `Input.mouse_mode = _prev_mouse_mode`；新增 `_game_over_active` 与 `_pointer_overlay_active()`）；阶段写指针者 `scenes/crosshair/crosshair.gd:33-39`（`round_upgrade`→VISIBLE、`round_start`→CONFINED_HIDDEN）、`ui/game_over_page.gd:105`（VISIBLE）、`scenes/manager/upgrade_manager.gd:60-62`。
+- Notes / 说明: **现象**（user）：升级页（鼠标可见）里用聊天窗发送消息后鼠标被隐藏。**根因**：`_release_controls` 无条件写回**开聊瞬间**的快照 `_prev_mouse_mode`，而快照会随游戏阶段过期——游玩期开聊捕获 `CONFINED_HIDDEN`，随后回合结束、升级页由 `crosshair` 置 `VISIBLE`，发送时又写回过期的 `CONFINED_HIDDEN`；反向（升级页开聊 → 回到游玩）同理会写出错误值。**修法**：释放时仅当「当前是否处于可见指针覆盖层阶段」（`_upgrade_active`/`_game_over_active`）与捕获时一致，才写回快照；阶段已变则**不覆盖**（`crosshair`/结算页等当前持有者已写好正确模式）。纯游玩期发送仍还原为游玩捕获模式（隐藏），符合既有的「发送即释放、游玩态指针隐藏属预期」约定（见 2026-10-07 同主题条目）。不硬编码任何鼠标常量；两处副本同改。验证：`godot-ai_script_patch` 对镜像 `res://mods/etn_coop/ui/coop_chat.gd` 解析 `diagnostics=[]`（无语法错误），两副本 `MD5` 一致。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-14
+
+### [Relay] 可靠 WebSocket 连接不能在背压时跳整帧后继续工作
+- Evidence / 证据: `mod_sdk/coop_mod/server/relay_server.py:175-202`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_relay_peer.gd:268`；`docs/CODEBASE_AUDIT_20261018.md` AUD-NET-001。
+- Notes / 说明: 中继首两次超水位直接跳帧，水位恢复即清计数，不关闭连接。控制帧与可靠 RPC 共用此路径，客户端没有额外重传。真实发送函数配合可控 transport 水位，已复现控制帧丢失、下一游戏包仍发送；不能把“慢端不阻塞广播”视为可靠性已保证。修法需有界排队或明确断连；当前尚未实施。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 首次超水位改为明确断开慢端，保留非阻塞广播；2 项背压回归先红后绿，不再容忍跳帧。（来源：test）
+- SUPERSEDED: 2026-10-14 进一步改为分级水位：软水位（256 KiB）给宽限（默认 5s）继续写可靠帧，硬水位（默认 4 MiB）或宽限超时再断开慢端；仍禁止跳帧。证据：`mod_sdk/coop_mod/server/relay_server.py:28-30,172-205`、`tests/test_relay_limits.py`。（来源：user + code）
+
+### [Mod] 依赖校验必须覆盖冲突过滤后的最终集合
+- Evidence / 证据: `script/mod_manager.gd:272-340`；本地审计记录（未入本次提交）；AUD-MOD-002。
+- Notes / 说明: 缺依赖检查在 conflicts 之前，挂载失败传播无法覆盖排序阶段的冲突剔除。A/B 冲突、C 依赖 B、D 依赖 C 时，真实排序返回 `[a,c,d]`。最终集合需要满足依赖闭包，同时继续保留 `enabled` 为用户意图，不能借机恢复永久停用行为。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 按拓扑顺序验证依赖已进入 kept，直接/传递依赖随冲突停用；用户启用意图保留，生命周期回归通过。（来源：test）
+
+### [Mod] 安装清理与卸载递归的链接行为不同，字符串前缀不能证明删除边界
+- Evidence / 证据: `script/mod_manager.gd:1262-1287`；`script/mod_installer.gd:124`；AUD-MOD-003。
+- Notes / 说明: 安装器清理会检查链接，但卸载对 `current_is_dir()` 直接递归。Windows 隔离实验在 Mod 子目录创建 junction 指向 Mod 根外、同一实验根中的哨兵，真实卸载返回成功且删除外部哨兵。此结论需要已有本地链接，不表示 ZIPReader 会生成链接。后续统一清理时须保留“不跟随链接”原则，普通路径前缀检查不足以替代它。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 卸载已在根/嵌套目录先检测链接，Windows 两类 junction 哨兵保留且隐藏目录可删除；不跟随链接的原则继续有效。（来源：test）
+
+### [Save/Mod] 旧 Resource 存档迁移要保留对象身份，不能按文件名猜内容 ID
+- Evidence / 证据: `script/scene_data_store.gd:18`、`script/Game.gd:250`；`tests/run_support_persistence_checks.py`。
+- Notes / 说明: 支援真实 ID 与资源文件名可以不同；旧档所选资源与已购字典引用同一个 ext_resource。只在同步读档期间为明确缺失的 Mod 依赖提供临时 SupportCard 占位，便可按对象身份从已购字典 key 恢复真实 ID，再转 v3 纯 ID/LV/exp。加载后移除 ResourceFormatLoader，不污染普通资源缓存；未来版本与坏档保护保持。启停、旧备份、仅购买未选中支援及不同文件名均由真实 PCK 跨进程验证。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Coop] 同 poll 多端退出需同时处理底层 ENet 状态和 Relay 排队包
+- Evidence / 证据: `net/coop_enet_peer.gd:48,75`、`net/coop_relay_peer.gd:139,227`（均位于 `mod_sdk/coop_mod/mods/etn_coop/`）；`tests/coop_recovery_checks.gd:_simultaneous_leave_case/_relay_queue_case`。
+- Notes / 说明: 原生 ENet poll 发出断线信号时，其他底层 peer 可能已无通道但尚在 SceneMultiplayer 成员表，既有引擎成员广播与玩法 RPC 都会报 max channels: 0；汇总一次原生 poll 的事件并检查底层目标状态后转发可避免该路径。Relay 则须在移除 sender 时丢弃其已排队数据、禁止晚到数据自动重建身份，并让同 ID 重连先断后连；仅修复 getter 的 peek 顺序不足以解决此类报错。两类新增守卫先红后绿，全套 12 组与三组复跑严格通过，没有扩大日志豁免。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-14
+
+
+### [Relay] 准入时必须补齐最新成员，join_prepared 的快照可能漏掉并发 pending 客机
+- Evidence / 证据: `mod_sdk/coop_mod/server/relay_server.py:441,465,490`、`mod_sdk/coop_mod/mods/etn_coop/net/coop_relay_peer.gd:233`；本地审计记录（未入本次提交） --case relay_join`
+- Notes / 说明: 两端均 join 后再依次 ready，第二端的初始 peers 只有 host；第一端 ready 的公告不送 pending 第二端，第二端 ready 也不补第一端。未知 sender 拒收本身是正确边界，漏公告会让可靠数据被持续静默丢弃。真实三端回归首轮失败、单例复跑成功不能消除竞态；应修准入公告而非放宽未知数据接入。当前未修，见 AUD-NET-002。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 服务端在 client_ready 准入前补发当前成员公告，并对重复 ready 幂等；确定性测试及真实三端重连通过。AUD-NET-002 resolved。来源：code | test。
+
+### [Coop/Combat] 前置伤害修饰不能通过结算后 proc 补偿，必须进入本次命中的数值契约
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:2255,5823,6000,8548`、`script/health_component.gd:146-155`；诊断 `--case damage_wire`
+- Notes / 说明: SDK 实际 wire roundtrip 丢失 damage_modifier（1→0），同一 base=10、×2 修饰从本地扣 20 变为权威扣 10；组件 damage_multiplier 也没有携带。host 抑制前置 proc，归属端回传事件在扣血之后，修改镜像不能改变本次权威 HP。旧「活对象信号迁移」只解决引用有效性，不证明 mint_chocolate_parfait 等增伤已跨端结算；COOP-008 当前未修。不能简单传 Callable 或放开 host 全局 proc。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 新增前置阶段和 v5 resolved_damage 数值契约；真实 wire、Hina/Kotori/近战藏品、Mint 自管理子弹及独立部件双端检查通过。COOP-008 resolved；目标条件使用命中端快照。来源：code | test。
+- SUPERSEDED: 2026-10-14 用户要求将尚未提交上游的本批协议变更统一为 v4，以上 v5 为调整前标记；数值契约保持。
+
+### [Upgrade] 归零后只乘增长系数不能产生刷新增益，稀有度权重会被清零
+- Evidence / 证据: `scenes/manager/upgrade_manager.gd:35,131,138,205,293`；诊断 `--case gameplay`
+- Notes / 说明: refresh_mult 初始/选中复位为 0，*=1.1 后仍为 0；rare=2 权重乘它，真实刷新后约 0.01→0，建池排除。基准乘区与累计增益需分开考虑。health_percent 还使用 int/int，81/82 得到 0；当前低血量奖励又乘恒零倍率，此问题应在修刷新时一并覆盖。AUD-LOOT-001 当前未修，勿把观察型诊断当通过型守卫。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 改为累计额外增益、总倍率保留基准 1；浮点血量比例同时修复。刷新/选择复位守卫通过，AUD-LOOT-001 resolved。来源：code | test。
+
+### [Coop/Interpolation] 衰减速度必须积分成位移，v*t*damp 会让位置回退
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_snapshot_buffer.gd:124-130`；诊断 `--case snapshot`
+- Notes / 说明: T=120ms、最新 x=10/vx=100，当前采样 10→12.25→13→12.25→10，且超过 T 后速度从 0 恢复为旧 100。公式 t*(1-t/T) 后半段减少，不能表示平滑停止；应积分速度并保持末端位置和零速度。AUD-NET-003 当前未修，玩家/敌人/召唤物 proxy 共用该缓冲。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 使用衰减速度积分并保持末端位置/零速度，逐毫秒单调性与冻结守卫通过。AUD-NET-003 resolved。来源：code | test。
+
+
+### [Coop/Equip] 跟随图标必须只占用所属玩家的一个 Follow 挂点
+- Evidence / 证据: `script/equip_item.gd:79`、`scenes/update_item/mint_chocolate_parfait.gd:5`、`tests/coop_recovery_checks.gd:_damage_case`
+- Notes / 说明: 联机镜像可能保留 Follow 组，旧 Mint 遍历所有空挂点会把同一节点重复 add_child，真实双端测试出现 already has a parent。Mint 改走通用 helper；helper 用所属玩家 is_ancestor_of 过滤，只占一个点后返回。数值回归必须保留严格原生错误检查，不能仅看 failures=0。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-26 「只占一个点」的 `is_ancestor_of` 过滤同时切断了图标内置 Follow 链——图标挂在 `PlayerRoot` 下、不是玩家后代，于是第二件起静默不生成（见下方 `[Equip] 跟随图标是链表` 条目）。归属判定改为「玩家自身子树 + 本玩家图标链（`follow_owner` meta）」，联机镜像仍被排除；本条保留为修复前观察。来源：user + code + test。
+
+### [UI/Mod] 已挂载不代表脚本入口已运行，兼容信息需区分最低本体版本与 API 要求
+- Evidence / 证据: `script/mod_manager.gd:538,976`；`mod_sdk/README.md` §2。
+- Notes / 说明: game_version 是最低本体版本声明，不足时只告警；api_version 超过本体支持版本时跳过 entry，但此前资源包可能已经 mounted=true，列表 error 也未因此写入错误。兼容 UI 不能仅凭 mounted 显示“完整运行正常”，也不能将这两类检查统一标为整包拒载。当前 list_mods 尚未公开版本要求与 entry 执行结果，新增详情须补相应数据契约。
+- SUPERSEDED: 2026-10-18 `list_mods()` 现已返回 `game_version`/`game_version_ok`/`dependencies`/`overrides`/`replace_paths`/`adds`，详情页以「支持版本」展示最低支持本体版本并做兼容判定；entry 执行结果仍未单独暴露，UI 不把 `mounted` 写成 entry 已成功运行。（来源：code）
+- Source / 来源: code
+- Date / 日期: 2026-10-14
+
+### [Mod/UI] 管理页分栏详情的数据与交互边界
+- Evidence / 证据: `script/mod_manager.gd:list_mods/_content_counts/_manifest_array`；`script/mod_option.gd`（`_refresh`/`_group_key`/`_make_row`/`_update_detail`/`_update_restart_bar`/`_on_undo`/`_move_spacer_to`）；`ui/mod_option.tscn`（`Summary`/`RestartBar`/`ListPanel`/`DetailPanel`）。
+- Notes / 说明: ① `list_mods()` 的兼容字段必须同时暴露声明值与判定结果（`game_version` + `game_version_ok`）；仅给声明值会让 UI 自行重复版本解析，且 `Game` 未就绪时容易误判。② 分组只影响展示：`_current_ids()` 只收 `is_row` 行，上下按钮/拖动按用户顺序写 `mods_order.json`，`set_order()` 的 `mods_changed` 会在拖动结束后重建列表并重新分组。③ 带分组头时 spacer 的 `get_index()` 含表头，拖动目标索引必须先按行计算、再按 spacer 是否位于目标前修正，否则会插到错误位置；`_cancel_drag()` 应恢复到 `_drag_origin_index`，不能使用当前 spacer 位置。④ 待重启是 UI 会话态：启停/排序可撤销到本次基线；导入/卸载不可逆（pck 运行期不可卸），仍计入待重启。⑤ “重启游戏”只能退出进程（`get_tree().quit()`），引擎运行期无法真正热重载 pck。⑥ 列表行与详情无图标时均显示名称首字符（中文首字、英文转大写，跳过空白/标点），不要用 mod id 代替显示名。⑦ 描述/详情 Label 自动翻译，mod 可用中文原句作翻译键。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-18
+
+- SUPERSEDED: 2026-10-18 上述②把「过滤表头后的显示顺序」等同于「用户顺序」的实现判断不成立，④的首次拖动撤销也缺少基线。现分别读取全局顺序与显示目标，仅移动所选 ID；首次拖动保存基线，刷新前取消拖动，待重启按净差异重算。35 项隔离断言通过，覆盖错误分组不改变无关冲突优先级、交错停用项、首次拖动/混合操作撤销、原地/取消拖动、空顺序配置、实际磁盘恢复与不可逆标记保留。此前「排序可撤销」只能作为设计意图，不能当作旧实现已正确的证明。稳定规则已上提 `SYSTEMS.md`「管理面板排序与状态修正」。（来源：code | test）
+- Validation / 验证（2026-10-18）: 设置集成另有 45 项断言通过；旧本地测试仍检查 `ColorRect.scale.x`，与恢复原版后写 `size.x`（选中 114、悬停 9、收起 0）的动画不符，已仅在本地测试中修正断言。两项命令仍因既有 `godot_ai/runtime/game_helper.gd` 缺失及退出资源日志返回非零，未处理 `project.godot`。（来源：code | test）
+
+### [Git] 本地忽略 `.import`，不提交 `.gitignore` 改动
+- Evidence / 证据: `docs/CONVENTIONS.md` §6.1；本地 `.git/info/exclude` 的 `*.import` 与索引 `skip-worktree` 标记。
+- Notes / 说明: 用户要求忽略 `.import` 且不提交 `.gitignore`。2026-10-14 已将 627 个 `.import` 改动及 `.gitignore` 从暂存区排除；972 个已跟踪 `.import` 用本地 `skip-worktree` 跳过，新文件用 `.git/info/exclude` 忽略，不删除文件或取消既有跟踪。后续暂存须继续排除 `.gitignore`。`skip-worktree` 只影响本地索引，未来上游若修改这些文件，同步前需按需清除标记并保留本地内容。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+
+### [Localization] CSV 引号修复后须同时核验生成的 Translation 资源
+- Evidence / 证据: `ETN_item_localization.csv`；`ETN_item_localization.en.translation`、`ETN_item_localization.vi_VN.translation`；Godot 4.7 隔离工程逐 key 对照 CSV，结果 `TRANSLATION_CHECK failures=0 changes=4`。
+- Notes / 说明: 上游 CSV 已修正字段内双引号，但既有英/越 Translation 仍缺少部分引号；当前重新导入结果补回 `samuela_the_beyond_description` 的英/越引号及 `jellies_cushion_description`、`sakura_daifuku_description` 的越南语引号。SUPERSEDED: 2026-10-14 先前「对齐上游后本分支不再改动 `.translation`」仅描述当时提交范围，本次分类提交纳入已逐项验证的两份生成资源；CSV 未改动。
+- Source / 来源: test
+- Date / 日期: 2026-10-14
+
+### [Version] 本体与联机 Mod 发布版本回滚，格式版本保留
+- Evidence / 证据: `script/Game.gd:13`；`mod_sdk/coop_mod/mods/etn_coop/mod.json`、`net/coop_net.gd:32-33`；`script/scene_data.gd:7`。
+- Notes / 说明: 用户明确回滚本体与联机 Mod 的发布版本：`v0.5.1.4` → `v0.5.1.3`、`0.1.12` → `0.1.10`，manifest 的最低本体版本声明同步恢复为上游原值 `v0.5.1.2-test`。协议 v5、存档格式 v3 和 Android 模板版本保留，既有功能修复不回滚；entry 继续按前置伤害信号是否存在进行能力检查。后续不能仅凭发布版本号推断是否具备本轮新接口。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+- SUPERSEDED: 2026-10-14 用户确认本批变更尚未提交上游，联机协议由 v5 统一调整为 v4；存档格式 v3 及其他版本约定不变。
+- SUPERSEDED: 2026-10-14 用户改定本体发布版本为 `v0.5.1.4`（导出文件名同步 0.5.1.4），联机 Mod 仍 `0.1.10`；本条回滚结论仅适用于当时。（来源：user）
+- SUPERSEDED: 2026-10-20 用户改定联机 Mod 发布版本为 `0.1.11`，manifest 最低本体版本提升为 `v0.5.1.4`；本条最低版本结论不再适用。（来源：user）
+
+### [Coop/Version] 尚未提交上游的联机协议变更统一为 v4
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:32`（`PROTOCOL_VERSION = 4`）；上游基线 `78ed5ad` 同字段为 3。
+- Notes / 说明: 用户说明本批变更尚未提交上游，要求协议从 v5 调整为 v4，将新增身份恢复、金币倍率与前置伤害等契约变化合并为相对上游 v3 的一次升级。发布版本继续保持本体 `v0.5.1.3` / 联机 Mod `0.1.10`，存档格式 v3 保留；联机双方需使用本批一致的新构建。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+
+### [Git/Scope] 本批重新提交仅包含本体与官方联机修复
+- Evidence / 证据: 本轮提交清单；`tests/isolated_godot.py`、`tests/export_boundary_helpers.py`。
+- Notes / 说明: 用户明确排除 EasyTier 联机、UI 设计草案及开发配置。开发配置范围已确认包含 `.gitattributes`、`android/.build_version`、`.repository-audit/`，以及既有 `.gitignore`、`project.godot`、`.import`；`export_presets.cfg` 的发行包隔离修复保留。被排除内容与原提交在本地备份保留，公共回归工具已从拓展测试中拆出，永久守卫不再依赖本地审计工具状态。本体/官方联机发布版本仍为 `v0.5.1.3` / `0.1.10`，协议为 v4。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+- Implementation / 实现: CSV 的 CRLF 规则移到本地 `.git/info/attributes`；验证目录按项目约定校准行尾，本次不改动 CSV 源内容或提交开发配置。
+- Validation / 验证: 独立候选工作区通过 16 项 Python 单元测试、23 项设置检查、7 组存档恢复、4 组支援跨进程迁移，以及安装、生命周期、伤害契约、5 组联机场景、刷新/外推和实际 PCK 导出隔离检查。
+
+### [Git/Scope] 官方联机通用接入应提交，独立附属包不提交
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_extensions.gd`、`net/coop_net.gd`、`ui/coop_menu.gd`；`docs/COOP_EXTENSION_API.md`。
+- Notes / 说明: 用户再次明确：涉及官方联机 Mod 的代码应提交，独立 EasyTier 附属包不要提交。官方通用提供者注册、菜单页签、状态栏及生命周期接入属于官方代码；附属包源码、工具清单、构建/下载脚本及附属专用测试继续保留本地。UI 设计草案与开发配置仍排除。
+- SUPERSEDED: 2026-10-14 上轮把官方通用拓展接入一并排除的执行范围过宽，本轮补交官方部分；前条记录的其他提交边界不变。
+- Validation / 验证: 仅安装官方源码 PCK，通用提供者的 21 项生命周期契约和 17 项实际菜单检查通过；未安装任何附属 Mod。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+
+### [Upgrade] 最高稀有度由回合曲线主导、刷新额外抬升；防御低血加成不随拥有数量归零
+- Evidence / 证据: `scenes/manager/upgrade_manager.tscn`（`round_weight_curve_3` 0.01→0.55，`curve1` 1→0.35，`curve2` 0.05→0.75）；`scenes/manager/upgrade_manager.gd:64-70`（回合基准权重）、`:132/139`（`refresh_mult=(1+x)*1.1-1`，稀有档×`(1+refresh_mult)`）、`:294`（`health_percent` 浮点）；`scenes/manager/item_weight_manager.gd:52`（`DEFENSE` 标签权重 0）、`:150-153`（`max(0, defense_bonus - defense_tag_quantity*0.3)` + 低血项）。
+- Notes / 说明: 用户裁定**升级权重按 PR 保留**。最高稀有度「早期回合抽不到、随回合推进才给权重」由 `round_weight_curve_3`（回合曲线）承担，PR 未改回合边界路径（`round_weight_upgrade`）；PR 只把刷新路径从 `curve3 * refresh_mult`（`refresh_mult` 初值 0、`*=1.1` 恒 0 → 稀有档归零）改为 `curve3 * (1 + refresh_mult)`，故刷新次数也会额外抬升稀有档（且无上限）。防御类由 `max(0, defense_bonus - 0.3×拥有数)` 随获取数量衰减回基准；PR 未改 `item_weight_manager.gd`（与 main 零差异），仅令低血旁路 `(2+now_round)*refresh_mult` 从恒 0 变为生效——该项是加法且与拥有数量无关。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+
+### [Coop] 命中预测二次乘算与强制断线重复信号（PR #7 合并后修复）
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:2041-2043,2251-2253,5831-5836`（`cfg.resolved_damage` 已含 `global_hurt_damage`+前置修饰）、`:8626-8633`（`_get_predicted_enemy_damage` 再乘一次 `global_hurt_damage`）、`:8658-8666`（`_predict_enemy_death`）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_enet_peer.gd:38-46,127-130`（`_disconnect_peer(force=true)` 手动调用 + 原生 `peer_disconnected` 各排一次事件）；`script/health_component.gd:213-240`。
+- Notes / 说明: ① 客机命中预测把已求值的 `resolved_damage` 又乘一次 `global_hurt_damage` → 镜像血条/致死预测偏大、与飘字不一致；改为 `_predict_enemy_death` 直接取 `maxi(0, damage)`（入参已是最终值）。② ENet 强制断开时断线事件在同一 poll 入队两次 → `peer_disconnected` 双发；`_poll` 断线分支先判 `_admitted.has(id)`、出表即视为重复跳过。③ `resolve_damage` 补 `damage_data==null or stats==null` 空守卫，`_resolve_damage` 对 `owner.get_path()` 判空，防 RPC 路径崩溃。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-14
+
+### [Git/Scope] 当前分支仅保留远端道具动态表现同步与重复外观修复
+- Evidence / 证据: 用户 2026-10-14 明确要求；本地备份分支 `backup/before-items-only-20261014`；`tests/coop_item_visual_checks.gd`。
+- Notes / 说明: 本轮以 `upstream/main` 的 `78ed5ad` 重建分支，只保留菜刀瞄准回填、内部道具显示快照/驱动、外观去重/补建/重建、必要的道具缓存迁移、协议 v4 及专用回归和说明。此前本体存档、伤害、Mod 生命周期、设置页签、中继加固、通用联机拓展及分享标签等改动保存在备份分支，不属于本分支交付范围；主线已有内容保留。
+- Source / 来源: user
+- Date / 日期: 2026-10-14
+
+### [Coop/Visual] 纯视觉道具动画必须隔离资源并过滤玩法轨道
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_item_visuals.gd:_prepare_visual_resources`、`coop_visual_driver.gd:apply_state`；`tests/coop_item_visual_checks.gd:_item_visual_case`。
+- Notes / 说明: 原场景动画可能重新启用碰撞；只在生成时禁用形状不足以隔离远端伤害。复制材质与动画库后过滤方法/音频及碰撞/计时器/Label 轨道，避免 seek 改动拥有者的共享材质。远端绕行和护盾/触发动画来自拥有者快照，不能依赖已剥离的 EquipItem 脚本。
+- Source / 来源: code
+- Date / 日期: 2026-10-14
+
+### [Combat] `PlayerRef.ensure` 形参不能用强类型 `Node`：已释放实例会在入参检查处就崩
+- Evidence / 证据: `script/player_ref.gd:27`（`static func ensure(from: Node, cached: Variant)`）；崩溃点 `script/summoned.gd:38`（`player = PlayerRef.ensure(self, player)`），经 `script/summoned_follower.gd:146 get_direction_to_player()` 触发，报 `MobSummoned._ensure_player: Invalid type in function 'ensure' in base 'GDScript'. The Object-derived class of argument 2 (previously freed) is not a subclass of the expected argument class.`，游戏开局即 `game_status.status=break`（`can_debug=false`，无法继续）。
+- Notes / 说明: `PlayerRef` 收口（2026-10-09 条目）只防了「读属性时 previously freed」，漏了「把已释放实例当实参传给强类型形参」——Godot 在**进入函数前的入参类型检查**就抛错，函数体内的 `is_instance_valid(cached)` 根本执行不到。修法：`cached` 改弱类型 `Variant`，但**必须先判 `is_instance_valid` 再判类型**——写成 `cached is Node and is_instance_valid(cached)` 时，`cached is Node` 会在已释放实例上先抛 `Left operand of 'is' is a previously freed instance.`，函数体内的判定同样执行不到；正确顺序为 `is_instance_valid(cached) and cached is Node and cached.is_inside_tree()`（`is_instance_valid` 对已释放实例安全），一处收口即覆盖全部 65 处调用点。通用：任何「接收可失效对象缓存」的工具函数，形参都别用具体 Object 类型，一律收成 `Variant` 再运行期校验。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-14
+
+### [Render] 2D 物理插值改为设置项（默认关）；逐帧驱动视觉须关插值（`3e21ac0` 遗漏项）
+- Evidence / 证据: `script/Game.gd`（`var physics_interp: bool = false`、`apply_physics_interp()` 运行期设 `get_tree().physics_interpolation`；`config.ini` 的 `[game] physics_interp`）；`ui/game_option.tscn` / `script/game_option.gd`（Graphics 页开关 `%PhysicsInterp`，移动端隐藏）；`scenes/crosshair/crosshair.gd:_ready`、`scenes/player/momoi/momoi_ex_range.gd:_ready`、`scenes/manager/interact_prompt.gd:_ready`、`scenes/player_support/serina/serina_as.gd:_on_ready`（`aura`）、`scenes/update_item/life_jacket.gd:_on_equip`（`Node2D2`）均设 `physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF`。
+- Notes / 说明: ① `3e21ac0` 全局开启物理插值后，凡「由 `_process` 每帧写自身 transform」的视觉节点都须关插值（`CONVENTIONS.md:102` 规则①），否则插值会在物理 tick 间把它渲染在上一次位置 → 准星/指示器滞后、与真实瞄准点错位；该提交漏了准星、Momoi EX 指示器、交互气泡、serina aura、救生衣护盾。② `SceneTree.physics_interpolation` 可在运行期安全赋值，故做成 Graphics 设置项、默认关（迁移期仍可能有个别视觉错位），无需重启；用户 2026-10-14 裁定默认关。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-14
+
+### [Render] 物理插值开启时射击特效“频闪”——调查结论（暂不修，保留开关）
+- Evidence / 证据: 现象（user）：开插值后玩家/炮塔开火时枪口火焰、子弹烟、子弹“频闪（一闪一闪）/偏移”，关闭插值即消失。尝试 B（射击栈 FX 根 `physics_interpolation_mode=OFF` + `turret_summoned._shoot_bullet` 由 `call_deferred` 改物理 tick 内直接调用）**实测无效**；未验证 A（射击栈 `GPUParticles2D` 转 `CPUParticles2D`）。Godot 4.7 文档：2D 物理插值只支持 `CPUParticles2D`、GPU 粒子不插值；物理 tick 外写被插值对象 transform 会 jitter。
+- Notes / 说明: 根因**未定位**。处理=保留 `Game.physics_interp` 设置项（默认关，Graphics 页 `RowPhysicsInterp` 可开，见 `9ffece1`），由玩家自行取舍；后续若要根治，优先评估 A（转 `CPUParticles2D`，射击栈粒子量小、代价可忽略）。**勿重复 B**。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-14
+
+### [Coop/Visual] 远端瞄准必须与位置共用插值时间
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_snapshot_buffer.gd:85`、`coop_player_proxy.gd:170`；`tests/coop_item_visual_checks.gd:_knife_smoothness_probe`；用户 2026-10-15 反馈另一客户端菜刀卡顿。
+- Notes / 说明: 用户确认症状为「菜刀移动或挥砍画面跳动，但角色移动正常」。静态方向检查通过不能证明连续转向平滑。已提交版本在双进程 LAN、60 FPS 连续扫动准星时，远端菜刀 75% 帧保持不动，而拥有者持续转动；原因是镜像准星只在收包时回填。瞄准点与位置一起入缓冲并按同一时间采样后，镜像准星和身体/武器统一读取采样值，避免位置滞后但瞄准超前。世界原点也是有效目标，不能用 `Vector2.ZERO` 作为未初始化哨兵。已有在制插值只完成入缓冲、未接回表现时，远端菜刀会完全停止转向，故回归必须覆盖实际镜像道具驱动。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-15
+
+### [Coop/Damage] 命中伤害数字不能用目标 HP 差替代
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_server_enemy_hit`、`_get_predicted_enemy_damage`、`_predict_enemy_death`；`script/health_component.gd:_take_damage_internal`；`tests/coop_knife_damage_checks.gd`。
+- Notes / 说明: 用户确认「客机玩家的菜刀，同次命中的伤害数字在主机与客机视角不同」。双端回归复现：减伤目标主机 `45`/客机 `22`，易伤目标主机 `45`/客机 `90`，斩杀主机 `50`/客机 `99999`。预测遗漏 TRUE_DAMAGE 且血条路径重复乘承伤倍率；主机以 HP 差作为飘字又截断了过量伤害。统一从真实结算取得命中数值、保留有效扣血记分后，两端数字一致。沙袋回血经 `Enemy._on_is_dead → on_dead.call_deferred()` 发生，回归若跨帧取 HP 差会误把回血计入同次命中。契约已上提 `SYSTEMS.md` §2.3。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-15
+
+### [Coop/Integration] PR #9 以最新主线求值契约为准，移除重复预测修复
+- Evidence / 证据: `upstream/main@0b7e446`；主线提交 `7cc6cc3`、`8a992ff`、`7dd2470`；`coop_net.gd:_prepare_enemy_hit`、`_server_enemy_hit`；`coop_snapshot_buffer.gd:sample`。
+- Notes / 说明: 核对主线后确认：主线已统一 `resolve_damage` 与 `resolved_damage`、支持真实伤害并修正预测二次乘算。本分支旧版数值修复与其重叠，合并时沿用主线；新增差异仅保留瞄准插值与主机命中数字取值，不恢复旧预测助手。快照欠载外推沿用主线的积分位移，追加瞄准目标保持。上条菜刀数值复现描述针对更新主线前的旧分支，不能当作最新主线仍存在全部问题的证据。
+- Validation / 验证: 对齐主线后的 LAN/Relay 道具视觉及菜刀伤害双端回归均通过；主线伤害契约断言 `DAMAGE_CONTRACT_RESULT failures=0`，本机只按既有道具 runner 精确豁免缺失 godot_ai 的三条日志与退出资源计数。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-15
+
+### [Mod/UI] 旧 `replace_files` 覆盖包会把新版 `ui/option_button.tscn` 打回无 `Label` 版本 → 设置页内置页签文字全空、只剩 COOP
+- Evidence / 证据: 本机 `user://mods/etn_coop/mod.json`（`"name":"ETN Coop (skeleton)"`、`"replace_files":true`、`replace_paths:["res://ui/round_timer.gd","res://scenes/item/pyroxenes.gd"]`）；`logs/ETN_debug2026-10-16T01.54.55.log` 的 `[ModManager] etn_coop 使用 replace_files 覆盖本体文件`；安装包 `etn_coop.pck` 目录表除 `mods/etn_coop/**` 外还含 `ui/option_button.tscn`、`script/option_button.gd`、`ui/option_toggle.tscn`、`script/ScrollBox.gd`、`script/Game.gd`、`script/extension_hooks.gd` 等本体文件；该 pck 内 `ui/option_button.tscn` 节点仅 `Game/Node2D/ColorRect/AnimationPlayer`（**无 `Label`**），而现行 `ui/option_button.tscn:261` 有 `Label`、`script/option_button.gd:5` 的 `@export var text` 把标题写入该 `Label`。
+- Notes / 说明: `ui/option_button.tscn` 本是 `coop_menu.tscn`（覆盖层页签）的依赖，`ModPackReplace` 预设 `export_filter="resources"` 会连带导出依赖，被 `replace_files=true` 一并覆盖到用户机 → 新版本体 UI 被旧快照回退。本体 `ui/option.tscn` 仍实例化 3 个内置页签并设 `text="GAME"/"CONTROLS"/"MOD"`，但旧组件无 `Label`，文字无处可写 → 内置页签渲染为空白；只有 mod 自建 COOP 页签（自带 `Label`）可见，表现为「option 里只剩 COOP」。根源是覆盖型打包把本体依赖当覆盖文件（同类事故见本文件 2084/2213）。修复=删除旧安装目录 + 用当前源码重打（`mod_sdk/build_coop_mod.ps1`，源码 `mod.json` 已去 `replace_files`，走 `pack_mod.gd` 的 PCKPacker 路线；新包 87 文件、目录表仅 `mods/etn_coop/**`、无本体覆盖）。实测（`game_eval` 实例化 `ui/option.tscn`）：四页签 `option_game=GAME / option_controls=CONTROLS / option_mod=MOD / option_coop=COOP` 全部有文字。注意编辑器下 `res://mods/etn_coop/` 镜像会遮蔽 pck，镜像仍为旧实现（`mod.json` 带 `replace_files`、entry 手搓额外 `Label`），与运行期 pck 不同源，需另行同步。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod] replace_files 挂载前目录审计：未声明本体覆盖降级为不覆盖
+- Evidence / 证据: `script/pck_directory.gd:list_paths`（只读解析 PCK v4 目录表，校验 magic/version/flags/dir_offset，异常返回 `null`）；`script/mod_manager.gd:_mount_one`（`replace_files` 分支调 `_audit_replace`，未声明则置 `replace_files=false` + `push_error`）、`_audit_replace`/`_covered`。
+- Notes / 说明: 承接同日「旧覆盖包打回本体 UI」事故，加运行期守卫：`replace_files=true` 的包挂载前核对目录表，`res://mods/<id>/` 之外且未在 `manifest.replace_paths` 声明的路径判为未声明覆盖 → 降级挂载（mod 内容照常加载、本体零覆盖）；已声明则保留 `replace_files=true` 放行。匹配含 `<decl>.` 前缀（覆盖 `.gdc/.remap/.import` 边车），避免精确匹配误判。目录无法解析（非 v4/目录加密/损坏）时跳过守卫不误拦。**仅写日志**，不改 MOD 管理页。隔离 user:// 实测三情形：坏包(未声明)→降级、无 `replace_files`→不动作、全量声明→放行。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/VFX] IZZY 裁决处决 AoE 改「来源侧 Area2D + `hit_received`」，并加红色冲击波
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:456`（`_aoe_execute` 用 `$AoEHitBox` 圆形 Area2D + `get_overlapping_areas()`）、`:494`（`_spawn_shockwave` 挂 `SELayer`）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.tscn`（`AoEHitBox`：`collision_layer=0`/`collision_mask=16384`/`monitorable=false`/`monitoring=false`，`CircleShape2D radius=80`）；`mods/doom_slayer_izzy/vfx/doom_shockwave.tscn`+`.gd`；`script/hit_box.gd:27`（`ENEMY_HURTBOX_LAYER=16384`）、`script/hurt_box.gd:39`（目标侧只认 `HitBox`）、`script/health_component.gd:21`（`hit_received`→`take_damage`）。
+- Notes / 说明: 原 `_aoe_execute` 是 `get_nodes_in_group("Enemy")` 手动距离扫描 + 直接 `health_component.take_damage`，伤害类型 `EXPLOSION_DAMAGE`。改为来源侧 Area2D（与近战 `_swing` 同路径）：AoE 检测敌方 `HurtBox`（层 16384）并 `hit_received.emit`，伤害因此走标准管线（护甲/加成/无敌帧）且类型改 `MELEE_DAMAGE`。要点：①AoE 的 Area2D 必须 `monitorable=false` 且层=0，否则会被敌方 HurtBox 当入射 HitBox 触发误命中；②切换 `monitoring`/`shape.disabled` 后要 `await get_tree().physics_frame`（这里等 2 帧）重叠表才刷新，`get_overlapping_areas()` 才读得到；③过滤取 `a.get_parent()`（HurtBox 的父即敌人实体）判 `EnemyPart`/`is_idle`，因为 `EnemyPart` 也有同层 HurtBox；④已处决目标同帧 HurtBox 可能仍在，用 `ent == center` 排除。冲击波用本体 `shaders/shock_wave_2.gdshader` 的 ColorRect 环：环 RGB = `ColorRect.color`，且**环仅在 `size > thickness` 时显形**（`mask` 公式所致），故 `thickness` 要设细值（0.05→0.02）而非 0.6→0，环才由小到大可见；半径按 `size(0..0.5) × 矩形边长` 计，取 160px 矩形 → 0.5 即半径 80、对齐 AoE。特效一次性，播完 `queue_free`（本体 `range_explosion` 不自动回收）。另：该 AoE **命中至少一个敌人时播一次 `HurtSounds2`**（`hit_any` 布尔，口径同 `_crucible3_tick:337-339`；只命中被处决目标时因 `ent == center` 排除而不响——处决本身已有 `execute_sounds`）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Audio] 替换 mod BGM 资源后裁决 BGM 静默不出：`load()` 返回 null 被 `_bgm_enter` 静默早退 + 未重启/重导入
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:88`（旧代码 `if intro == null: return`，在 `SoundManager.bgm_fade_out`/`play_bgm` 之前 → 本体 BGM 一秒不断）；`mods/doom_slayer_izzy/script/doom_audio.gd:22-37`（旧 `load_stream` 失败无任何告警）；修复后实测 `BGMCHECK intro_null=false intro_len=9.24 loop_null=false loop_len=59.16`、`LOOPMODE=1 loop_end=2839679`，`_bgm_enter` 后 `ENTER@3.5 playing=true db=0.0 len=9.24`→`ENTER@12 len=59.16 loop=true`。
+- Notes / 说明: 症状「进裁决 DOOM BGM 完全不响、本体 BGM 一秒不断、无淡出切换」= `_bgm_enter` 在动 BGM 前 early return，唯一路径是 `intro == null`（`bgm_intro()` 加载失败）。触发条件：**编辑器内运行 + 替换了 `res://mods/<id>/BGM/*.wav` + 未重启 Godot / 未 reimport** → 该资源的导入缓存/引用未复位，`load()` 拿不到新文件。要点：①编辑器内联调时 mod 源（`res://mods/<id>/`）优先于 `user://mods` 的 pck（`mod_manager.gd:570` `load_resource_pack(pck, replace_files=false)` → 项目文件优先），所以**换 BGM 不必重打 pck，但必须让 Godot 重新导入**（重开编辑器或 `filesystem reimport`）。②失败要**告警**，不要静默 return，否则只表现为「没声音」。③`_bgm_enter` 切 loop 曾用 `await SoundManager.bgm_player.finished`：本体任何换歌（`cut_finish`→`bgm_loop_play`；捡紫水晶 `main.gd:33`→`_on_bgm_timer_timeout`；boss）只要在 intro 期间换掉 `bgm_player.stream`，`finished` 就**永不触发**、loop 永不播 → 改用 `create_timer(intro.get_length(), true, false, true)`（`ignore_time_scale=true`，避免处决慢放拉伸计时）+ `_bgm_gen` 守卫。④`bgm_loop()` 旧版 `loop_end = data.size()/(2*ch)` 在 QOA（`compress/mode=2`）下用的是**压缩字节**，会把 59.16s 的循环截成 ~11.95s；应直接信任导入的 `edit/loop_mode=2`（本次实测 `loop_end=2839679` 即完整），仅在导入未设循环时兜底且用 `get_length()*mix_rate` 算帧数。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Camera] 处决镜头倾斜改 15°、命中震屏加强且随连击档位递增（震屏互斥，勿叠加第二个）
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:44`（`EXEC_TILT := 0.261799`）、`:191`（`_cam_execute` 用 `EXEC_TILT * ±1`）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:276`（`apply_execution_camera` → `emit_shake_screen(8 + tier, 55.0 + 10.0 * tier, 0.03)`）、`:274-275`；`scenes/game_camera/gamecamera.gd:71-89`（`shake_screen(length, shake_range, freq)` = length 次、每次 ±range 像素随机、freq 秒补间）、`:76`（`on_shake` 互斥）。
+- Notes / 说明: 处决**命中**震屏走既有 `apply_execution_camera`（`_execute:429` 对**普通+裁决处决都调**），故「加强」= 直接改该处参数而非再 `emit_shake_screen` 一次 —— 因 `gamecamera.gd:76` 的 `on_shake` 同一时刻只跑一个震屏，后发的会被忽略，新增会把 `apply_execution_camera` 那次吞掉。`EXEC_TILT` 由 `0.07`(≈4°) 改 `0.261799`(15°=π/12，与 `HELD_ROT` 同值)，普通/裁决共用 `_cam_execute` 故都生效。实测 `get_script_constant_map()`：`EXEC_TILT=0.261799 deg≈15.000`。`emit_shake_screen` 参数含义易误读：第 1 参是**次数**（非时长）、第 3 参是每步补间秒数。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Audio] 调整个别 SFX 音量：mod SFX 是各自 AudioStreamPlayer，只能改节点的 `volume_db`
+- Evidence / 证据: `mods/doom_slayer_izzy/script/doom_audio.gd:16-20`（`SFX_VOLUME_DB` 增益表）、`:60-80`（`register_sfx` 新建/已存在都设 `volume_db`）；`scenes/manager/SoundManager.gd:38-42`（`play_sfx(name)` 仅 `$SFX/<name>.play()`，无音量参数）。实测 `SFXVOL crucible_sword_attack db=6.0 / crucible_sword_start db=6.0 / execute_sounds db=0.0`。
+- Notes / 说明: mod 音效经 `DOOM_AUDIO.register_sfx` 注册为 `SoundManager/SFX/<name>` 的独立 `AudioStreamPlayer`（`bus="SFX"`）。`play_sfx` 没有音量参数、WAV 导入也无音量项，所以调音量 = 改该节点 `volume_db`（`SFX_VOLUME_DB` 表，未列出为 0）。注意「已存在则跳过」分支**也要同步 `volume_db`**，否则复用旧节点时改动不生效（本次已处理）。只对 mod 自带音有效；本体音（如 `Swing1`/`HurtSounds2`）不在此表内、改不到。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/SFX] 裁决处决起手补放挥砍音 `crucible_sword_attack`
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:414-415`（`_execute` 内 `if crucible_exec: SoundManager.play_sfx("crucible_sword_attack")`）；`:412`（动画 `play(anim)` 之后）、`:448`（`_kill` 命中时的 `execute_sounds` 不变）。实测 `SFX/crucible_sword_attack` 存在、`db=6.0`、可 `play()`。
+- Notes / 说明: 裁决处决此前只有命中音（`execute_sounds`），无挥舞音；补上与裁决挥舞同源的 `crucible_sword_attack`，**仅裁决处决、起手播放一次**（`crucible_exec` 分支），普通处决不补。音量沿用 `SFX_VOLUME_DB`(+6 dB)。判定标志 `crucible_exec` 在 `_execute:401` 已算好，复用之。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Glory] 「可处决」概率固定为 60%（原 25%+5%×PS等级）
+- Evidence / 证据: `mods/doom_slayer_izzy/script/glory_manager.gd:17-18`（`BASE_CHANCE := 60.0`、`CHANCE_PER_PS := 0.0`）、`:226-227`（`_chance() = BASE_CHANCE + CHANCE_PER_PS * _ps_level()`）。实测运行时 `_chance()=60.0`、`BASE_CHANCE=60.0 CHANCE_PER_PS=0.0`。
+- Notes / 说明: 由「25/30/35/40%（T0–T3）」改为**恒 60%**（把 PS 档位增量置 0，保留公式结构便于回改）。该概率仅在**致死命中**时滚动（`try_stagger:185-206`），且受 `MAX_EXEC=3`、`CD_MS=2000`、非 BOSS/EnemyPart、需有描边材质等门控；敌人不会出生即可处决（除非自带 `ds_executable` buff，走 `_process:41-47`）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+- SUPERSEDED: 2026-10-25 取消生成冷却 `CD_MS`，`try_stagger()` 只剩 `MAX_EXEC=3` 的并发上限作为节奏闸门；概率仍恒 60%，其余门控（致死命中 / 非 BOSS·EnemyPart / 描边材质 / 联机 host 权威）不变。（来源：user）
+
+### [Mod/PS] IZZY 裁决三段倍率按 PS 等级查表 + T2 挥砍 hitbox×2 + T3 子弹命中回能/计量
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:62`（`COMBO_MULT := [[2,2,3],[3,3,4],[3,4,5],[4,5,6]]`）、`:252`（`_tier()=clampi(now_t,0,3)`）、`:265`（第1/2段 `dmg=base*COMBO_MULT[_tier()][idx]`）、`:309`（第3段 `base=kick*global*COMBO_MULT[_tier()][2]`，`tick=base*0.4`×4）、`:368-370`（`_apply_hitbox`：`_tier()>=2` 时 `_shapes[idx].radius/height×2`）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:42`（连接 `GameEvents.player_bullet_hit_enemy`）、`:202-208`（handler）。实测：`COMBO_MULT` 正确、`hitbox@T2 r=48/h=156`（×2）、`hitbox@T1 r=24/h=78`、`hook_connected=true`、非裁决期 `now_t=3` 手动 emit 后 `meter=4.0`（=T3 上限 400×1%）。
+- Notes / 说明: 三段倍率改为按 `now_t` 查表（T3=原 4/5/6，低阶更低，属「基础调低由升级补回」的设计）；第1/2段取 `[tier][0/1]`，第3段(投掷)取 `[tier][2]`。T2 起**只放大挥砍 capsule**（第3段判定 `CRUCIBLE3_HIT_RANGE=120`、处决 AoE `80` 不变；普通近战走 `_default_shape` 不受影响）——在 `_apply_hitbox` 里改 `_shapes[idx]` 的 `radius/height`，每次挥砍按当前 tier 重算。T3 起子弹命中：**裁决期回能量、非裁决期回计量条**（各 `max_meter()*1%`，不设限）；用本体 `GameEvents.player_bullet_hit_enemy`（`GameEvents.gd:132`，由 `player_bullet.gd:87` 经 `player.gd:480-481 apply_penetrate_dealt` 触发，霰弹多弹丸=多次）。注意 `add_meter` 满会 `activate_crucible()`，故子弹命中可把计量打满自动进裁决；`add_energy`/`add_meter` 各自内部按 `crucible` 状态门控。文案（PS 卡 `t_level`）本次未做。另：**T2 起每次处决叠 2 层 combo**（T0/T1 +1）；`add_combo(units:=1)` 加层数、`add_execution_combo()` 封装 `2 if now_t>=2 else 1`，`melee.gd:449` 改调 `add_execution_combo()`。实测 `now_t` T1/T2/T3 调一次后 `combo=1/2/2`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+- SUPERSEDED: 2026-10-16 上条「T2 起放大挥砍 capsule」已改为 **T1 起**（`melee.gd:368` `_tier()>=1`）；文案与弹匣封顶见下条。
+
+### [Mod/PS] IZZY：判定扩大改到 T1；弹匣上限封顶 2（参考 tsurugi）；PS 文案注册(zh_CN+en)
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:368`（`var s := 2.0 if _tier() >= 1 else 1.0`）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd`（`_ready` 内 `PlayerData.set_player.connect(_apply_ammo_cap)` + `PlayerData.max_ammo_value = 2`；`_apply_ammo_cap(): PlayerData.max_ammo_value = 2`）；`mods/doom_slayer_izzy/entry/doom_slayer_izzy_entry.gd`（`_ready` 同步调 `_register_texts()`，8 条 `ModAPI.add_translation`）；封顶机制 `script/PlayerData.gd:364`（`clamp(1, base_max_ammo + max_ammo_add*max_ammo_mult, max_ammo_value)`）、`:201`（每轮重置 9999）、`scenes/player/tsurugi/tsurugi_ps.gd:22,28`（参考实现）。
+- Notes / 说明: ①判定扩大由 T2 提到 **T1**（`_tier()>=1` 挥砍 capsule `radius/height×2`；T0 仍 1×；T2 只保留处决叠 2 层）。②弹匣**上限封顶 2**：走 `PlayerData.max_ammo_value`（拾取 `max_ammo_add` 只加在 clamp 前，被上限截住）；每轮 `reset_date()` 置 9999，靠 `set_player` 信号由角色 PS 重新封顶（与 tsurugi/Hibiki 同法），PS `_ready` 也立即设一次兜底。③PS 文案键 `doom_slayer_izzy_izzy_ps_0..3`，在 `entry` 同步注册 `zh_CN`+`en`（`add_translation` 不触发 TRANSLATION_CHANGED，须早于菜单/商店构建）；选人卡取 `_ps_0`（`ui/player_card.gd:150`）、局内 PS 卡取 `_ps_0..3`（`ability_shop_ps_card.gd:178-183`），缺键回退 en。实测：`tr(_ps_0)` 中/英文正确、`max_ammo_value=2`、`hitbox@T0 r=24`/`@T1 r=48`、`max_ammo_add=50` 后 `stats.max_ammo=2`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Egg] IZZY 彩蛋：每回合 10% 把局内 HUD 名字 IZZY → 122V
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:22-23`（`EGG_NAME := "122V"`、`EGG_CHANCE := 0.10`）、`:45`（`GameEvents.round_start.connect(_on_round_start_name)`）、`:225-234`（`_on_round_start_name` 覆写 `GameUI.player_name.text`）；名字来源 `ui/game_ui.gd:51`（`player_name.text = player.player_card.name`，仅 `_ready` 设一次）。实测：`gui/label/connected` 正常、300 次调用命中 29 次 `122V`（≈10%）。
+- Notes / 说明: 彩蛋**只覆写局内 HUD 标签**（`GameUI/PlayerName`），`GameUI` 是 `player` 根节点的兄弟（PS `player = NodePath("..")`），故 `player.get_node("GameUI").player_name` 可达；每回合重掷（命中 `122V`、否则还原 `IZZY`）。**故意不改 `player.player_card.name`**：那是共享 `PlayerCard` 资源，HUD/暂停页(`pause_screen.gd:162`)/结算页(`game_over_page.gd:157`)/选人卡(`player_card.gd:148`)/联机名都读它，改了会泄漏且需还原。触发用 `GameEvents.round_start`（每回合含第 1 回合）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [Mod/Coop] IZZY 联机同步：状态/事件镜像、镜像隐藏 HUD、待处决 host 权威、LAN 处决不慢放
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd`（`get/apply_network_character_state`、`apply_network_character_event`、`_build_hud` 远端 return、`_setup_local` 本地独占、`_is_lan`、`apply_execution_camera` 慢放门、`enter_crucible` 广播 `ds_crucible_on`）；`scenes/doom_slayer_izzy_melee.gd`（`_is_lan`、`_execute:443` 慢放门、`_kill` 广播 `ds_execute`、AoE `HurtSounds2` 走 `on_hit_sfx`）；`script/glory_manager.gd:189`（`try_stagger` host 门）+`:233`（`_is_lan`）。参考：`scenes/player/hina/hina_ps.gd:31-49`（LAN 不用全局 `Engine.time_scale`）；`mods/etn_coop/net/coop_net.gd:4615/250/2124/1755`；`coop_player_proxy.gd:82`(`network_remote_player`)/`:250`/`:314-319`；`script/extension_hooks.gd:92-94,104`。单端实测：`is_lan=false`、`apply_network_character_state` 置位→镜像 `crucible=true`、remote guard 不改 `max_ammo_value`、local `_setup_local`→cap=2。
+- Notes / 说明: **A 视觉镜像**——`apply_network_character_state(state)` 解析 `combo(state&0xFF)`/`crucible(state>>8&1)`，**只写镜像 `crucible`**（借 melee `_update_held` 显示持剑），不触发玩法；镜像 `_build_hud` 直接 return（隐藏 combo/能量条，避免与本地串味）。**B 一次性事件**——`player.broadcast_character_event`→`on_character_event`→coop 转发→对端 `apply_network_character_event` 仅回放**世界表现**（`ds_crucible_on`→`crucible_sword_start`；`ds_execute`→`execute_sounds`+mirror `Kick/crucible_burst`.restart()），不含镜头/震屏/慢放。**C 待处决 host 权威**——`try_stagger` 在 `_is_lan() and not multiplayer.is_server()` 时直接 `return false`（客机不掷骰/不打标记），等 host 掷中后 coop 复制 `ds_executable` buff，客机 `_process` 见 buff 本地标记描边；host 端行为不变。**D LAN 处决不慢放**——`_execute`/`apply_execution_camera` 的 `request_slow` 在 LAN 跳过（世界与动画都正常速度，无等比慢）。**关键坑**：coop 镜像实例化整个玩家场景 → 镜像 PS `_ready` 也会跑，**必须把全局副作用（`PlayerData.max_ammo_value=2` / `set_player` 连接 / 子弹命中 hook）限制为本地**（`_setup_local` deferred + `_is_remote()` 守卫），否则客机玩别的角色会被误封顶弹匣/误充能。**待补**：完整双端联机回归（需本地两实例）尚未跑。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-16
+
+### [UI] 通用「MOD」社团卡不可点/无悬停：整卡 ColorRect 默认 STOP 吞事件 + base 悬停为空实现
+- Evidence / 证据: `ui/mod_society_card.tscn`（旧版 `Node2D/ColorRect` 未设 `mouse_filter`，默认 `STOP`；对照本体卡 `ui/ED_card.tscn:258` 设 `mouse_filter = 2`）、`ui/mod_society_base.gd:12-17`（`mouse_select_anim`/`mouse_out_anim` 为 `pass`）、`ui/mod_society_card.gd`（现照搬 `ui/society_card.gd:68-100` 的四个交互方法，播放 `select_anim`/`out_anim`/`on_select_anim`/`out_select_anim`）。
+- Notes / 说明: 根 `PanelContainer` 的 `gui_input`/`mouse_entered` 会被覆盖其上的子 `ColorRect` 拦截（只有右侧十几像素空白可点）；任何整卡覆盖层都必须 `MOUSE_FILTER_IGNORE`。通用卡改为**照搬本体社团卡场景**（`StyleBoxEmpty` 主题、深色条、渐变、完整 `AnimationPlayer` 动画库），仅把图标 `TextureRect` 换成页码 `Label`（`MOD`/`MOD 2`）；悬停可见效果为本体卡同款底部 2px 白色下划线 + `ButtonSounds2`。`mod_society_base` 的空悬停实现仍只用于 mod 自带卡。实测：`hovered=ModSociety`、`current_animation=select_anim`、点击后 `on_select=true`/`on_select_anim`、`Node2D.position.x` 动画到 -24。
+- Source / 来源: user + test
+- Date / 日期: 2026-10-17
+- SUPERSEDED: 2026-10-17 初版悬停用 Tween 做高度 28→30；已改为照搬本体社团卡动画；ColorRect IGNORE 结论不变。
+### [UI/Layout] 滚动容器会被内容最小宽度反向撑开，页签动画不能写死容器位置
+- Evidence / 证据: `ui/game_option.tscn:320`、`ui/option_button.tscn:12`、`tests/test_ui_ux_regressions.gd` 的 `_check_settings_layout`。
+- Notes / 说明: GAME 的横向滚动禁用，内容最小宽度超过预留空间时，`grow_horizontal=2` 会让滚动区向左右扩张；仅增大左边距后实测内容从 x=143 开始，而非目标 x=162。同步收紧首行标签及频率滑条的最小宽度后，滚动区稳定为 `(162,40)`、宽 450。VBox 管理页签位置，RESET 中的绝对 `position=(24,40)` 应移除，`on_out` 的绝对位移须改为等量相对 `offset_transform_position`，避免改布局后动画覆盖排版；高亮轨道及样式不变。
+- SUPERSEDED: 2026-10-16 页签改为固定位置，动画仅缩放背景，不再使用 `offset_transform_position`；GAME 的内容最小宽度结论仍适用。详见下方长扩展标题条目及 `ARCHITECTURE.md` 设置菜单布局（来源：code | test）。
+- SUPERSEDED: 2026-10-17 用户要求页签间距/动画保留 main 原版：恢复 `on_select`/`selected`，删除未被调用的 `on_out` 及 `RESET`/`selected` 中的 `position`/`rotation` 轨道，不再使用 scale 动画（来源：user）。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-15
+
+### [UI/Layout] 长扩展页签会撑宽导航内容，焦点跟随可使整列横向偏移
+- Evidence / 证据: 修复前 `ui/option.tscn:200-213`（横纵滚动均为模式 3、`follow_focus=true`）、`ui/option_button.tscn:244-261`（Label 无宽度收敛或省略）、`script/option_button.gd:5-10`（标题直接传给 Label）；2026-10-16 当前工作区 Godot 4.7 渲染复现，截图 `.godot/settings_nav_audit_20261016/07-long-title.png`。
+- Notes / 说明: 用 `ModAPI.create_option_tab` 加入 `NETWORK SETTINGS` 后，导航项宽度从 128 增至 184；聚焦长标题后，不仅长标题裁切，原有 CONTROLS 也出现左侧裁切，整列内容发生横向偏移。导航隐藏滚动条不等于禁止横向滚动，`follow_focus` 也会影响横轴。现有设置布局回归只覆盖短标题 CUSTOM / EXTRA，60 项断言通过不能证明长标题安全。后续修复应同时约束共享页签的文字最小宽度和导航横向滚动策略，并保留完整标题的可获取方式；本次仅检查，未改实现。
+- Follow-up / 后续（2026-10-16，来源：code | test）：已禁用横向滚动，并让共享 Label 单行省略、根 tooltip 同步完整标题；纵向溢出显示滚动条。页签与文字位置固定，仅背景按行尺寸缩放，消除动画打断导致的对齐差异。`clip_text` 会连像素字的外描边一起裁掉，须用 Label 的 `normal` StyleBox 内部留白保护描边和阴影，不能只增加父容器外边距。首次打开自动显示 GAME，重开聚焦当前页。新增回归在修复前捕获 9 项失败，修复后断言全部通过；测试命令仍因本地 godot_ai 缺失及既有退出资源日志判为非零，未改本地插件配置。
+- SUPERSEDED: 2026-10-17 用户要求保留原版页签间距与动画并移除悬停 tooltip：恢复 main 的 Label 排版（不省略、无内部留白），长标题直接裁切；页签只保留 `on_select`/`selected`，删除 `on_out` 与未用轨道（来源：user）。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-16
+
+### [UI/Rendering] 设置导航右缘的黑色竖线是需修复的绘制缺陷
+- Evidence / 证据: 用户明确指出“导航栏与右侧内容区有一条明显的黑色竖线，不是阴影”；修复前 `ui/option.tscn` 的 `Node2D/TextureRect` 在 x=140–156 绘制黑色到透明的渐变，起始颜色为 `(0,0,0,1)`；`tests/test_ui_ux_regressions.gd:_check_settings_seam`；截图 `.godot/settings_nav_audit_20261016/seam-before.png` / `seam-after.png`。
+- Notes / 说明: 前轮“基础布局正常”的检查漏掉该边界缺陷；用户修正为权威输入，不能以阴影设计解释而忽略。像素复核确认 1280×720 渲染的 x=280 起始列为 `(0,0,0)`，右侧背景为 `(18,18,18)`。移除额外贴图及其资源后，x=280–310 与右侧背景一致；GAME / MOD / CONTROLS / COOP 的新增像素断言均通过，设置专项 82 项断言通过。整次运行仍因本地 godot_ai 缺失和已有退出资源报错返回非零，未修改插件配置。
+- SUPERSEDED: 2026-10-16 用户明确要求重新添加右侧阴影；“移除全部阴影”的处理改为“保留柔和阴影，避免纯黑竖线”，此前黑线观察仍成立（来源：user）。
+- Follow-up / 后续（2026-10-16，来源：code | test）：新增宽 14、最大 alpha=0.35 的渐变 `SidebarShadow`，置于内容后方且忽略鼠标；纹理使用 `expand_mode=1`，避免 64 宽资源撑大节点。实际像素从 `(12,12,12)` 平滑回到背景 `(18,18,18)`，四页阴影像素检查通过；设置专项 82 项断言通过。截图：`.godot/settings_nav_audit_20261016/soft-shadow-game.png`。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-10-16
+
+### [UI/Input] 设置页签的选中动画去重不会阻止重复切页事件
+- Evidence / 证据: `script/option_button.gd:46`、`ui/option.gd:menu_button_press`、`tests/test_ui_ux_regressions.gd:_check_settings_repeat_activation`；`.godot/settings_repeat_before.log` / `.godot/settings_repeat_final.log`。
+- Notes / 说明: 用户报告重复点击激活项仍触发事件。原 `set_selected()` 虽对相同状态直接返回，但执行在音效及 `GameEvents.menu_button` 发出之后，无法阻止页面重新显示或刷新。修复在点击入口消费激活输入后检查 `on_show`，对当前项直接返回。鼠标、触屏、Enter 的修复前检查共捕获 6 项失败；修复后带已安装 MOD 副本的隔离设置专项 41 项断言通过，含关闭/重开与切页。测试命令仍因已有 godot_ai 文件缺失及退出资源错误返回非零，不能宣称整次运行无错误；未改 `project.godot`。本地 tests 改动按约定不提交。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-10-16
+
+### [UI/Input] 触屏切换设置页签必须同步导航焦点
+- Evidence / 证据: 用户报告移动端切到其他页签后 GAME 仍有选中态；`ui/option.gd:button_open`、`script/option_button.gd:26-35,46-58`；`.godot/settings_touch_before.log`、`.godot/settings_touch_focus_probe.log`、`.godot/settings_touch_after.log`。
+- Notes / 说明: 设置打开时 GAME 持有焦点，ScreenTouch 不会自动把焦点交给新页签。原逻辑虽把 GAME 的 `on_show` 置 false，仍因 `has_focus()` 播放 `on_select`，留下宽度 4% 的金色背景。隔离渲染回归通过真实触屏输入复现 4 项失败；只释放旧焦点即可消除背景，鼠标不在 GAME 区域，动画等待结束后结果相同。修复在激活入口先 `grab_focus()`，再处理重复点击及切页。此前重复激活检查通过不代表触屏切页焦点正确；原有结论仅覆盖事件去重。稳定职责见 `ARCHITECTURE.md` 的「设置页签激活与焦点」。
+- Validation / 验证: 修复后设置专项 49 项断言通过，覆盖本体/扩展页签触屏往返、唯一高亮、重复触摸去重、鼠标及 Enter；测试仍有既有退出渲染资源错误和临时目录清理错误，不能宣称测试进程无错误。本地测试不提交。
+- Device / 真机: Pixel 5 / Android 14 同签名覆盖安装成功，保留应用数据与已安装 Mod。修复前实际点击 CONTROLS 可见 GAME 左缘金色残留；修复后 CONTROLS / MOD / COOP 以及返回 GAME 再切出均无残留。截图与 APK 在 `.godot/settings_touch_20261017/`。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-10-17
+
+
+### [Godot/GDScript] 脚本里的空字符转义字面量会在 Godot 4.5+ 刷 "Unexpected NUL character"
+- Evidence / 证据: 修复前 `script/pck_directory.gd:66` 的 `path.ends_with("\u0000")`；本机 Godot v4.7.stable 无头复现：含该字面量的脚本会让启动日志多出该报错，去掉 `pck_directory.gd` 中唯一一处后，完整启动（`--headless --verbose --quit`）由 3 条降为 0 条（连续两次）。
+- Notes / 说明: Godot 4.5/4.7 给字符串解析加上 NUL 检查后，GDScript 里写 `"\u0000"` 这种含空字符的字符串字面量，会被当成非法字符处理并打印 `Unicode parsing error ... Unexpected NUL character`（实测一个字面量约 3 条）。启动日志开头那 3 条报错即来自 `pck_directory.gd`（被 `mod_manager.gd:28` 以 `preload` 引入，ModManager autoload 编译时触发）。PCK 目录表的路径字段按 4 字节对齐并以 NUL 填充、`path_len` 含填充，正确做法是按**字节**裁掉尾部 NUL 再 `get_string_from_utf8()`，不要用含空字符的字符串字面量比较。与本地 godot_ai 缺失、PCK 挂载本身无关。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-17
+
+### [UI] 设置页签保留 main 原版间距/动画，清理未用轨道并移除悬停 tooltip
+- Evidence / 证据: `ui/option_button.tscn`（保留 `on_select` 三条轨道与 `selected` 的 size/position；删除未被调用的 `on_out`；`RESET` 仅留 `Node2D/ColorRect:position`/`size` 与 `.:offset_transform_position`；`selected` 删除 `ColorRect:rotation`）；`ui/option.tscn` 移除 VBox 的 `size_flags_horizontal=3` 与显式 `separation=4`，回到原版自然行高/间距；`script/option_button.gd:26-35,46-58`（删除 `_resize_highlight` 与两处 `tooltip_text`，`set_selected(false)` 回退为 `play_backwards("on_select")`）；`ui/menu_button.tscn` 的 `RESET` 三条轨道均被 `on_select` 使用，未改。
+- Notes / 说明: 用户（source）指出页签按钮重做过，实际只用 `on_select`（悬停）与 `selected`（点击后整条金色底）；`on_out`、`RESET` 及 `.:position`/`rotation` 属遗留未用部分。`offset_transform_position` 在 Godot 4.7 默认 `offset_transform_visual_only=true`，只做视觉偏移，不改按钮自身 position/size，不影响 VBox 排版。长标题不再省略且无 tooltip，超出导航区直接裁切。设置专项回归与截图见 `tests/run_ui_ux_checks.py --settings-only`。
+
+### [Mod/Melee] IZZY 近战暴击（对齐本体；此前近战完全不暴击）
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:264-267`（`_roll_melee`）、`:294-296`（`_swing` 写 `base_damage`/`is_crit`）、`:347/365`（`_crucible3_tick` 每 tick roll）、`:499/502`（`_aoe_execute` 整次 roll）；`_kill` 保持 `TRUE_DAMAGE` 不变。本体参考 `scenes/player/chinatsu/chinatsu_melee.gd:69-75`、`hoshino/melee.gd:126-132`、`utaha/melee.gd:72-78`、`script/kick.gd:39-44`；`damage_data.gd:127-128`（`DamageData.make` 支持 `crit` 键）。实测：`crit_luck=100` → `_roll_melee(100)=150/crit=true`；`crit_luck=0` → `100/false`；`_swing(100,...)` 后 `hit_box.base=150 is_crit=true`。
+- Notes / 说明: 之前 IZZY 的 `_swing` 只写 `hit_box.damage_data.base_damage`、**从不 roll `critical_luck`/设 `is_crit`**，`_crucible3_tick`/`_aoe_execute` 的 `DamageData.make` 也未带 `crit` → 近战（普通/裁决连击/处决 AoE）**全部不暴击**。现对齐本体：`luck<critical_luck → base*critical_damage, is_crit=true`；**普通近战+裁决1/2段**经 `_swing` roll；**第3段每 tick 各自 roll**；**AoE 整次 roll 一次**（命中同伤害）；**处决本体 TRUE_DAMAGE 仍不暴击**（直接取 hp）。`critical_damage` 实测基础值 `1.5`；`is_crit` 驱动暴击飘字（`enemy_hurt_floating_text.gd:30`）。联机下 `base_damage` 已含暴击倍率，随伤害字典传 host（`coop_net.gd:_damage_to_dict`），权威结算一致。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/Melee] 裁决剑伤害继承 50% 子弹基础伤害（B 口径：段倍率之后加固定值）
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:70`（`BULLET_INHERIT := 0.5`）、`:274-280`（`_bullet_inherit()`/`_crucible_hit_base(mult)`）、`:288`（裁决 1/2 段）、`:336`（第 3 段 `tick = base*0.4 + _bullet_inherit()`，**每 tick 各自 +50% 子弹**）、`:511`（AoE `_crucible_hit_base(3.0)`）。实测（kick=20、bullet=10、global=1、crit=1.5）：`_bullet_inherit()=5`、`_crucible_hit_base(2)=45`、`_crucible_hit_base(3)=65`、`crit_luck=100` 时 `_roll_melee(45)=68/crit=true`。
+- Notes / 说明: 仅**裁决剑**（1/2/3 段 + 处决 AoE）继承；**普通近战/枪托不继承**。口径 B：继承部分 = **固定 `0.5 × stats.bullet_damage`**，**不吃 `global_damage`、不吃段倍率**；第 3 段**每个 tick 各加一次**（4 tick → 共 `2×bullet`），不是分摊。暴击作用于含继承的总伤害（`_roll_melee` ×`critical_damage`），即「暴击考虑 50% 子弹伤害」。数值样例（IZZY 基础）：第1段 T0 非暴击 45 / 暴击 68；第3段 T0 throw base=60、tick=24+5=29（4 tick 共 116）；AoE 65 / 暴击 98。联机无额外改动（`base_damage` 已含继承+暴击，随伤害字典传 host）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/PS] `_ps_0` 文案补充连击说明（处决获每层 +10% 全局伤害）
+- Evidence / 证据: `mods/doom_slayer_izzy/entry/doom_slayer_izzy_entry.gd:28,34`（`_register_texts()` 的 `doom_slayer_izzy_izzy_ps_0` zh/en）；`ui/player_card.gd:150`（选人卡取 `_ps_0`）。实测 `tr(_ps_0)` 中/英均为新文案，pck 已重打安装。
+- Notes / 说明: 句序为「弹匣上限 → 待处决概率 → 处决连击（每层 +10% 全局伤害）→ 计量满换裁决剑」；en 同步调整语序。因选人卡描述直接用 `_ps_0`，该句也会出现在选人卡上（符合既有约定）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/Society] 社团卡照搬本体（BOOM 图标）+ buff 图标改 mod 自带
+- Evidence / 证据: `mods/doom_slayer_izzy/defs/societies/doom_slayer_izzy_team.tscn`（照搬 `ui/ED_card.tscn`；脚本 `res://ui/mod_society_card.gd`；`group_id="doom_slayer_izzy_team"`、`members=["doom_slayer_izzy_izzy"]`；图标 `res://mods/doom_slayer_izzy/sprites/BOOM_icon.png`）；`mods/doom_slayer_izzy/resources/buff/executable.tres`（图标 → `res://mods/doom_slayer_izzy/sprites/dead_buff.png`，uid `uid://bk6jwuhcqcm4v`）。实测：root/script/gid/members 正确、icon 路径正确、动画列表 `[RESET,on_select_anim,out_anim,out_select_anim,select_anim]`、`buff.icon` 指向 mod 自带、`ModManager.get_mod_societies()=1` 且 gid 正确。
+- Notes / 说明: ①复制 `ui/ED_card.tscn` 时**必须去掉 `[gd_scene]` 里重复的 uid**（否则与本体 ED_card 的 uid 冲突），本次已移除；②社团卡用 `mod_society_card.gd`（继承 `mod_society_base.gd`，带本体悬停/选中动画）；③`BOOM_icon.png` 与 `ED_icon.png` 同为 **223×50**，`TextureRect` 的 offsets/scale 无需改；④buff 图标改为 mod 自带后，**mod 不再依赖未跟踪的本体 `sprites/buff_icon/dead_buff.png`**（该文件在 0.5.1.3 不存在、也不在 git 中），提升了 0.5.1.3 兼容性与干净 checkout 可用性。mod 社团 `group_id` 由 `ModManager._scan_societies` 自动加入 `PlayerData.group`（`mod_manager.gd:1195-1197`），`menu_screen._setup_societies` 据此显示。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/PS] 计量/能量跨回合继承 50%（回合结束减半；裁决态保留）
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:46`（`GameEvents.round_upgrade.connect(_on_round_upgrade_carry)`）、`:80`（`_on_round_upgrade_carry`：裁决期 `energy*=0.5`、否则 `meter*=0.5`）、`_reset_soft`（不再清 `meter/energy/crucible/BGM`，只重置 combo/`crucible_index`）、`_on_change_scene`（换关全清）。实测：非裁决 `meter 120 → round_upgrade → 60` 且 `_reset_soft` 保留 60；裁决 `energy 200 → 100`、`crucible=true` 保持；`_on_change_scene` 后 `meter/energy/crucible = 0/0/false`。
+- Notes / 说明: 目的=缓解「每回合重新处决攒能量、前期攒够时回合快结束」的节奏问题。触发点 `GameEvents.round_upgrade`（回合结束、升级界面前，`round_manager.gd:143`，每回合一次）。裁决态**跨回合保留**（不退出、DOOM BGM 继续），只把剩余 `energy` 减半；非裁决则 `meter` 减半带着走。换关/新局/`reset_done` 仍全清。**已知未处理**：关卡 BGM 轮替（`main.gd:33` 捡紫水晶 + 240s `BGM_timer` → `_on_bgm_timer_timeout` → `bgm_slow_fade_out`）仍会把裁决 BGM 顶掉；纯 mod 挡需依赖本体私有方法名/节点（脆弱 hack），本次按用户意见不做。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/Fix] 导出游戏里角色立绘/头像缺失：`sprite_path` 不能用 mod 本地 UID，必须写路径
+- Evidence / 证据: `mods/doom_slayer_izzy/defs/characters/doom_slayer_izzy_izzy.tres:10` 原 `sprite_path = "uid://cpi3qx3s5vgqn"`，改为 `sprite_path = "res://mods/doom_slayer_izzy/sprites/izzy_picture.png"`；读取处 `ui/player_card.gd`（`_apply_sprite(card.sprite_path)`）、`ui/game_ui.gd:50`、`ui/pause_screen.gd:160`、`ui/game_over_page.gd:155`、`ui/menu_box_button.gd:49`、`ui/score_card.gd:164`、`ui/test_character_card.gd:42` 均为 `LazyTexture.load_uncached(path)` → `ResourceLoader.load(path, "", CACHE_MODE_IGNORE)`。实测：`sprite_path` 为路径后 `LazyTexture.load_uncached()` 返回非空、`resource_path` 正确；mod 内已无 `= "uid://"` 字符串。
+- Notes / 说明: 导出游戏的基础 `uid_cache.bin` **不含 mod 的 UID**（导出 `exclude_filter` 排掉 `mods/*`，uid_cache 按导出资源重建），因此 `load("uid://...")` 返回 null → 立绘、局内 HUD 头像、暂停/结算/分数卡头像、测试房头像全缺；脚本/文本/场景路径都正常，所以只表现为「图没了」。`PlayerCard.sprite_path` 这类**普通字符串属性**无法像 `ext_resource` 那样按 `path=` 回退，**必须写 `res://` 路径**。`ext_resource` 同时带 `uid`+`path` 的可回退，无需改。此问题与版本无关（0.5.1.3/0.5.1.4 导出都会中招）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-17
+
+### [Mod/Packaging] mod 元数据改名 + 换 mod 图标；zip 暂存别放构建副本内
+- Evidence / 证据: `mods/doom_slayer_izzy/mod.json`（`name=DOOM SLAYER IZZY`、`author=SH`、`description=神秘穿越而来的BOOM…→https://space.bilibili.com/21140459←`、`game_version=v0.5.1.4`、`version` 保持 `0.1.0`）；`mods/doom_slayer_izzy/icon.png` 为 `izzy_mod_icon.png`（256×256）的副本。实测安装目录 `icon.png=256x256`、`mod.json` 解析正确、pck 内含新 `name/author/game_version`、zip 含 `pck/icon.png/mod.json`。
+- Notes / 说明: ①MOD 管理面板**优先用安装目录的 `icon.png`**（README §2），所以换图标必须把新图复制成 **mod 根目录 `icon.png`** 并在安装时覆盖旧图；只放在 `sprites/` 或只写 `mod.json.icon` 字段不够（旧 `icon.png` 优先）。②打包脚本末尾不自建 zip 时，手动 `Compress-Archive` 的**暂存目录不要放在构建副本内**（如 `<copy>/build/<id>/`）——ModPack 预设的 `exclude_filter` 未排除 `build/`，下次导出会把 `res://build/...` 一起打进 pck（本次已改用 `%TEMP%` 暂存并清掉旧 stage）。③`mod.json` 用 UTF-8 保存，`description` 可含全角标点与 URL（JSON 字符串内无需转义）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+
+### [UI] GAME 设置页用 MOD 同款卡片分区；ScrollContainer 子项最小宽度超出会反向撑宽并两侧回弹
+- Evidence / 证据: `ui/game_option.tscn`（`Scroll` offset_left=134（右侧无额外偏移），`Content` → `DisplayCard`/`FeedbackCard`/`AudioCard`，卡片 `StyleBoxFlat_card` 与 `Theme_row`/`Theme_section`；四个 `option_toggle.tscn` 实例 `track_color=Color(0.164706,...)`）；`script/game_option.gd`（`_bind_toggle`/`_bind_toggle_label`/`_set_full_screen` 等，`setting_status()` 用 `set_on(v,false)`）；`script/option_toggle.gd`（`focus_entered/focus_exited`、`ui_accept`、`track_color`）；`ETN_localization.csv`（`option_group_display/feedback/audio`）。
+- Notes / 说明: ① GAME 页原 `Graphics`/`Sounds` 长列表改为三张深色卡片；DISPLAY 两行标签左对齐并包 126×22 固定 wrapper，滑条行固定「标签 126 + 滑条扩展 + 数值 64」，右控件槽 128；FEEDBACK/AUDIO 仍为右对齐标签。内容最小宽度 446，须落在 ScrollContainer 可视宽 446（454 - 8 滚动条）内；超出时 `grow_horizontal=BOTH` 会把 `Scroll` 撑出页面边界。② 关闭态开关在页面暗底上几乎不可见；共享 `option_toggle` 新增导出 `track_color`，GAME 实例设为 0.164706，MOD 保持默认 0.0784314。③ 共享开关新增焦点高亮与 `ui_accept`（Enter/Space/手柄 A），处理输入后 `accept_event()`；GAME 行标签点击转发到 `toggle()`，移动端全屏/垂直同步仍由 `_on_toggle_changed` 回滚并提示。④ 三组标题使用新增本地化键，CSV 仍在末尾追加（UTF-8 BOM + CRLF）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+- Follow-up / 后续（2026-10-18，来源：user + test）：DISPLAY 两行原本 `CellA`/`CellB` 都设 `size_flags_horizontal=3`，RowDisplay 的右列（下拉框）更宽时 HBox 会给两行 `CellA` 分配不同宽度，导致左列开关与右列控件错位。现固定 `CellA=152`、`CellB=262`，仅 `CellB` 扩展；标签改为 126×22 固定 wrapper + 左对齐 + `clip_text`，两行右控件槽统一 128。4 语言下 `FullScreen`/`VSync`/`MaxFps` 的 x 一致、`Resolutions`/`PhysicsInterp` 的 x 一致，`Content` 最小宽 446（Scroll 宽 454，x=134）。
+- SUPERSEDED: 2026-10-18 设置项标签最终统一右对齐，数值槽改为 96×22 并启用 `clip_text`，避免文本最小宽度挤短滑条；按钮与 PopupMenu 须分别统一字体。当前规范见 `CONVENTIONS.md` §6。（来源：user | code | test）
+
+### [Mod/UI] 本轮原型对照以用户附图「B · 列表 + 常驻详情」为准
+- Evidence / 证据: 用户 2026-10-18 附图 `codex-clipboard-413402ed-c756-48c6-a76e-191da22bba18.png`；历史同方向截图 `.godot/prototype_mod_list/mod_list_B.png`；实现 `ui/mod_option.tscn`、`script/mod_option.gd`。
+- Notes / 说明: 用户明确纠正参考对象为附图中的左右双栏方案，包含顶部统计/待重启条、左侧三组列表及右侧常驻详情；此前找到的 js.design 纵向详情画板与 HTML 弹窗原型均不能代替此参考。历史 B 截图的底色、分组数量与待重启数量不同，也不能视为附图的同一状态。此纠正只确定本轮对照来源，不代表用户已要求改代码或确认全部视觉细节。
+- Source / 来源: user
+- Date / 日期: 2026-10-18
+
+
+### [Mod/UI] 行排序会抢占触屏滚动；开关支持确认键不等于可获得焦点
+- Evidence / 证据: `script/mod_option.gd:397`、`:413`；`ui/option_toggle.tscn:160`；本地复现 `tests/mod_ui_audit.gd`，日志 `.godot/mod_ui_audit_20261018/audit.log`。
+- Notes / 说明: 当前 Mod 行在触屏按下时 `accept_event()`，移动超过 6 像素即进入排序，父级 `ScrollContainer` 无法接管。隔离渲染检查中，从行上向上滑动 100 个逻辑像素，`scroll_vertical` 始终为 0，却改写顺序并产生待重启项；尚未 Android 实机复核。另：共享 Toggle 脚本虽处理 `ui_accept`，场景根 `PanelContainer` 未设焦点，Mod 创建行也未补设；运行时行与开关 `focus_mode=0`，`grab_focus()` 被拒绝，不能据处理函数存在就认定键盘可用。本条记录现状，尚未修复。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+- SUPERSEDED: 2026-10-18 已修复：Mod 行设为 `MOUSE_FILTER_PASS`，触屏按下/拖动交给父级滚动，轻点选中，触屏排序使用上下移按钮；鼠标仍可整行拖动排序。Mod 页创建的行与 Toggle 显式启用焦点，方向键选择、Tab 切换与刷新后的焦点恢复均经真实输入验证。共享 Toggle 场景仍不默认启用焦点，其他使用方须按需设置。复现脚本已转为断言回归，修复后日志 `.godot/mod_ui_fix_20261018/audit.log`：触屏滑动 `scroll=59`、顺序不变，无待重启改动。Android 实机仍待验证。来源：code | test。
+
+### [Coop/UI] 联机覆盖层卡片化：LAN 左右分栏常驻房间列表；PageScroll 与动态房间按钮必须进白名单
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/ui/coop_menu.tscn`（Panel `(146,32) 489×320`；Header → `PageScroll/PageContent` → StatusBox；LAN `LanSplit` 左 272 / 右 190；RoomList/RoomStatus/RoomCount）；`ui/coop_menu.gd`（`_build_room_list`/`_refresh_room_list`/`_clear_room_list`/`_refresh_room_status`/`_set_selected_mode`/`_build_interactive_controls`）；`ui/coop_option.gd` + `ui/coop_option.tscn` + `ui/coop_theme.tres`；`i18n/coop_i18n.gd`（`coop_section_*`）。实测 4 语言：Panel 489、PageScroll 478、PageContent 470、Left 272 / Right 190、RoomList 178，右边缘 635 不越界；扩展契约 `checks=17 failures=0`。
+- Notes / 说明: ① `_set_buttons_enabled()` 会把 `_panel` 全部后代设 `IGNORE`，`PageScroll` 本身、竖向滚动条和动态房间按钮都必须加入 `_build_interactive_controls()`，否则触摸拖动/房间点击失效。② 房间列表改为 `%RoomList` 常驻右列，`_clear_room_list()` 同时从白名单移除旧按钮；`_refresh_room_status()` 区分扫描中/无房间/有房间数量。③ 房间行点击沿用 `_on_room_pressed`：回填 IP/端口并直接加入，不再走二级菜单。④ 紧凑字号（分区 12 / 行 13 / LAN 分栏行 12 / 按钮与输入 11 / 说明 IP 9）避免 272/190 两列撑宽；按钮 `clip_text + text_overrun_behavior=3`。⑤ 编辑器里 coop 翻译未注册时 Label 以原始 key 计算最小宽度，Panel 可能显示 500 宽；运行期注册 `coop_i18n` 后为 489，不要按编辑器宽度改布局。⑥ `SakiServerRow` 移入 Relay 卡片后改名查找易失效，已加 `unique_name_in_owner` 并用 `%SakiServerRow`。⑦ `coop_option.tscn` 自带 `coop_theme.tres`，所以本体 option 的 COOP 页也获得同一卡片/像素按钮样式。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+- Follow-up / 后续（2026-10-18，来源：user + test）：仅把 PageScroll 放进白名单仍不够——vbar 可能在构建白名单之后才创建。 `_set_buttons_enabled(true)` 现显式设 PageScroll/vbar STOP，并给白名单控件 `mouse_force_pass_scroll_events=true`；`_input` 增加页面矩形内滚轮兜底（服务器子菜单打开时跳过）。运行期探针：wheel=48 / drag=80 / vbar=57，Filters scroll=0 vbar=0。
+
+### [Mod/UI] 第三方 mod 的 pck 夹带 `mods/etn_coop` 旧编译脚本会遮蔽联机 UI（新场景 + 旧脚本）
+- Evidence / 证据: `user://mods/doom_slayer_izzy/doom_slayer_izzy.pck` 内含 `mods/etn_coop/ui/coop_menu.gdc`、`coop_menu.gd.remap` 与旧 `coop_menu.tscn`；`ModManager` 只扫描 `user://mods`，etn_coop 的镜像 `res://mods/etn_coop` 仅提供项目资源，doom pck 的 `.gd.remap` 让新场景加载旧编译脚本。实测新 etn_coop pck + 镜像后：`coop_menu.gd` 仍 `has_method("_resolve_page_scroll")==false`、`PageScroll.mouse_filter==2`、点击命中 `CoopMenu`；禁用 doom pck 后：`has_resolve=true`、`filter=0`、滚轮 `48`、vbar 拖动 `57`。另：镜像的 `net/coop_net.gd` 仍是旧版，导致 `coop.extensions` 访问报错；对镜像做完整 SDK 同步后消失。
+- Notes / 说明: ① 排查时不要只看 `option.tscn`/新卡片是否出现——**场景可以来自镜像，脚本却来自第三方 pck 的 `.gdc`**；用 `has_method` 或新加的方法确认运行脚本版本。② 第三方 mod 打包时若工程里包含 `res://mods/etn_coop/`（例如复制了联机镜像），会把 `mods/etn_coop/**` 一并打进自己的 pck；它的 `.gdc`/`.remap` 会遮蔽同名 `.gd`，且其 load_order 更高时更明显。修复=重打该 mod 时排除 `mods/etn_coop/**`，或临时把该 pck 移出 `user://mods`。③ 只同步 UI 文件不够；编辑器镜像若长期未全量同步，会出现 `coop_net.gd` 等旧依赖报错，需用 SDK 源整体覆盖镜像。④ `PageScroll` 的 vbar 可能晚于白名单创建，启用时必须动态 `get_v_scroll_bar()` 补 `STOP`；页面矩形内保留 `_input` 滚轮兜底。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+
+### [Coop/UI] 手动给页签加 `option_button_box` 后，脚本必须兼容新旧 VBox 路径
+- Evidence / 证据: 镜像 `ui/coop_menu.tscn` 的页签移到 `Node2D/option_button_box/VBoxContainer`（用户手动加 `Title` + ScrollContainer），SDK 源仍是 `Node2D/VBoxContainer`；`script/coop_menu.gd` 新增 `_tabs_vbox()`（新路径优先、旧路径回退），`_setup_tab_input()` 设 `focus_mode=ALL`。运行期验证：`_tabs_vbox()` 返回 VBox、LAN/RELAY/OPTION `focus_mode=2`、`PageScroll.mouse_filter=0`，红字 `Node not found` 消失。
+- Notes / 说明: ① 用户手动调整镜像后不要直接整体同步 SDK→镜像，否则会覆盖 `Title`/`option_button_box`；先保留镜像，等用户确认后再把场景搬回 `mod_sdk/`。② `_build_extension_pages()` 找不到页签容器时 `push_warning` 并返回，避免无条件 `get_node()` 抛红字。③ 内置页签设置 `focus_mode=ALL` 可消除 `option_button.gd:54 grab_focus()` 警告。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+
+### [Coop/UI] 语义色 + 粗体层级 + LAN 扫描省略号动画
+- Evidence / 证据: `ui/coop_menu.tscn`（`Theme_section` 浅绿 `0.549/0.941/0.721` + Bold，分隔线低透明绿；`RoomCount`/`RelayRoomCodeLabel` 浅绿 Bold；`LocalIpLabel` 青；说明冷灰；`Title` 浅绿 Bold）；`ui/coop_theme.tres`（按钮 hover/focus 文字浅绿、占位符冷灰）；`ui/coop_option.gd`（卡片标题/数值 Bold + 浅绿）；`ui/coop_menu.gd`（`_scanning_text`/`_tick_scan_dots`，`SCAN_DOT_INTERVAL=0.38`，`coop_lan_scanning_base`；`_set_status` 同时给状态点与文字上色）。运行期实测：状态文本 `正在扫描局域网..` → `...`，`_scan_phase=2→3`，`RoomStatus` 颜色 `(1,0.78,0.12)`，`RoomCount` 颜色 `(0.549,0.941,0.721)` 且字体为 `BoutiqueBitmap9x9_Bold_1.9.ttf`。
+- Notes / 说明: ① 配色走语义而非每卡主题：浅绿=标题/数值，青=地址，琥珀=扫描/等待，红=错误，冷灰=说明；主文本保持白色。② 只有分区标题和数值用 Bold，行标签保持 regular，避免字号/字重一起变重。③ 扫描动画只在 `_browsing && 无房间` 时运行，有房间隐藏、无房间显示静态“未发现房间”；同色点循环不改布局。④ 用户手动加的 `Title`/`option_button_box` 场景已搬回 `mod_sdk`，镜像与源码同步；安装版 pck 已重打。⑤ `doom_slayer_izzy.pck` 仍禁用（旧 `mods/etn_coop` 会遮蔽新 UI）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+- SUPERSEDED: 2026-10-18 用户反馈绿色标题/Bold 过土；分区标题与 COOP 题头恢复灰/白 regular，数值恢复白 regular；仅保留状态色、IP 青和扫描动画。（来源：user）
+
+### [Coop/UI] ESC 关闭联机覆盖层要走 `_input`，且不能先做手柄判断
+- Evidence / 证据: `ui/coop_menu.gd` 新增 `_handle_cancel_input()`，在 `_input()` 顶部优先处理；`_unhandled_input()` 只保留手柄方向/确认。运行期实测：首次 ESC `on_coop=false`；重开后打开服务器子菜单，ESC 只关子菜单（`submenu.visible=false`、`on_coop=true`）；再按 ESC `on_coop=false`。旧实现把 `if not _is_gamepad_event(event): return` 放在 `_is_ui_cancel()` 之前，键盘 ESC 被提前丢弃。
+- Notes / 说明: ① 取消键统一在 `_input()` 消费，早于 GUI/`_unhandled_input`，避免主菜单/暂停页同时响应 ESC。② 顺序：已打开的删除确认框先让弹窗处理；服务器子菜单先只关子菜单；否则 `out_coop_selected()`。③ `ui_cancel`/`pause` 都走 `_is_ui_cancel`，键盘 ESC 与手柄 B 一致；`set_input_as_handled()` 防止重复关闭。④ 旧 `_file_dialog` 守卫是误加（本场景没有该变量），已移除；确认框是 `_saved_confirm`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+
+### [UI] 支援列表展开后主卡背景覆盖候选区域，悬停命中须先查候选
+- Evidence / 证据: `ui/support_ui/support_select_ui.tscn:55-62`（`select_anim` 的 `main_card:size` 轨道将高度从 140 扩到 260；:67-79 是 `MarginContainer` 轨道）、`ui/support_ui/support_select_ui.gd:37`（主卡绑定的 `hit_test` 排除列表矩形，候选优先命中）、`:207`（候选绑定设 `hover_root`，允许按容器实际悬停命中）、本地 `tests/test_ui_ux_regressions.gd:_check_support_details`。
+- Notes / 说明: 主卡与候选列表互为兄弟节点，但展开后的主卡背景矩形包含列表区域；不能先用 `main_card.get_global_rect().has_point()` 决定详情，否则鼠标指向候选也会显示当前支援。应先检查裁剪后的列表区域与候选矩形，再回退主卡。已选候选可能忽略鼠标事件，需结合实际 GUI 悬停所属区域和几何位置读取；边缘截图测试定位到立绘区时也不能使用动画后的主卡底边。浮层贴边只做 clamp 会让它在列表区域纵向钉住（下界 = 视口底 - 浮层高），必须越界时翻到指针另一侧；已显示后换卡不应重新等待悬停延迟。跟随定位要用 `InputEventMouseMotion.position` 缓存（现为 `ui/hover_tooltip.gd:115` 的 `shared.pointer`，锚点见 `:232`），不要用 `get_mouse_position()`：窗口拉伸或测试注入合成事件时它与 GUI hover 不同步、可能滞后一帧，浮层会显得“鼠标动完才动”；缓存后可在 `_input` 里当帧 `place_at`。触屏不显示详情（工程关闭 `emulate_mouse_from_touch`，点按即选中会让浮层闪现），见 `SYSTEMS.md` 同名条目的触屏说明。
+- Validation / 验证: 隔离存档的难度页专项检查中，当前支援等级 21、候选等级 37，鼠标和键盘预览均显示对应等级，且不改变全局出战支援；四语言边缘截图已核对。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+- Follow-up / 后续（2026-10-18，来源：code）：该浮层已由 `support_select_ui.gd` 自管理的 `_details_*` 迁到统一组件 `ui/hover_tooltip.gd` + `HoverTooltipBinding`，`ui/support_ui/support_details.gd/.tscn` 已删除；上述结论不变，落点改为绑定的 `hit_test`/`hover_root` 与宿主的 `_viewports` 跨层协调。
+
+### [UI] 隐藏的 PanelContainer 不排版子 Label，首次定高必须自己算
+- Evidence / 证据: `ui/hover_tooltip.gd:_layout`（:235-298，先设 `label.size.x = 内容宽 - INSET*2`，再用 `get_line_count()` 与 `Font.get_height()` + `line_spacing` 自行定高）、`ui/hover_tooltip.tscn`（宿主 `visible=false`）、`ui/support_ui/support_select_ui.gd:221`（文本来源）。
+- Notes / 说明: 宿主初始隐藏时容器不会 sort 子节点，Label 宽度停留在 1px；首次 `reset_size()` / `get_combined_minimum_size()` 会按 1px 宽换行（示例文本 120 行 → 只排出 24 行），把面板定成截断高度，且该缓存滞后一帧，连续调用 `reset_size()` 当帧无效。正确做法是先按目标宽度强制换行，再用 `get_line_count()`（总行数，需自行按可用高度截断；统一宿主的段数上限为 16）、`Font.get_height()` 与 `line_spacing` 算高：`lines × (行高 + line_spacing) - line_spacing + 上下内边距`（末行不加行距）。
+- Validation / 验证: 隔离存档首次悬停即得到 287px（修复前 612px 空盒），四语言截图与 67 项难度页回归通过；迁移到统一宿主后由 `_layout` 承担同一算法，本地专项回归补了 320×240 窄视口重测与超长文案截断断言（用例未入库）。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [UI] Label 没有逐行宽度接口；浮层按内容收窄要用 Font.get_string_size 反推
+- Evidence / 证据: `ui/hover_tooltip.gd:_text_width`（按 `\n` 分段调 `Font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)`，再 `clampf(_measured_width + INSET*2, MIN_WIDTH, width)` 决定面板宽）；本地专项回归（未入库）的「短内容收窄面板」「窄视口重测」「超长截断」断言。
+- Notes / 说明: `Label` 只暴露 `get_line_count()`/`get_visible_line_count()`/`get_line_height()`；`get_line_width()` 属于 `TextEdit`，写到 Label 上是运行期 `Invalid call. Nonexistent function`（本次实测，导致 `_layout` 中断、11 项断言连带失败）。固定宽度（350）会让短提示变成大片空盒，改为按字体测量未换行文本宽度即可自适应：长段落测量值超上限被 clamp，换行后仍占满上限；短文本贴合内容。直接对 Label 设 `size` 能正常 shaping，不受「隐藏容器不排版」影响，但含换行的文本要先按 `\n` 分段，否则整串宽度无意义。
+- Validation / 验证: 截图专项 156 项通过；`tooltip-shared-keyboard` 面板由约 430px 收窄到约 187px，长文与支援详情四语言截图行距、分组正常。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Tooling] `--check-only` 不注册 autoload，会把 autoload 标识符误报为未定义
+- Evidence / 证据: `godot --headless --path . --check-only --script res://ui/hover_tooltip.gd` 报 `Compile Error: Identifier not found: LocaleFont`（`project.godot:25-39` 已注册该 autoload）；改为工程内 SceneTree 脚本在 `_initialize()` 里 `load()` 同一文件即通过，`tests/run_ui_ux_checks.py --level-focus-only` 也 46 项 0 失败。
+- Notes / 说明: `--check-only` 在 autoload 实例注册前编译目标脚本，凡直接引用 `GameEvents`/`SupportData`/`LocaleFont` 等单例的脚本都会被误判，不能据此把代码改回 `get_tree().root.get_node(...)`。批量语法校验应在工程内用 SceneTree 脚本 `load()`（此时 autoload 已就绪），或直接跑 UI 回归。本机缺 `addons/godot_ai`（本地插件状态）会让回归脚本以 1 退出，但 `UI_UX_RESULT ... failures=0` 仍可信。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+
+### [UI/Export] Tooltip 的 free() 在本机 Windows Release 模板中导致整脚本解析失败
+- Evidence / 证据: `ui/hover_tooltip.gd:39-43`（`mount()` 的失效父节点分支）；用户导出的 `E:/Enter The Nyangeon v0.5.1.4-test.exe` 及其启动日志报 `Parse Error: Function "free()" not found in base self.`（`:41`）。本地复现入口 `.godot/tooltip_export_debug/release_loop.py`，最小对照入口 `minimal_release.py`，完整游戏验证日志 `game-regression-runtime.log`。
+- Notes / 说明: 用户反馈 Windows EXE 内 Tooltip 完全不显示。实际 Release 启动在加载宿主脚本时即解析失败，尚未执行到该释放分支也会使所有绑定失效。独立最小工程排除了游戏资源与 Mod：`free()` 和 `self.free()` 均复现，改为 Node 的 `queue_free()` 后通过，失效父节点的未挂载宿主在帧末释放。源码运行及用编辑器引擎 `--main-pack` 挂载同一 EXE 都可通过，不能替代真正 Release 可执行文件的运行验证。本条结论限于本机 Godot 4.7 stable 官方模板的实测，未据此推断其它版本/平台。
+- Validation / 验证: 原始 EXE 复现 `script_loaded=false`；最小 `free()` / `self.free()` 对照均 `valid=false`，`queue_free()` 为 `valid=true`。修复后的完整游戏 Release 专项 `checks=6 failures=0`，覆盖宿主加载、16 个 Label 初始化、真实道具卡键盘与鼠标显示、实际本地化正负效果、失效父节点释放。最终交付包恢复原主菜单并移除临时验证入口。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-10-18
+
+- Follow-up / 后续（2026-10-18，来源：code | test）：按用户要求扩查同类发行版差异：484 个本体脚本、37 个官方联机脚本夹具及 844 个本体场景/资源，在源码、真实 Windows Debug EXE、真实 Windows Release EXE 中均全部加载成功。其余 7 处 `对象.free()` 的脚本未出现同类解析失败；另用最小 Release EXE 执行显式 Node、推导 Node2D、动态变量三种接收者的 `.free()`，均正常释放，因此不要机械替换全部对象上的 free 调用。这里只验证调用形式和加载兼容性，不代表所有业务分支、所有平台均完成回归。报告见 `docs/CODEBASE_AUDIT_20261018.md`，证据见 `.godot/release_compat_20261018/`（本地，不提交）。
+
+### [Boss] 新 Boss 必须走 BossSchedule；`enemy_group` 不会自动生成 BossCard
+- Evidence / 证据: `script/boss_round_controller.gd:35-56`（`plan_for_round` 只读 `BossSchedule.entries/endless_entries`）、`scenes/manager/enemy_manager.gd:159-177`（有 plan 才走控制器）、`script/mod_manager.gd:545-552`（`get_mod_boss_schedules`）；`get_mod_boss_waves` 已移除，避免半支持的旧式波次路径。
+- Notes / 说明: 只注册 `defs/bosses/*.tres` 不会自动刷 Boss；必须提供 `defs/boss_schedules/*.tres`，首版用 `BossEncounterEntry.trigger = ROUND_START` + `round_min/round_max` 指定回合。`BossCard.body` 根节点必须继承 `BossEnemy`，否则 `spawn_anim` 只告警、不会注册到控制器。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] 无动画时 enter/death 信号必须延迟一帧发
+- Evidence / 证据: `script/boss_enemy.gd:_play_anim_and_emit`（`anim_name == ""` 时 `call_deferred("_emit_boss_signal", sig)`）、`script/boss_cinematic.gd:_wait_signal`（先 connect 再等待）。
+- Notes / 说明: `BossCinematic.play_enter/play_death` 是先调用 `boss.play_*_anim()` 再 `connect` 等待信号；若无 AnimationPlayer 时同步 `emit`，信号会在 connect 前丢失，控制器卡在 8 秒超时/暂停树。实测无动画 Boss 死亡后 `paused=true`、`boss_round_active=true` 持续到超时；改为 deferred emit 后立即恢复并结算。
+- Source / 来源: test
+- Date / 日期: 2026-10-18
+
+### [Boss] `round_timer` 旧信号与新 profile 的分工
+- Evidence / 证据: `ui/round_timer.gd:102-119`（`boss_round()` 从 `BossRoundController.get_profile()` 取时间）、`:248-264`（超时模式 RAGE/END/FAIL/CUSTOM）、`:312-328`（`end_boss_round` 只在 `end_on_pickup` 时消费）、`script/boss_round_controller.gd:59-93`（控制器发旧 `boss_round_start` 兼容 BGM/计时）。
+- Notes / 说明: 新 Boss 回合仍发旧 `boss_round_start`/`boss_round_end`，`main.gd` 的 BGM 与 `round_timer` 不需重写；`BossRoundProfile` 只覆盖时间/超时/结算策略。旧 `goliath`/`erosion_tower_group` 无 controller profile，继续走 90 秒/rage/青辉石原路径。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] 多 Boss 血条：HBox 最多 4 槽，死亡演出后移除并补位
+- Evidence / 证据: `ui/boss_hp_group.tscn`/`ui/boss_hp_group.gd`（`max_visible=4`、`_active/_pending`、FIFO 补位、`_set_mode` 切换 `SingleRoot`/`MultiRoot` 并 reparent）、`ui/boss_hp_slot.tscn`/`ui/boss_hp_slot.gd`（`SingleLayout`/`MultiLayout` 可编辑子树，复刻 `boss_hp.tscn` 黑底/灰边/`TextureProgressBar` 白拖尾+红渐变/像素字体；单 Boss 原布局、名字 15→9 缩字号、多 Boss 最多两行/省略号/tooltip）、`script/boss_round_controller.gd:_ensure_hp_group/_remove_boss_bar/_dispose_hp_group`。
+- Notes / 说明: `SingleRoot` / `MultiRoot` 统一 `(0,309)`、`640×44`；单 Boss 内容贴底部复刻原 `boss_hp.tscn`（名字 `-名字-` 覆盖血条左侧、HP16、血条 15px），多 Boss 名字上排只显示名字、HP10、血条仍 15px。超过 `max_visible_hp_bars` 的 Boss 只存在于等待队列，不显示血条/名字。Boss 死亡演出结束后才 `remove_boss`，剩余槽位按生成顺序回填。实测 5 个同时生成：4 槽 + 1 pending，首个死亡后自动补成 4 槽；单槽宽度 640、4 槽约 155；长名字降到 9px、两行；单/多 Boss 截图确认黑底/灰边/红色渐变/像素字体与旧 `boss_hp.tscn` 一致。视觉节点全部在 `boss_hp_slot.tscn`，脚本不再写位置；`auto_fit_name=false` 可保留手动字体。之前错位根因：单 Boss 父高 21、多 Boss 40，而场景按 40 调整并使用 `offset_bottom=-21`，运行到 21 高时布局被压成 0；统一 44 后修复。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss/UI] HUD 视觉必须放 `.tscn`，脚本只绑数据；否则手动调整会被运行期覆盖
+- Evidence / 证据: `ui/boss_hp_slot.tscn`（`SingleLayout`/`MultiLayout` 两套可编辑子树、`Background`/`Border*`/`BossName`/`BarArea`/`HP2`/`HP`/`HPValue`）、`ui/boss_hp_group.tscn`（`SingleRoot`/`MultiRoot` + HBox）、`ui/boss_hp_slot.gd`（只绑定/切换显隐/生成渐变纹理）、`ui/boss_hp_group.gd`（只切 Root、`reparent` 槽位）。
+- Notes / 说明: 原 `BossHPSlot` 在代码里 new 控件并由 `_apply_layout()` 写位置/尺寸，用户在编辑器里改的任何布局都会被运行期覆盖。改为场景后，单/多布局、边框、字体、渐变、位置都在 `boss_hp_slot.tscn` 编辑；`BossHPGroup` 只切换 `SingleRoot`/`MultiRoot` 并 reparent 槽位。`auto_fit_name=false` 可关闭自动缩字号，保留手动字体。渐变抽到 `ui/boss_hp_gradient_white.tres` / `boss_hp_gradient_red.tres`，脚本按 BarArea 宽度生成 `GradientTexture2D`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-18
+
+### [Boss] 多阶段必须由控制器串行播完整暂停演出
+- Evidence / 证据: `script/boss_enemy.gd:_on_boss_hp_changed/_apply_phase_effects`（只切阶段/加 buff/无敌，不直接播动画）、`script/boss_cinematic.gd:play_phase`（完整 pause 外壳）、`script/boss_round_controller.gd:_on_boss_phase_changed/_run_phase_queue`（按 Boss 排队）。
+- Notes / 说明: 阶段动画由控制器调用 `BossCinematic.play_phase()`，不能由 `BossEnemy` 自己 `play_phase_anim()` 后直接发信号，否则多个阈值同时跨过会并发 `paused=true`。无阶段动画时 `BossEnemy` 延迟一帧发 `boss_phase_anim_finished`，让 `BossCinematic` 先 connect。实测 40% HP 触发 phase_index=1、无敌 0.8s 后恢复。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] 无尽轮换使用 `endless_round`，不是全局 now_round
+- Evidence / 证据: `resources/boss/boss_schedule.gd:endless_mode`、`script/boss_round_controller.gd:plan_for_round(..., endless_round)`、`_pick_entry` 的 `_rotation`、`scenes/manager/enemy_manager.gd` 传入 `endless_round`。
+- Notes / 说明: 固定条目用全局回合号；`endless_entries` 用无尽回合号匹配 `round_min/round_max`，并按 `group` 过滤（建议 `lv_endless_boss`）。`ROTATION` 默认按条目顺序循环，`WEIGHTED` 保留权重随机；`first_round_add` 重置 rotation。不要让无尽表在普通无尽回合也命中，否则每回合都会出 Boss。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] 回合中途加入只预留接口，默认 ADD（已被 Phase 2.5 取代）
+- Evidence / 证据: `resources/boss/boss_encounter_entry.gd`（`Trigger`/`Role`/`TimerMode`/`OnNormalTimeout` 字段）、`script/boss_round_controller.gd:95-114`（`arm_mid_round_encounters`/`fire_trigger` 当前只告警/缓存）、`:12`（`enable_mid_round_encounters=false`）。
+- Notes / 说明: 首版只评估 `ROUND_START`；中途加入默认 `NORMAL_CONTINUES` + `Role.ADD` + `OnNormalTimeout.END_WITH_BOSS`，即普通计时/刷怪继续，Boss 死亡不结束回合。启用前不要依赖 `begin_encounter` 自动触发；需先实现触发器评估与普通回合超时策略。
+- SUPERSEDED: 2026-10-18 Phase 2.5 已启用；`enable_mid_round_encounters=true`，触发器、三种 `IntruderEndMode`、`NormalSpawnMode`、missed 倒放离场均已实现并通过运行时探针。
+- Source / 来源: code
+- Date / 日期: 2026-10-18
+
+### [Boss] BossHPGroup 必须实例化场景，不能 `.new()`
+- Evidence / 证据: `ui/boss_hp_group.gd:13-16` 依赖场景子节点 `SingleRoot/MultiRoot`；`script/boss_round_controller.gd:_ensure_hp_group()` 改用 `load("res://ui/boss_hp_group.tscn").instantiate()`。
+- Notes / 说明: `BossHPGroup.new()` 只有脚本、没有 `SingleRoot`/`MultiRoot`/`Bars`，`@onready` 为 null，运行时报 `Node not found: "SingleRoot"` 并中断 Boss 生成。血条预览/运行时都必须从 `.tscn` 实例化。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] 分时入场读秒不能只依赖 global_time_count
+- Evidence / 证据: `script/boss_round_controller.gd:_process()` 用 0.1s 累加器推进 `encounter.spawn_elapsed_seconds`；`_on_global_time_count()` 只负责回合中途触发器。
+- Notes / 说明: `GameEvents.global_time_count` 来自 `RoundTimer`，在某些场景（未正式开回合、暂停/测试）可能不推进；分时入场若只挂它，延迟 Boss 会永远 pending。改用控制器 `_process` 后读秒仍随 `paused` 停止，测试与正常回合一致。`FIRST_BOSS_READY` 的 `max_first_spawn_wait` 也走同一计时。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [Boss] `spawn_conditions` 与 `bosses` 下标必须对齐
+- Evidence / 证据: `resources/boss/boss_round_entry.gd:spawn_conditions`、`script/boss_round_controller.gd:_init_scheduled_spawns()`。
+- Notes / 说明: 条件数组按 `bosses` 下标对应；数量不足时缺失项按“立即入场”处理并告警，多余条件被忽略。`SCHEDULED` 模式应同时清空/设置 `spawn_mode`，否则容易误走旧 `SINGLE/SEQUENCE/SIMULTANEOUS` 路径。
+- Source / 来源: code
+- Date / 日期: 2026-10-18
+
+### [Boss] `STOP_FOR_ROUND` 不能提前清 `spawn_stopped`
+- Evidence / 证据: `script/boss_round_controller.gd:_resume_spawns_if_needed()`。
+- Notes / 说明: 只有 `STOP_WHILE_BOSS_ALIVE` 可以在 Boss 死后恢复刷怪；旧逻辑先清 `spawn_stopped` 再判断模式，导致 `STOP_FOR_ROUND` 状态显示为已恢复（虽然全局 spawner 仍停着）。应先判断模式，再清标志。
+- Source / 来源: code | test
+- Date / 日期: 2026-10-18
+
+### [UI] `branch_anim` 按「展开态」起步；分支切换不能被焦点转移重播 `select_card`
+- Evidence / 证据: `ui/player_card.gd:108-145,194-246`（`_preview_open` 幂等守卫、`_switching` 先于 `grab_focus`、播放前 seek `select_card` 末帧、结束按焦点/触屏状态复位）、`ui/player_card_anim.tres:438-521`（`branch_anim` 只改立绘 x/alpha，首帧与 `select_card` 末帧一致）、`Button.focus_mode` 默认 `All`（鼠标按下会抢焦点）、`tests/test_ui_ux_regressions.gd:1033-1052`。
+- Notes / 说明: 先播 `RESET` 会把整张卡瞬时打回收起布局，且 `branch_anim` 不改卡宽/面板位置，于是全程停在收起态；只删 `RESET` 还不够：鼠标按下分支按钮会抢焦点（`focus_mode=All`），`focus_entered → select_player_card()` 与松开时的 `grab_focus()` 都会把 `select_card` 从 t=0 重播（t=0 正是收起姿态），`branch_anim` 随即冻结在半展开态。修法是：`select_player_card()` 用 `_preview_open` 防重播；`switch_branch()` 先置 `_switching` 再交还焦点，并在分支动画前瞬间 seek `select_card` 末帧；结束再按 `_input_open` + 焦点（触屏用 `_touch_mode and on_touch`）套 `select_card`/`select_out` 末帧。`touch_out_player_card()` 与 `mouse_open()` 的 `select_out` 都要带 `_switching` 守卫，否则触屏摸别的卡、或难度页关闭会打断分支动画并永久卡住 `_switching`。另注意 `select_out` 的 `.:size` 末帧会先于 `.:custom_minimum_size` 应用，被旧的 165 夹住，seek 后要按 `Vector2(custom_minimum_size.x, size.y)` 补一次宽。官方测试用 `pressed.emit()` 绕过鼠标抢焦点，所以没暴露这条路径。
+- Validation / 验证: `python tests/run_ui_ux_checks.py --godot <Godot 4.7> --character-focus-only` → `checks=15 failures=0`；临时探针（鼠标/键盘/触屏/焦点切走/难度页 17 项）→ `failures=0`。
+- Source / 来源: user + code | test
+- Date / 日期: 2026-10-19
+
+### [Mod/Glory] 待处决敌人贴身接触不再造成伤害（接触锁 + 停火）
+- Evidence / 证据: `mods/doom_slayer_izzy/script/glory_manager.gd:24`（`CONTACT_LOCK_META="ds_contact_lock"`）、`:47`（`_process` 的 has_buff 分支每帧 `_lock_contact`）、`:70-71`（`_mark` 里 `_lock_contact` + `_interrupt_weapons`）、`:85-97`（`_lock_contact`：`base_damage=0`、`knockback_force=0`、`source_type.clear()`）、`:100-116`（`_unlock_contact` 优先 `create_damage_data()` 重建）、`:144`（`_clear_enemy` 解锁）。本体：`script/hurt_box.gd:125-136`（`_emit_contact` 读敌人 `damage_data`，空 source → `Faction.of_source` 视为玩家侧 → 不 hostile）、`script/EnemyStateMachine.gd:22`（`frozen` 只让状态机 return）、`script/entity_ENEMY.gd:131-136`（`_interrupt_weapons`）。
+- Notes / 说明: 待处决只设 `frozen=true` **不会**阻止贴身接触（玩家 HurtBox 接触探针读**敌人自身**的 `damage_data`）与定时器攻击。现标记时把敌人 `damage_data` 的 `base_damage`/`knockback_force` 归 0、`source_type` 清空（空 source 被 `Faction.of_source` 视为玩家侧 → 玩家接触探针直接跳过，连命中/i-frame/击退都不触发），并 `_interrupt_weapons()`；`_process` 每帧重锁，防 `create_damage_data` 重跑覆盖；解除时优先 `create_damage_data()` 按当前阵营重建（兼容被策反）。`_lock_contact` 在 `_mark` 的 server 判断之前调用，客机镜像也锁（避免本地预测受伤）。**残余**：标记前已发射的子弹、已生成的火场/毒环等持续伤害不处理（用户确认先不处理）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [BGM/Mod] 裁决态 BGM 不被随机轮替顶掉：本体 `bgm_rotate_gate` + mod 注册
+- Evidence / 证据: `script/extension_hooks.gd:68`（`var bgm_rotate_gate: Callable = Callable()`）；`scenes/main/main.gd:51`（`bgm_loop_play` 内 `if ExtensionHooks.intercept_named("bgm_rotate_gate", []): return`）、`:238`（`_on_bgm_timer_timeout` 开头 gate + `BGM_timer.start()` 后 return）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd:52`（`_ready` 里 `ExtensionHooks.add_hook(&"bgm_rotate_gate", ...)`）、`:69`（`_bgm_rotate_blocked()` 返回 `crucible`）、`:98`（`_exit_tree` 里 `remove_hook`）。
+- Notes / 说明: 关卡内会顶掉裁决 BGM 的入口：`_on_bgm_timer_timeout`（捡紫水晶 `main.gd:42` + 240s `BGM_timer` → `bgm_slow_fade_out`）与 `bgm_loop_play`（`cut_finish`）。本体在这两处先查 `bgm_rotate_gate`：返回 true 则本次跳过（轮替入口仍 `BGM_timer.start()` 保持计时）。mod 只在**本地 PS**（`not _is_remote()`）注册、`_exit_tree` 解绑；镜像 PS 不注册（避免用远端裁决态挡本机轮替）。**Boss 曲路径不挡**（用户确认允许覆盖）。干净本体无该门 → `add_hook` 惰性、自动退化（不崩，但仍会被轮替）。⚠ 门在 `main.gd`/`extension_hooks.gd`（本体），**不在 mod pck 内**，需重新导出本体才生效。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-19
+
+### [UI] 触屏收回预览要按 `_preview_open`，不能只看 `on_touch`
+- Evidence / 证据: `ui/player_card.gd:237-250`（`touch_out_player_card` 改为 `on_select == false and _preview_open`）、`ui/player_card.gd:257-270`（首次触摸时若 `_preview_open` 已为真则只接管 `on_touch`）、`scenes/main/menu_screen.gd:287-288`（选角自动聚焦首卡）、`ui/player_card.gd:111-118`（`add_card` 结束在非触屏模式先 `_apply_hover`）。
+- Notes / 说明: 移动端进入选角时首卡由自动焦点走 `select_player_card()` 展开，`_preview_open=true` 但 `on_touch=false`；旧的 `touch_out_player_card` 只在 `on_touch` 为真时收回，导致触摸其它卡时首卡始终不播放 `select_out`。`_preview_open` 是展开状态的并集，`on_touch` 只标记触摸来源；触摸切换必须按 `_preview_open` 收回。另：已展开的卡被直接点击时要先把 `on_touch` 接管为 true 且不重播 `select_card`，否则会先收回再展开。用户确认保留“进入即展开首卡”，只修触摸收回。
+- Validation / 验证: `python tests/run_ui_ux_checks.py --godot H:\Godot_v4.7-stable_win64_console.exe --character-focus-only` → `checks=19 failures=0`（新增触屏首卡收回检查）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss] Goliath 冲撞方向不能被基类 `time_count()` 覆盖：用独立 `charge_dir`
+- Evidence / 证据: `script/entity_ENEMY.gd:300-302`（`time_count()` 每次都 `direction = get_direction_to_player()`）、`scenes/enemies/boss/goliath.gd:244-257`（子类仅在 `move_mode != 1` 时重设 `direction`）、`:281-350`（冲撞移动/反弹改读 `charge_dir`）、`:428-447`（蓄力结束写入起手方向）。
+- Notes / 说明: 基类 `time_count()` 由 `GameEvents.global_time_count` 每 0.1 秒驱动一次，即便 `move_mode == 1` 也会先把 `direction` 拉回玩家方向；Goliath 原来的“冲撞期间不改 direction”实际无效，轨迹会持续追踪玩家。冲撞方向必须用独立字段 `charge_dir`（起手按玩家方向 ±10°，撞墙后按玩家方向 ±15° 重新瞄准，并用 30° 最小离墙法线分量与 3 帧撞墙锁防止贴墙连撞），移动与朝向翻转都读它；`direction` 继续留给非冲撞状态。非 Fever 反弹速度为撞墙瞬间 `velocity.length() × 0.5`，Fever 不减半。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-19
+
+### [Boss] Goliath 周期出招靠 `move_mode` 动画轨推进；破手用 `explosion_anim`
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd:405-475`（`transition_state`）、`:815-978`（HP 破手 + 周期调度）、`:524-654`（`L_shoot`/`R_shoot` 短路与射击取消）、`scenes/enemies/boss/goliath.tscn`（`BodyAnim` 的 `shoot_ready` t=2→`move_mode=3`、`turret_shoot_ready` t=0.5→5、`RESET`→0）、`scenes/enemies/boss/explosion_anim.gd`。
+- Notes / 说明: 周期调度只负责在 IDLE 结束后把 `move_mode` 置为 2/1/4；`SHOOTINGREADY`→`SHOOTING` 与 `TURRETREADY`→`TURRETSHOOT` 仍由 `BodyAnim` 的 value track 推进。因此 `_shoot_template` 必须在置 `move_mode=2` 前写好；取消射击时仅把 `move_mode=0` 不够，`shoot_ready` 的 t=2 track 仍可能把状态推回 `SHOOTING`，`transition_state(SHOOTING)` 必须再用 `_shooting_disabled/_shoot_cancel` 守门。60% 随机爆一只手后射击 2→1 且 `L_shoot`/`R_shoot` 按已毁手短路；30% 爆另一只并取消当前射击。手臂特效 `explosion_anim` 的 `explosion` 一次性、`smoke` 持续到死亡/重置，音效 4 次 × 0.25s；远端通过 `goliath_visual` 回放 `destroy_*_arm_visual`，镜像不得自己随机选边。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss] Goliath 阈值打断：所有攻击协程都要 generation 守门
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd:428-500`（`transition_state` 的 SHOOTING/TURRETSHOOT 守门与远端离开攻击态兜底）、`:544-682`（射击 generation/cancel）、`:683-737`（大炮 generation/cancel）、`:739-774`（冲撞 generation）、`:859-970`（HP 阈值与 `_interrupt_*`）、`:1006-1041`（1.5s override 与周期步进）。
+- Notes / 说明: 60% / 30% 时若 `move_mode` 为 1/2/3/4/5，`_interrupt_current_attack()` 立即打断当前招式，设置 `_next_attack_delay_override = attack_interval`（1.5s），IDLE 后由 `_interval_before_next_step()` 消费；IDLE 时跨阈值不打断、不额外加时。射击用 `_shoot_generation + _shoot_cancel` 并停止两个 shoot timer；冲撞用 `_charge_generation`，蓄力与 `_end_charge` 的 `await` 后都校验；大炮用 `_big_gun_generation + _big_gun_cancelled`，`TURRETSHOOT` 入口守门，**只停止后续发射**，已发射炮弹继续爆炸/散射。`SHOOTINGREADY` / `TURRETREADY` 入口重置对应 cancel 标记，避免一次打断永久挡掉后续招式；远端另用 `interrupt_attack_visual` 和离开攻击态的 transition 兜底停止本地协程。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss] Goliath 大炮落点夹取与冲撞防连墙
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd:300-369`（撞墙锁读帧顺序）、`:345-369`（冲撞反弹改为玩家方向 + 最小离墙角）、`:690-737`（大炮落点 `MapBounds.nearest_inside`）、`script/map_bounds.gd:70-75`（`ensure_ready` / `nearest_inside`）。
+- Notes / 说明: 大炮随机落点先加 ±150，再 `MapBounds.nearest_inside(shoot_p, 0.0)` 夹到墙体内壁凸包；`MapBounds.ensure_ready()` 保证首次 1s tick 前也不会静默失效。冲撞反弹改为玩家方向 ±15°，用 30° 最小离墙法线分量（`sin30°=0.5`）防止玩家贴墙时直接再次撞同一面墙，并用 3 帧撞墙锁避免角落连续反弹。锁的读帧顺序必须是“先算 `can_check_bounce = _charge_bounce_lock <= 0`，再递减”，否则实际只跳过 2 帧。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss][Coop] Goliath 视觉事件按 `net_id` 定向；镜像手枪/大炮改视觉-only
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd:140-176`（`_local_net_id`/`_net_boss_visual`/`net_id` 过滤）、`:544-682`（镜像 `L_shoot`/`R_shoot` 跳过投射物、`sync_shoot_template_*`）、`:690-737`（host 真实炮弹 + `spawn_cannon_visual`、`_coop_visual_broadcast`）、`:730-737`（镜像纯视觉炮弹）、`:891-941`（断手状态、`get_network_boss_visual_state`、远端无条件打断）；`scenes/enemies/cannon_bullet.gd:20-82`（`visual_only` 不生成爆炸/子子弹、自动释放）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:1255-1273,5836-5852,8119-8133`（加入/重连后定向补发）。
+- Notes / 说明: 所有 `goliath_visual` 载荷带 `net_id`，远端只处理匹配自己的事件；射击模板通过 `sync_shoot_template_random/strafe` 提前同步，镜像不再使用默认模板。镜像只保留枪声/火光/蓄力与炮塔动画，跳过 `L_launcher`/`R_launcher`/`StaticBullet1`/真实 `cannon_bullet` 的本地生成，host 的投射物走 `ProjectileSpawner` 权威同步。host 的真实炮弹不是经 `ProjectileSpawner` 生成，池化复用不会触发通用 `child_entered_tree` 广播；改为主动 `spawn_cannon_visual` 带夹取落点，host 炮弹标 `_coop_visual_broadcast` 防通用视觉通道重复，镜像用 `cannon_bullet.visual_only` 生成纯视觉炮弹（`add_explosion`/`shoot_bullet` 直接返回）。中途加入/重连由 `_send_boss_visual_states_to_peer()` 在 `_send_existing_enemies_to_peer()` 之后定向补发断手事件，避免旧客户端重复特效，也不需要升协议版本。另：Godot 4.7 下 `get_meta("net_id", null)` 在不存在 meta 时会报错，统一用 `has_meta` + `_local_net_id()` 取值。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss] 固定第 15 关也是 Boss 关；lv15 / lv20 同名 Boss 必须按 EnemyCard.id 归一
+- Evidence / 证据: `scenes/manager/enemy_manager.tscn:93,98,100`（`lv15` / `lv20` / `lv_endless_boss` 均为 Boss 池）、`scenes/enemies/enemies_spawn/goliath_spawn.tscn`、`tower_spawn.tscn`、`goliath_spawn_lv_20.tscn`、`tower_spawn_lv_20.tscn`（均 `boss_round=true`）；`scenes/manager/enemy_manager.gd:204-270`（权重抽取/身份归一/衰减与加成）。
+- Notes / 说明: 除第 20 关外，普通模式第 15 关（`lv15`）也是 Boss 关，而 `lv15` 与 `lv20` 是同一 Goliath / Erosion Tower 的两套场景（基础版与 lv20 版）。若按 `PackedScene.resource_path` 记账，同名 Boss 会被当成两个；权重必须取生成场景根节点的 `enemy` 数组里的 `EnemyCard.id`（`goliath` / `erosion_tower`）作为身份，才能让第 15、20 关和无尽共享衰减/加成。`goliath_spawn_lv_10.tscn` 当前未被 `enemy_manager` 引用。`hujiu` 第 5 关原先强制 `spawn_num=1`（Tower），2026-10-19 已移除，与其它 Boss 关一样走权重。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-19
+
+### [Boss] 乱入原生 Boss 必须显式跳过 `boss_round_end` 与运镜/暂停
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd`（`on_dead()` 的 `emit_boss_round_end` 与 `boss_enter_anim`/`boss_death_anim` 的相机/暂停分支）、`scenes/enemies/boss/erosion_tower_group.gd`（`boss_dead()` 与同名演出分支）、`script/spawn_anim.gd`（`is_intruder` → 实体 meta `boss_intruder`）。
+- Notes / 说明: 本体 Goliath / 侵蚀之塔在死亡时会 `emit_boss_round_end()`，乱入若沿用旧路径会触发 `round_timer.rage_mode_end()`，把普通回合的 60s 计时直接停掉；入场/死亡演出还会 `camera_move` + `get_tree().paused`。乱入标记必须在两个 Boss 的入口/死亡流程里统一判断，只跳过相机/暂停与 `boss_round_end`，保留入场、死亡动画与 30% 金币掉落。`erosion_tower_group` 的入场演出是非暂停分支时仍要 `await` 入场动画后调用 `attack_state()`，否则乱入塔不会攻击。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Boss] `erosion_tower_group` 根节点不在 `Enemy` 组，普通清场不会回收
+- Evidence / 证据: `scenes/enemies/boss/erosion_tower_group.tscn:59`（根节点无 `groups`；子塔才是 `BOSS`/`Enemy`）、`scenes/main/main.gd:99-108`（只遍历 `EnemiesRoot` 的直接子节点并筛 `Enemy` 组）。
+- Notes / 说明: 普通 `enemy_clear_unit()` 只处理 `EnemiesRoot` 下**直接**子节点中的 `Enemy` 组；塔组根节点不入组，所以塔组必须在自身死亡/离场时 `queue_free`，或由调用方用显式索引清理。Boss 乱入用组 `"BossIntruder"` 同时登记 `spawn_anim` 与落地实体，`round_end` / `game_over` / FEVER 超时统一 `queue_free`；仅依赖现有清场会留下塔组根节点。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Enemy] 回合清场不能走 `on_dead` / `stats.is_dead`，只能走纯视觉入口
+- Evidence / 证据: `scenes/main/main.gd:enemy_clear_unit()`；`script/entity_ENEMY.gd:play_clear_death()`（`DeathAnim`/`DEATH_ANIM_SCRIPT.spawn_for_enemy`）；`scenes/enemies/enemy_tank.gd:play_clear_death()`（`ExplosionAnim.play_explosion_only()`）；`script/death_anim.gd:on_death_anim(play_sound)`。
+- Notes / 说明: 清场时直接调用 `on_dead()` 或 emit `stats.is_dead` 会触发 `_coin_drops`、`settle_converted_clear`/分数、`emit_enemy_dead_position` 等 gameplay 结算，且坦克类会播专属死亡动画/伤害爆炸。清场必须只调用视觉入口：普通敌人复用 `DeathAnim` 的 `death_gpu`（传 `play_sound=false`），坦克用 `ExplosionAnim.play_explosion_only()`（不启动 `smoke`、不播音效）。`clear_death_played` meta 用于去重（`enemy_clear_unit` 可能被 `round_end`/`round_upgrade` 多次触发）；`ExplosionAnim.play()` 保留黑烟+音效，仅 Goliath 手部使用。清场视觉按一次性实例化 + 约 1.2 秒后 `queue_free`，不入对象池。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [Chip] 词条 Buff 必须在 `active_state()` 前应用并立即刷新属性
+- Evidence / 证据: `script/spawn_anim.gd:spawn_enemy_body()`（`update_body_ability()` → `ChipManager.apply_to_enemy()` → `active_state()`）；`script/entity_ENEMY.gd:active_state()`（`stats.spawn_hp()`）；`scenes/manager/buff_manager_base.gd:_host_refresh()`（延迟到 `_process` 才 `update_body_ability()`）。
+- Notes / 说明: `active_state()` 会按当前 `stats.max_hp` 回满血，词条的血量 Buff 必须在它之前应用；应用后还要立刻再调一次 `stats.update_body_ability()`，不能只依赖 `BuffManagerBase` 的延迟刷新，否则首帧仍按旧上限回血。Boss 默认由 `chip_include_boss=false` 排除，白名单/标签匹配不能替代该门槛。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [UI/Input] 难度悬停保持与移动端预览必须分开 mouse/focus 与 touch 路径
+- Evidence / 证据: `project.godot:213`（`pointing/emulate_mouse_from_touch=false`）；`ui/level_button.gd`（`mouse_in` / `mouse_out` / `previewed`）；`ui/level_select.gd`（`_on_level_previewed`、`prepare_level_selection`）；`ui/gamemode_button.gd`（自动/手动浩劫标记）。
+- Notes / 说明: 难度展开与焦点解耦：`level_button` 用 `_preview_open` + `open_preview/close_preview` 管状态，`level_select` 只保留一个 `_open_level_button`；焦点移到支援/模式或鼠标移出难度时不收起，展开另一个难度、确认、返回或重新进入时才收起。移动端不会产生 `mouse_entered`/`focus_entered`，必须由第一次 `InputEventScreenTouch` 显式触发 `open_preview()`，第二次触摸才确认。浩劫自动勾选用 `_havoc_auto_selected` 与 `_auto_toggle` 区分来源：只有自动勾选会在悬停其它难度或离开难度页时撤销，手动勾选保留。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [UI] `enemy_mod_box` 与 `ENEMY MOD` 标题是兄弟节点，必须同时隐藏滚动容器
+- Evidence / 证据: `ui/gamemode_button.tscn`（标题/分隔线在 `.../VBoxContainer/VBoxContainer`；`enemy_mod_box` 在平级的 `.../VBoxContainer/ScrollContainer2`）；`ui/gamemode_button.gd:_update_enemy_mod_visibility()`（同时切换 `enemy_mod_section` 与 `enemy_mod_scroll`）。
+- Notes / 说明: 只隐藏标题所在的 `VBoxContainer` 不会隐藏 `ScrollContainer2` 下的敌人词条卡片。未开启 `havoc` 时必须同时隐藏 `enemy_mod_section` 和 `enemy_mod_scroll`；不要再加 `enemy_mod_hint`。`ENEMY MOD` 固定英文、禁用自动翻译，标题显示 `(当前/要求)`；数量不足点击开始时播放标题字体闪红和失败音效。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [Chip] 硬化外壳是次数盾，扣血前必须在 `HealthComponent` 结算
+- Evidence / 证据: `script/EnemyStats.gd`（`shield_active/shield_max_hits/shield_hits`、`shield_broken`、`reset_shield()`）；`script/health_component.gd:_take_damage_internal()`（扣血前把本次伤害设为 1、耐久 -1、归零时发 `shield_broken`）；`resources/buff/components/shield_component.gd`（10 + 2×回合、封顶 40，破盾移除 Buff）。
+- Notes / 说明: 次数盾必须在 `HealthComponent` 扣 `stats.hp` 前处理，才能让飘字/`damage_taken` 都是 1；不能在 `spawn_hp()` 重置护盾，否则 `spawn_anim` 刚施加的 Buff 会在 `active_state()` 里被清掉。护盾耐久按回合在 `activate()` 时固定，不随敌人存活跨回合成长，也不重生；破盾当击仍只扣 1。`Game.one_hit_kill` 跳过护盾。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [Chip] 同场上限是“存活/生效标记数”，不是每回合生成数
+- Evidence / 证据: `scenes/manager/chip_manager.gd`（`_active_count`、`_marked`；`apply_to_enemy()` 达上限直接返回；`_on_marked_enemy_dead` / `_on_marked_buff_expired` / `_on_marked_enemy_exiting` 调用 `_release_marked()`）；`ui/chip_hud.gd`（计数实时刷新）。
+- Notes / 说明: 词条敌人死亡、被清除，或该词条的全部 Buff 失效（例如硬化外壳破盾）时立即释放 1 个同场名额；后续敌人补位。`prepare_round()` 清零并清空 `_marked`，旧敌人的迟到信号不会误扣新回合。词条改为全局共享池，不再按词条分配固定名额；权重只决定每次新附着选哪个词条，权重更新放到回合结束。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [UI] 词条 HUD 默认不显示计数，CanvasLayer 用 layer=1
+- Evidence / 证据: `ui/chip_hud.tscn`（`layer = 1`、`Root.scale = Vector2(0.5, 0.5)`）；`ui/chip_hud.gd`（`debug_show_counts`、count Label 默认隐藏）；`scenes/player/momoi.tscn`（pause 宿主由 `PauseScreen._ready` 统一设为 layer=5）。
+- Notes / 说明: 战斗内词条 HUD 只保留图标，不显示标题和名称；同场计数仍由 `ChipManager.get_chip_counts()` / `chip_assigned` / `chip_released` 提供，仅在 `debug_show_counts=true` 时显示。ChipHud 必须与 `RoundTimer` 同为 layer 1，否则会盖住 layer 3 的 pause 菜单；整体缩放 50% 用 Root 的 scale + 中心 pivot 实现，Root 透明度 0.7，位置贴近 `RoundTimer` 下方。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [VFX] 护盾特效复用 tower `defense_mod` 时的尺寸/定位坑
+- Evidence / 证据: `scenes/debuff/shield_effect.tscn`（复制 `ripple` shader、内外渐变和 `defense_shield_anim`）；`scenes/debuff/shield_effect.gd:fit_to_enemy()`；`resources/buff/components/shield_component.gd:activate/deactivate()`。
+- Notes / 说明: 复制 tower `defense_mod` 时内部 `Node2D` 的 `position` 必须归零，tower 的 `(0,-44)` 是 Boss 专用偏移。护盾特效只随 ShieldComponent 生命周期创建/释放，tower 本体保持原样。`SUPERSEDED: 2026-10-20` 后续统一改为按 `HurtBoxShape2D` 形状最大边 ×1.1 自适应，不再读取 Sprite；原 `AnimatedSprite2D`/`get_rect` 逻辑已删除。
+- SUPERSEDED: 2026-10-21 不能递归 `find_child("HurtBoxShape2D")`：`tester_automaton_shield` 会先命中 `Graphics/Shield`，其它敌人也可能命中最先遍历到的子部件/弱点；必须取 `body.hurt_box_shape_2d` / `HurtBox/HurtBoxShape2D` 本体框，并让特效每帧跟随旋转的 HurtBox。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-20
+
+### [Coop/Mod] mod pck 内 `.tscn` 的 ext_resource UID 必须与 `.tres` 头部 UID 一致
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/ui/coop_theme.tres:1`（`uid://cq6shkh3j5pwh`）；`ui/coop_menu.tscn:13`（原引用 `uid://0ivk887ius3a`）；`build_coop_mod.ps1` 的 PCKPacker 构建日志出现 `ext_resource, invalid UID ... using text path instead`。
+- Notes / 说明: 编辑器会靠 `.godot/uid_cache.bin` 把旧 UID 解析到路径，所以镜像内看不出来；PCK 不带 UID 缓存，构建/运行时会报警并回退文本路径。同步编辑器生成或改名的 `.tres` 后，若 `.tscn` 仍引用旧 UID，需把引用改成 `.tres` 头部的新 UID（或去掉 `uid` 属性），再重新打包。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Combat] 腐化的有效上限必须收口在 `Stats.hp` setter，且 `corruption` 声明在 `hp` 之前
+- Evidence / 证据: `script/Stats.gd`（`corruption` setter、`get_effective_max_hp()`、`hp` setter 的 overflow/clamp）、`script/player_health_component.gd:_accumulate_corruption_on_hit()`、`scenes/item/medical_kit.gd`、`ui/game_ui.tscn`（`Corruption_HP_BAR`）
+- Notes / 说明: 腐化不是直接改 `max_hp`（会被 `PlayerData._recompute_player_ability()` 覆盖），而是独立 `corruption` + 有效上限。治疗/溢出/赋值全部经 `Stats.hp` setter，故只改这一处即可覆盖所有治疗来源；`heal_overflow_to_t_hp` 的溢出基准也必须同步改为有效上限。`@onready` 初始化不经过 setter，但运行期外部赋值会访问 `hp`，因此 `corruption` 必须声明在 `hp` 之前；`max_hp` 被 `PlayerData` 重算后要调 `reclamp_corruption()`，否则腐化可能超过 `max_hp-1`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Coop/Mod] 玩家状态 RPC 追加字段必须同步 sanitize 索引、proxy 赋值顺序与协议版本
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_sanitize_player_state` 返回 13 项、`_server_receive_player_state`/`_apply_player_state` 末尾追加 `corruption`）、`net/coop_player_proxy.gd:apply_state`、`net/coop_health_bar.gd`
+- Notes / 说明: `_sanitize_player_state` 的每个返回值靠位置索引传递，追加字段必须同时改所有 `safe[i]` 调用点，否则会把腐化当 hp/t_hp 使用。镜像赋值顺序必须是 `max_hp → corruption → max_t_hp → t_hp → hp`：腐化 setter 依赖 `max_hp`，hp 又要按有效上限钳制。RPC 参数数量变化即破坏旧客户端，必须递增 `PROTOCOL_VERSION`（本次 4→5）并同步两份副本与 `mod.json`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [UI] 血条大数值：HP_VAL / +临时生命 / -腐化不能放在同一水平带
+- Evidence / 证据: `ui/game_ui.tscn`（`HP_VAL` / `T_HP_VAL` / `CORRUPTION_VAL` / `Life_value` 的 offset 与 `scale=2`）；用户反馈 4 位数时腐化数字严重重叠
+- Notes / 说明: `Label` 默认不裁剪，`scale=2` 会把 4 位数文本放大到约 108px，超过 133px 血条的中段；三个标签锚点都在同一带内时会互相覆盖。`+N` / `-N` 必须放到血条右下的独立两行（相对中心 `offset 25..62`，即屏幕约 151..188，字号 10、`scale=1`），避开 `Life_value`（`x3`）、下方弹药数字与玩家名。`HP_VAL` 5 位数时约 132px，仍能放进血条，但会贴近 `xN`，极端数值如需再处理。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-20
+
+### [UI] 本地血条层级：临时生命必须绘制在腐化之上（用户裁定）
+- Evidence / 证据: `ui/game_ui.tscn`（`HP_BAR` 子节点顺序：`HP_BAR_3` → `Corruption_HP_BAR` → `Temporary_HP_BAR2` → `Temporary_HP_BAR`；`Corruption_HP_BAR.show_behind_parent=true`）；用户反馈临时生命段被腐化紫段盖住。
+- Notes / 说明: `show_behind_parent` 的子节点在父节点自身纹理之前绘制，多个同标志兄弟按声明顺序绘制；因此要让青色临时生命盖住紫色腐化，`Corruption_HP_BAR` 必须设 `show_behind_parent=true` 并排在 `Temporary_HP_BAR2` 之前。此改动只影响本地 HUD 表现，不改 `Stats` 有效上限或腐化数值；联机队友头顶 44×4 小血条按用户要求不调整。极端情况下临时生命会暂时完全盖住紫段，腐化量仍以 `-N` 为准。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-20
+
+### [Combat] 召唤物转伤必须用 flag 与玩家直接受伤区分，否则会误积累腐化
+- Evidence / 证据: `script/summoned_health_component.gd:92-98`（`max_hp <= 0` 的召唤物把伤害转发给 `GameEvents.deal_damage_to_player`）、`scenes/player/ichika/ichika_ps.gd:75-76`（转伤接到玩家 `health_component.take_damage`）、`script/player_health_component.gd:142-145`（腐化积累入口）
+- Notes / 说明: Ichika 的 mobu 等召唤物 `SummonedStats.max_hp` 默认为 0，受伤时不扣自身生命而是转给玩家；转伤与玩家直接受伤共用 `take_damage`，仅凭 `source_type` 无法区分（两者都是敌方来源）。必须在 `SummonedHealthComponent` 转发时复制伤害并追加 `GameTags.SUMMON_TRANSFER`，玩家侧据此跳过 `corruption_power` 与连续受伤窗口，否则召唤物挨打也会给玩家积累腐化。转伤不更新 `_last_corruption_hit_msec`，因此不会把两次玩家直接受伤的窗口接起来。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Chip] 提交清理时误删词条运行接入：`prepare_round()` 与 `apply_to_enemy()` 必须同时保留
+- Evidence / 证据: `scenes/manager/enemy_manager.gd:round_enemy_spawn_start()`（联机 gate 后 `prepare_round()`）；`script/spawn_anim.gd:spawn_enemy_body()`（`update_body_ability()` 后、`active_state()` 前 `apply_to_enemy()`）；`git show b581a9d` 不含这两处，OpenCode 快照 `399b5cb...` 保留正确版本。
+- Notes / 说明: 2026-10-21 整理 TORMENT 提交时，`Remove-ChipBlock` 脚本把两处词条接入从工作区/暂存区剔除，导致词条选择仍保存但 `_active_chips` 为空、HUD 无图标、敌人无 Buff。分离提交时不要用会改写工作区的脚本剔除功能代码；若必须拆分，只操作 index，提交后检查这两个调用点并跑一次刷怪冒烟。
+- Source / 来源: code + git
+- Date / 日期: 2026-10-21
+
+### [Combat/Chip] 延迟死亡必须在扣血前拦截并锁 1 血，`EnemyStats.hp` setter 会同步触发死亡
+- Evidence / 证据: `script/EnemyStats.gd:86-97`（`v <= 0 && !dead_lock` 时同帧 `is_dead.emit()`、`emit_enemy_dead_score`）；`script/entity_ENEMY.gd:562-564`（`_coin_drops`/`on_dead` deferred）；`script/health_component.gd`（`_fatal_damage_guards` 位于护盾与 `one_hit_kill` 之后、overkill/扣血之前）；`resources/buff/components/frenzy_delay_death_component.gd`
+- Notes / 说明: 不能在 `is_dead` 之后补救（掉落/分数已结算）；守卫只把 `final_damage` 降到 `hp-1`，期间重复致命返回 0 且不续时。4 秒到期用 `take_damage(..., bypass_hook=true, resolved_damage=hp)` 走原生死亡链，保证击杀归属/掉落/击杀类道具一次性结算；`Game.one_hit_kill`、`stats.is_test_target`、`GameTags.EXECUTE_DAMAGE` 跳过拦截。策反/回池/清 Buff 通过 `deactivate()` 注销 guard 并停表。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-21
+
+### [Mod/IZZY] 处决伤害必须带 `GameTags.EXECUTE_DAMAGE` 才能穿透延迟死亡
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd:493`、`mods/doom_slayer_izzy/script/glory_manager.gd:135`（`TRUE_DAMAGE + ds_execute + EXECUTE_DAMAGE`）；`mods/doom_slayer_izzy/entry/doom_slayer_izzy_entry.gd:60-68`（待处决只放行 `ds_execute`）；`glory_manager.gd:160-203`（进待处决即 `_settle_on_entry`，清标记时 `_restore_stats`）
+- Notes / 说明: izzy 的 `enemy_damage_interceptor` 仍在 `take_damage` 最开头，优先于狂怒 fatal guard；首次致死命中可能先被 `try_stagger` 标成待处决（60%），这是 hook 顺序决定的抢占。若处决伤害被狂怒 guard 拦下，会出现「处决失败 + 已提前结算后再恢复 + 4 秒真死再结算」的重复分数/金币，因此确认处决优先。两条拦截通道语义不同，不要合并。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-21
+
+### [Chip] 狂怒燃烧条的坐标空间与逐实例材质
+- Evidence / 证据: `scenes/debuff/frenzy_effect.gd:13`（`visual_scale` 默认 0.5）、`:103-122`（`shrink` 统一缩尺寸/间距；effect 根 `position = center`，bar Y 需 `head_top - center.y`）、`:133-172`（`_sprite_bounds` 返回本体局部 Y；`AnimatedSprite2D` 走 `SpriteFrames.get_frame_texture()`）、`scenes/debuff/frenzy_effect.tscn:8-12`（`resource_local_to_scene = true`）
+- Notes / 说明: 特效根在 `HurtBox` 中心，但视觉 sprite 顶部是敌人本体局部坐标；两者混用会让 bar 多偏移一个 `center.y`（`visual_scale=1.0` 时约 20px 而不是 10px，`0.5` 时约 10px 而不是 5px）。`AnimatedSprite2D` 没有 `get_rect()`，直接调用会在运行时报 `Invalid call`，需回退到 `SpriteFrames` 当前帧纹理并按 `centered`/`offset` 还原矩形。`BurnBar` 的 `ShaderMaterial` 必须逐实例（场景 `resource_local_to_scene` + `_ready()` 内 `duplicate()`），否则多个狂怒敌人共享同一个 `progress`。整体缩放用 `visual_scale` 统一缩尺寸与间距，不要直接给特效根加 `scale`：根在 HurtBox 中心，根缩放会把 bar 一起往身体中心拉，破坏头顶位置。
+- SUPERSEDED: 2026-10-21 用户要求统一头顶 VBox；`BurnBar` 不再由 effect 本地定位、不再用 `visual_scale` 缩放，改由 `Enemy.OverheadStack` 底部锚定，条底距 BuffCard 2px。旧「bar 多偏移 center.y」结论仅适用于 fallback 分支。来源：user。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Chip] 狂怒头顶显示统一走 `Enemy.OverheadStack`，透明 padding 不应参与定位
+- Evidence / 证据: `script/entity_ENEMY.gd:616-691`（`_setup_overhead_display` / `add_overhead_item` / `_refresh_overhead_layout`）、`:693-763`（当前动画逐帧 opaque used-rect + 静态缓存）、`:765-788`（HurtBox/CollisionShape 回退）；`scenes/debuff/frenzy_effect.gd:135-145`（`_attach_bar`）、`:147-154`（`_sync_bar_shader_size`）、`:40-46`（`_exit_tree` 摘除 bar）；`scenes/debuff/frenzy_effect.tscn`（`BurnBar` 44×6、`SHRINK_CENTER`、`resource_local_to_scene`）。
+- Notes / 说明: 用户要求所有敌人/Boss 头顶内容统一成 VBox：`BuffBox` 固定最底部，额外内容（狂怒燃烧条/未来状态）自动往上排。`Enemy._ready()` 运行时接管原 `MarginContainer/BuffBox`，不逐场景改 18 个 `.tscn`；`BuffBox` 的 unique name 与 BuffManager 路径保持兼容。布局必须用 `OverheadStack.get_combined_minimum_size()` + `MarginContainer` 50% 缩放，底边 = 可见头顶 - 2px；VBox `separation=4` 在 50% 下视觉为 2px。**不要用整帧顶边**：`sweeper` 帧 64×64 但内容约 26×21、顶部约 25px 透明 padding，会把头顶抬高；应按当前动画帧纹理 `get_used_rect()`（`AtlasTexture` 先裁 region）加 `centered`/`offset`/sprite transform 求最高不透明点，并缓存 used-rect。隐藏的 `BurnBar` 不占 VBox 高度，`begin_burn()` 显示后 VBox 自动向上增长。实测 sweeper：未致命 stack `18×26`；致命后 `44×36`、bar `(309,138,22,3)`、buff `(309,143,22,13)`，卡底到头顶 2px。截图用 `SubViewport` 可避开主菜单遮挡；MCP `game` 截图在暂停+多帧后可能出现残影，以 `SubViewport.get_texture().get_image()` 落盘为准。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-21
+
+### [Coop/Chip] 狂怒延迟死亡的击杀归属仅保证 host 侧结算
+- Evidence / 证据: `mods/etn_coop/net/coop_net.gd:2236-2264`（客机命中由 `enemy_damage_interceptor` 拦截并上报 host，客机本地不跑扣血）；`mods/etn_coop/net/coop_net.gd:8269`（host 向归属端 `rpc_id(..., "_remote_enemy_proc", ..., killed, score)`）；`:8627`（`_remote_enemy_proc`）
+- Notes / 说明: 延迟死亡期间 host 不死亡、不上报 killed；4 秒后由 host 的 Timer 结算，客机的击杀/得分/EX 充能归属会丢失或记到 host。本次确认只做单机语义，`mods/etn_coop` 不改；联机遇到时按此限制说明，不视为回归。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-21
+
+### [Combat/Chip] 重甲的动态承伤乘区必须用组件除回旧系数，并按命中事件刷新
+- Evidence / 证据: `resources/buff/components/armored_component.gd`（`_target_factor()`、`_apply_factor()`、`UPDATE_EPSILON`）；`script/EnemyStats.gd:172`（`global_hurt_damage = base × global_hurt_damage_mult`）；`script/EnemyStats.gd:74-134`（`hp` setter 的 `hp_change_cd` 10Hz 节流）；`script/health_component.gd:257`、`script/health_component.gd:168`（`damage_taken` 逐击发射）。
+- Notes / 说明: 词条重甲从静态 `modifiers`（×0.7）改为按 `hp/max_hp` 动态系数：`factor = clamp(1.8 - 1.6 × r, 0.2, 1.0)`。`Buff.modifiers` 只能表达常量，动态效果必须走 `component_scene`；改 `global_hurt_damage_mult` 时要用 `mult / old_factor × new_factor`，才能与其它承伤乘区叠加并在移除时还原。只监听 `hp_changed` 不够：它受 `hp_change_cd` 10Hz 节流，同帧多段命中会按旧血量继续吃高减伤；需同时监听 `HealthComponent.damage_taken`（逐击）。系数变化小于 `UPDATE_EPSILON=0.005` 时跳过刷新，避免无意义的 `update_body_ability()`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-21
+
+### [Chip] 50% 破甲边界不能复用承伤刷新的 `UPDATE_EPSILON`
+- Evidence / 证据: `resources/buff/components/armored_component.gd:64-69`（`crossed` 与 `UPDATE_EPSILON` 判断）、`:81-82`（`_is_broken` / `BREAK_EPSILON`）、`tests/test_armored_component.gd`（1000 HP 下 `502 → 498 → 502`）
+- Notes / 说明: `hp_change_cd` 与 `damage_taken` 都可能让小步跨线只变化约 0.4%，小于 `UPDATE_EPSILON=0.005` 时会被直接跳过，导致 50% 碎甲视觉/音效不触发。阈值类状态必须单独用更小的 `BREAK_EPSILON=0.0001` 比较，并在 `_is_broken` 发生翻转时强制刷新；不要为了碎甲把伤害刷新 epsilon 一并调小，否则每次命中都会 `update_body_ability()`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Chip/Visual] 暂停中仍需保留的短命演出要用 `create_timer(timeout, false)`
+- Evidence / 证据: `scenes/debuff/armor_break.gd:16`
+- Notes / 说明: `SceneTree.create_timer` 默认 `process_always=true`，暂停时仍走表；0.55s 的碎甲碎片/冲击环会在暂停查看或调试断点期间直接 `queue_free`，看起来像没生成。需要随游戏暂停冻结的演出应传 `false`，让计时器继承树的 pause 状态。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Chip] `chip_target_tags` 与 `chip_target_enemy_ids` 同时为空 = 普通敌人不限目标
+- Evidence / 证据: `scenes/manager/chip_manager.gd:286-290`（两侧都空直接 `return true`）；`resources/game_mode/chip_armored.tres`（已删除 `chip_target_tags`）
+- Notes / 说明: 需要让某词条对所有普通敌人生效时，把两个目标数组留空即可，不要额外写通配标签。Boss 仍由 `chip_include_boss=false` 独立排除，与目标过滤无关。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-21
+
+### [UI/Chip] HUD 动态创建的 Control 要逐个设 `mouse_filter=IGNORE`，父节点 IGNORE 不会自动穿透子控件
+- Evidence / 证据: `ui/chip_hud.gd:37-72`（`slot_box`、`panel`、`row`、`icon`、`count_label` 全部显式设 `MOUSE_FILTER_IGNORE`）；`ui/chip_hud.tscn` 中 `Root`/`Slots` 原本已是 `mouse_filter=2`
+- Notes / 说明: `Control` 默认 `MOUSE_FILTER_STOP`；只把容器设为 `IGNORE` 时，其上动态 `new()` 的 `PanelContainer`/`HBoxContainer`/`TextureRect`/`Label` 仍会吃掉鼠标事件。纯展示型 HUD 的每个动态控件都要单独设 `IGNORE`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-21
+
+### [Rendering/Shader] 全屏屏幕纹理叠加层必须自带 `BackBufferCopy(copy_mode=VIEWPORT)`
+- Evidence / 证据: `ui/crt_overlay.tscn`（`BackBufferCopy` 排在 `Filter` 之前，`copy_mode=2`）、`shaders/screen_outline.gdshader` / `shaders/shock_wave.gdshader`（游戏中已有的中途屏幕读取）
+- Notes / 说明: 2D 每帧只在**首个** `hint_screen_texture` 使用者处自动拷贝屏幕。描边/冲击波等已在绘制中途读过屏幕，后置的全屏滤镜若不自带 `BackBufferCopy`，只能拿到那一次的半帧画面（实测会错位/重复）。`copy_mode` 必须改成 `VIEWPORT`(2)：默认 `RECT`(1) 只拷贝 `rect`（默认 `(-100,-100,200,200)`）。全屏 ColorRect 还要 `mouse_filter=IGNORE`，否则吞掉所有输入。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Rendering/Shader] CRT 扫描线/荫罩按设计分辨率虚拟网格生成，不能按物理像素
+- Evidence / 证据: `shaders/crt_filter.gdshader`（`virtual_size`、`fetch()` 吸附虚拟像素中心、`mask(..., floor(base_uv * virtual_size))`）；`ui/crt_overlay.gd:_sync_virtual_size`（读 `display/window/size/viewport_width/height`）
+- Notes / 说明: 参考实现跑在 640×360 的 SubViewport 上（1 texel = 1 游戏像素）。本项目没有全局 SubViewport，若按 `SCREEN_UV × 物理分辨率` 生成扫描线，720/1080 等非整数倍窗口会出现摩尔纹和错位。改为按 640×360 建虚拟网格：采样用 `(floor(vpix)+0.5)/virtual_size` + `filter_nearest`，荫罩也用同一网格且不随 `warp` 抖动。`hdr_2d=true` 时屏幕纹理为线性色，全程线性运算、不做 sRGB 转换。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+- SUPERSEDED: 2026-10-21 换用 pend00「VHS and CRT monitor effect」后，扫描线与荫罩不再共用同一网格（荫罩频率改为 `resolution.x / 3`），采样也不再吸附虚拟像素中心、不做亮度守恒。见下方两条新结论。
+
+### [Rendering/Shader] VHS/CRT 荫罩频率必须取 `resolution.x / 3`，扫描线才用 `resolution.y`
+- Evidence / 证据: `shaders/crt_filter.gdshader:142`（`grille_res = max(resolution.x / 3.0, 1.0)`）、`shaders/crt_filter.gdshader:145-151`（三通道相位 0 / 1.05 / 2.1）、`shaders/crt_filter.gdshader:161-166`（扫描线直接用 `resolution.y`）；`ui/crt_overlay.gd:_sync_resolution` 把 `resolution` 同步为 640×360。
+- Notes / 说明: 参考 shader 的 `resolution` 同时喂给 pixelate、扫描线、荫罩；它的默认 640×480 是按「物理画面宽/3」选的，直接套 640×360 会让荫罩正弦变成亚像素频率（摩尔纹 + 整体偏色）。拆开后的规则：荫罩用 `resolution.x/3`（一条 RGB 条 = 2 逻辑像素；`sinc = abs(sin)` 使每通道 3 逻辑像素一组），扫描线 / 噪点 / pixelate 仍用 `resolution`。改 `resolution` 时不要动 `/3`。另 `pixelate` 默认关：游戏本身已是像素画，二次吸附只会糊。
+- Source / 来源: code + test + user
+- Date / 日期: 2026-10-21
+
+### [Rendering/Shader] 移植 Godot 3 屏幕 shader 到 Godot 4 的三处必改项
+- Evidence / 证据: `shaders/crt_filter.gdshader:13`（`hint_screen_texture, repeat_disable, filter_nearest`）、原站 (Godot 3) 代码中 `text.r = clamp(0.0, 1.0, r * brightness)` 与 `clamp(vec3(0.0), vec3(1.0), ...)` 的参数顺序；`shaders/crt_filter_material.tres`（`overlay = true`）。
+- Notes / 说明: ① Godot 3 的 `SCREEN_TEXTURE` 在 4.x 要声明为 `uniform sampler2D ... : hint_screen_texture`，否则编译失败；像素画项目用 `filter_nearest`（别照抄 `filter_linear_mipmap`）。② 原帖早期代码把 `clamp` 写成 `(min, max, value)`，在部分驱动上直接输出纯白，必须改成 `(value, min, max)`（帖内作者已修）。③ 叠在全屏 `ColorRect` 上时必须 `overlay = true`，否则读到的是 ColorRect 自己的白色纹理/UV，画面会翻转或全白。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Tooling/Config] 手改 `user://config.ini` 必须写无 BOM 的 UTF-8，否则 `ConfigFile.load` 静默失败
+- Evidence / 证据: `script/Game.gd:315-316`（`config.load(CONFIG_PATH)` 未检查返回值）；实测 PowerShell 5.1 `Set-Content -Encoding UTF8` 写入 BOM 后，`Game.load_config()` 全部退回默认值（`crt_filter` 读成 false）。
+- Notes / 说明: 调试读档/开关时改 `%APPDATA%\Godot\app_userdata\<项目名>\config.ini`，用 `[System.IO.File]::WriteAllText(path, text, (New-Object System.Text.UTF8Encoding($false)))`，或先备份再恢复。BOM 存在时 `load` 返回错误但不报错，所有键静默走默认值。
+- Source / 来源: test
+- Date / 日期: 2026-10-21
+
+### [Chip] 死亡触发领域依赖 `is_dead` 同步回调先于 deferred idle/清 Buff
+- Evidence / 证据: `script/EnemyStats.gd:86-97`（`hp<=0` 时同步 emit `is_dead`）、`script/entity_ENEMY.gd:572-574`（`_coin_drops` / `on_dead` deferred）、`script/entity_ENEMY.gd:134`（`idle_state()` 内 `clear_all_buff()`）、`resources/buff/components/corruption_field_component.gd:32-40`（`_on_dead` 同步生成领域）
+- Notes / 说明: 死亡生成型词条必须在 `EnemyStats.is_dead` 的同步回调里读取 `body.global_position` 并生成；`entity_ENEMY.on_dead` 与 `idle_state` 都是 deferred，之后才会清 Buff/回池。若在 `deactivate()` 或回池后再生，位置已被归零且组件可能已断开。`source_refcount` 领域使用独立 `source_id`，离开/闪避/过期只移除自己的来源。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [VFX/Chip] 地面颜料滩挂 `YSort`，根 `z=-1` 放到角色脚下
+- Evidence / 证据: `scenes/main/main.tscn:240-260`（`FloorLayer` 在 `YSort` 前；`YSort/FloorWall`、`SpawnMap`、`Wall` 均 `visible=false`；背景层在 `z=-10/-9`）、`scenes/main/test_room.tscn:173-201` 同结构；`scenes/debuff/corruption_field.tscn`（根 `z_index=-1`，`PaintBase`/`PaintEdge`/`Bubbles` 继承）、`resources/buff/components/corruption_field_component.gd:_spawn_field()`（优先 `PlayerRoot` 父节点 `YSort`，回退 `SELayer`）
+- Notes / 说明: 腐化领域需要显示在角色/敌人脚下时，用 `YSort` + 根 `z_index=-1`：角色和敌人保持 `z=0`，背景在 `z=-10/-9`，颜料滩/气泡位于两者之间。当前战斗场景的地面 TileMap 是 `visible=false`，所以 `z=-1` 不会被地板盖住；如果以后启用可见地面 TileMap，需要再给它单独分层。不要用 `SELayer` 作为常规地面层，它会盖在角色脚上。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Build/Mod] `ModPack` 预设未排除 `mods/*`，会把其他 mod 的旧脚本一起打进当前 mod pck
+- Evidence / 证据: `mod_sdk/ModPack.preset.cfg`（`export_filter="all_resources"`，`exclude_filter` 不含 `mods/*`）；`mod_sdk/build_mod.ps1:4`（默认 `Preset="ModPack"`）与 `:22`（仅 `ModPackReplace` 分支生成 `export_files`）；实测 `user://mods/doom_slayer_izzy/doom_slayer_izzy.pck` 含 `mods/etn_coop/ui/coop_menu.gdc`、`coop_menu.gd.remap` 与旧场景，且 `load_order=100` 使其遮蔽新 etn_coop。
+- Notes / 说明: `build_mod.ps1` 默认走 ModPack 预设时不会限定 `export_files`，`all_resources` 会把工程内 `mods/` 下所有 mod 一并导出；被卷入的旧 `.gdc`/`.remap` 会按 load_order 遮蔽同名新脚本/场景（症状：`PageScroll.mouse_filter` 运行期变 2、扫描点动画与主题颜色丢失）。修复：优先用 `build_local_mod.ps1`（PCKPacker 只打单个 `mods/<id>/`），但它不带 `.godot/imported`，含贴图/音频的 mod 会缺导入产物；需保留导入资源时应走导出预设并显式只导出当前 mod（`export_files`），同时排除 `mods/*`。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-21
+
+### [Coop/UI] return 关闭与支援 EX 初始化已移入本体，mod 不再断开/兜底
+- Evidence / 证据: `script/extension_hooks.gd`（`return_pressed_gate`）；`ui/return.gd:_on_pressed`（先 `intercept_named`）；`script/support_data.gd:get_card/game_add_support`（无条件写 `ex_cost` + 生成前同步/清零）；`script/support_as.gd`（`ex_cost<=0` 时不计费、不 ready、不释放）；`mods/etn_coop/entry/coop_entry.gd:_gate_return_pressed`；`mods/etn_coop/ui/coop_menu.gd`（删除 `_setup_return_button`）；`mods/etn_coop/net/coop_net.gd`（删除 `_normalize_support_cost`）。
+- Notes / 说明: 联机覆盖层打开时返回按钮经 hook 只关闭覆盖层，其它菜单仍走本体 `Game.pause_press`；支援 EX 的 `ex_cost` 由本体在 `get_card`/`game_add_support` 初始化，`ex_cost<=0` 的支援不再充能/释放。`coop_select._ready` 的默认空支援 `get_card` 保留为选人初始化，不是兜底。此后 mod 不再需要断开 `return.gd` 信号或修正 `SupportData`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-21
+### [Chip] 腐化场 0.4s、攻击附腐化、感染不占同场上限
+- Evidence / 证据: `scenes/debuff/corruption_field.gd`（`corruption_interval=4`、`INFECT_TICKS=10`、`_infect_enemies`）；`script/chip_corruption_rules.gd`；`script/projectile_spawner.gd`、`script/entity_ENEMY.gd`、`scenes/enemies/tank_gun_1.gd`（写 `DamageData.corruption_power`）；`script/player_health_component.gd:169`；`resources/buff/components/corruption_field_component.gd`（`BuffRouter.apply_buff` 传入 carrier）
+- Notes / 说明: 0.4s 在 10Hz 下必须用 4 tick，不是浮点计时；攻击附加腐化只写直接命中（子弹/近战/炮台炮弹/爆炸复制），DOT/场地不写，由玩家受击侧统一应用 `corruption_power`。感染敌人走 `BuffRouter.apply_buff` 直接加同一个 `chip_corruption_buff`，不调用 `ChipManager.apply_to_enemy`，因此不增加 `_active_count`/`_counts`，也不占词条上限；感染持续到死亡，领域过期不清除。`corruption_field_component.activate()` 会调用 `body.create_damage_data()`，确保感染后近战/接触伤害的缓存也刷新。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-21
+
+### [Chip] 计分倍率按选中词条总数，在结算时对最终总分乘一次
+- Evidence / 证据: `scenes/manager/chip_manager.gd:208-214`（`get_selected_chip_count()` 优先 `_selected_chips`，未准备时回退 `_load_selected_chip_modes()`；`get_score_multiplier()`）；`ui/game_over_page.gd:93-105,145`（`_apply_chip_score_bonus()` 在写 `ScoreNum` 前结算）
+- Notes / 说明: 倍率必须按选关页选中的词条总数计算，不能按每回合随机生效的 `_active_chips`，否则选中 >3 时倍率会随抽取浮动。`_selected_chips` 在 `prepare_round()` 中按 `PlayerData.game_mode` 去重加载，客机不准备词条时回退到同一过滤逻辑。结算放在 `time_count_stop()` 写分数/记录之前，对最终总分（击杀 + 金币 - 消费）乘一次，`score <= 0` 不放大，并用 `_chip_score_bonus_applied` 防重复；不要把倍率塞进 `score_defeats_count()`，否则金币/消费扣分不会同步。词条上限额外部分只对超过 `active_chip_limit` 的数量生效，并叠在基础 40 封顶之上。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-21
+### [Chip/VFX] 腐化载体染色：描边 shader 用 tint uniform，无 shader 用 `sprite_2d.modulate`
+- Evidence / 证据: `shaders/sprite_outline.gdshader`（`corruption_tint` / `corruption_amount`，最终 `mix(COLOR.rgb, tint, amount)`，默认 amount=0）；`resources/buff/components/corruption_field_component.gd:_apply_tint/_clear_tint`（有描边材质时设 uniform，无材质时设 `original.lerp(tint, 0.3)`，并恢复原值/原材质）；`scenes/enemies/lighttank_helmet.tscn:134`（`sprite_2d = Graphics/TankGraphics`）、`:145-164`（`CanvasGroup` 下的 `tank_body`/`tank_turret` 无 shader）；`scenes/enemies/enemy_tank.gd:127,168`（`graphics.modulate` 受击闪白/恢复）
+- Notes / 说明: `sprite_outline.gdshader` 在 fragment 直接重写 `COLOR`，会忽略 CanvasItem `modulate`，所以普通描边敌人必须走 shader 的 `corruption_tint` / `corruption_amount`；`modded_sweeper` 的蓝色通道很低，乘法 tint 会变成暗红并接近 `red_sweeper`，必须用 `mix` 向浅紫补蓝。坦克的 `TankGraphics` 没有 shader，用 `sprite_2d.modulate` 的 `original.lerp(浅紫, 0.3)` 让 `tank_body`/`tank_turret` 一起变紫。不要全局改描边 shader 去乘 modulate：子弹/UI 有 `Color(100,1.5,1.5)` 等高亮值，会造成回归；新 uniform 默认 0 不影响其它资源。不要改 `graphics.modulate`（`EnemyTank._hurt_flash()` 占用）；移除 Buff 时恢复 modulate、材质或 shader 参数。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-21
+
+### [Coop/Chip] host 词条 Buff 早于 net_id 注册时必须排队补发
+- Evidence / 证据: `script/spawn_anim.gd:spawn_enemy_body()`（词条 Buff 在 `active_state()` 前应用）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_on_enemy_buff_applied()` / `_on_enemy_spawned()` / `_pending_enemy_buff_events`。
+- Notes / 说明: host 的词条 Buff 往往在敌人拿到 `net_id` 前触发，立即广播会被 `body.has_meta("net_id")` 拦掉。必须按 instance_id 缓存，等 `register_enemy_spawn()` 完成后 flush；`chip_id` 随 `_spawn_enemy_remote()` 同步，晚加入路径也要带上。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Coop/Chip] 客机词条状态以 host active IDs 为准，腐化领域只做 visual-only
+- Evidence / 证据: `scenes/manager/chip_manager.gd:apply_network_round_state()` / `get_network_round_state()`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_remote_chip_round_state()`；`resources/buff/components/corruption_field_component.gd` / `scenes/debuff/corruption_field.gd`（`visual_only`）；`resources/buff/components/frenzy_delay_death_component.gd`（`network_begin_burn/network_finish_burn`）。
+- Notes / 说明: 客机不能本地 `prepare_round()` 抽词条，否则会与 host RNG 不一致；HUD 只接 host 的 active IDs/cap/counts。客机腐化领域使用 `player_only`：只对本地玩家执行 0.4 秒 1% 最大生命腐化与 30% 减速，不感染敌人；场由 host 的 `field_spawned` 广播生成。狂怒燃烧条由 host 的 burn_started/finished 事件驱动本地倒计时。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+
+### [Coop/Chip] 池化敌人残留旧 net_id 会让后续波次 Buff 广播丢失
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_live_enemy_net_id()`、`_on_enemy_buff_applied()`、`_on_enemy_spawned()`、`_pending_enemy_buff_events`。
+- Notes / 说明: 敌人回池后节点上的 `net_id` meta 可能保留；下一次生成时词条 Buff 在 `register_enemy_spawn()` 前应用，若只检查 `has_meta("net_id")` 会把 Buff 发到已删除的旧镜像，表现为 host 有词条、客机只有首波有。必须校验 `enemy_by_net_id[id] == body`，无效时排队到新 net_id 注册后 flush。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Coop/Chip] 客机首回合 round_switch 可能为 false，远程 round_end 必须强制发信号
+- Evidence / 证据: `script/GameEvents.gd:force_emit_round_end()`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_remote_round_end()`、`_on_rejoin_settled()`。
+- Notes / 说明: 客机首回合不走 `round_manager.first_round_start()`，`GameEvents.round_switch` 可能仍为 false，普通 `emit_round_end()` 会静默失败，导致客机不执行 `RoundManager._on_round_end()` 和 `main.enemy_clear_unit()`，看不到敌人清场动画。远程 round_end 必须使用强制版本。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [VFX/Coop] bullet_smoke_2 不能只靠 AnimationPlayer method track 回池
+- Evidence / 证据: `scenes/bullet/bullet_smoke_2.gd`（`smoke_anim()` 代次 + `SMOKE_ANIM_FALLBACK_SEC`）；`scenes/bullet/bullet_smoke_2.tscn`（移除 `AnimationPlayer.autoplay`）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_visual_sync.gd:_schedule_smoke_idle()`；`mods/etn_coop/net/coop_net.gd:_on_any_projectile_hit()`。
+- Notes / 说明: 双方 Kei 自动射击时，同一命中点会高频产生 `bullet_smoke_2`，远端正则还会走可复用特效池。若只依赖 0.2s 的 AnimationPlayer method track 调 `idle_state()`，快速重触发/池复用可能让 method track 没机会执行，表现为同一个烟节点常驻命中点、每次命中又播一次。`smoke_anim()` 必须用代次保护并在动画时长后兜底 `idle_state()`；远端 smoke 再加 1s 存活兜底。移除 autoplay，生命周期由调用方显式控制。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+- SUPERSEDED: 2026-11-09 该方案已整体替换——`bullet_smoke_2` 改为烘焙帧 + `AnimatedSprite2D.animation_finished` 回池，不再有 method track / 0.25s 兜底 / 代次校验（见下方 2026-11-09 条目）。
+
+### [VFX/Pool] GradientTexture2D 子资源不是实例私有的；命中烟改烘焙帧
+- Evidence / 证据: 旧 `scenes/bullet/bullet_smoke_2.tscn`（`CanvasGroup + TextureRect(GradientTexture2D) + AnimationPlayer`，11 个 Gradient 各带 `resource_local_to_scene = true`）；运行时实测两次 `PackedScene.instantiate()` 的 `TextureRect.texture` 是**同一对象**（`same_texture = true`、`same_gradient_slot = true`）；动画轨道写的是 `CanvasGroup/Node2D/TextureRect:texture:gradient`。新实现：`scenes/effects/pixelfx_bullet_smoke.gd`（pure 效果）→ `script/bake_pixelfx_fx.gd` → `scenes/effects/bullet_smoke_frames.res`；运行时代码 `scenes/bullet/bullet_smoke_2.gd`。
+- Notes / 说明: `resource_local_to_scene` 只在**节点属性赋值**时复制；`GradientTexture2D` 本身不是 local_to_scene，随 PackedScene 共享 ⇒ 每个实例都往同一张贴图上写 gradient，多实例并发时互相覆盖成"最后一次写入"的环（外观闪、且不会各自扩散）。改烘焙帧后运行时不改任何纹理；顺带去掉每播 10 次纹理重生成、`CanvasGroup` 离屏缓冲、每实例 `AnimationPlayer`/计时器/lambda，场景 5 节点 → 2 节点。实测（headless，k=8 并发）：`instantiate` 15.8→4.3µs、`instantiate+add_child` 70→27µs、单次播放 5.1→2.7µs、绘制调用 15.5→1.0、视频内存 −10.1MB、每帧 process 3.57→1.75ms（每活跃实例 0.150→0.066ms）。`is_idle` 初值改 1 且 `_ready` 即 `idle_state()`；被节流拦截时仍调 `idle_state()` 守住池槽不变式。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-09
+
+### [Mod/Hooks] `intercept_named` / `notify_named` 的槽名必须在 extension_hooks.gd 显式声明
+- Evidence / 证据: `script/extension_hooks.gd:_slot_of()`；`scenes/manager/field_mod_manager.gd`（`field_mod_spawn_gate` / `on_field_mod_started` / `on_field_mod_stopped`）
+- Notes / 说明: 命名钩子不是任意字符串都能用；`_slot_of()` 只接受 `extension_hooks.gd` 中已声明的 `Callable` 字段，未声明会 `push_error` 并返回空 Callable。新增钩子时必须同时补字段，否则单机虽然继续执行（intercept 返回 false），但会刷错误日志。`FieldModManager` 的场地效果仍为 host 权威，`apply_network_round_state()` 不发 `field_chips_changed`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Map/Chunks] SpawnMap 是刷怪安全区，不是整张可走地图
+- Evidence / 证据: `scenes/main/main.tscn:263`（`SpawnMap`）、`script/map_bounds.gd:get_walkable_polygon/get_boundary_source`、`script/map_chunks.gd`、`scenes/field_mods/terrain_field_effect.gd`
+- Notes / 说明: 用户确认 `SpawnMap` 比实际可走地图小一圈，只用于防止刷怪超出地图；地形分块必须使用 `FloorWall` 射线得到的 `MapBounds` 真实 hull。当前地图实测 `SpawnMap` 为 625 cells，全图 hull 为 729 cells（外圈 104 cells）；`TERRAIN_INSET_PX=20` 会把外圈全部裁掉，不能用于全图分块，当前用 8px。不要把地形写进 `SpawnMap`，也不要改它的 used cells；overlay 使用独立 `TileMapLayer`。`MapBounds` 回退 `spawnmap` 时地形只能覆盖安全区，必须告警。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-22
+
+### [Map/Chunks] 分块尺寸按词条配置；腐化蔓延固定 4×4 并按边缘侧轮转
+- Evidence / 证据: `script/map_chunks.gd:get_grid()`、`script/map_chunk_grid.gd`、`scenes/field_mods/corruption_spread.gd`、`scenes/field_mods/corruption_warning_tileset.tres`
+- Notes / 说明: `MapChunks` 不再写死 4×4，按 `chunk_size` 缓存 `MapChunkGrid`；`chip_corruption_spread` 明确使用 `4×4`，以菱形四条斜边各建**整条边**的侧区。`ratio` 表示**可走面积比例**，不是地图宽度：20% 起、每 3 回合 +5%、40% 封顶；块中心到所选边距离作为排序依据，沿边投影在两端之间才归入该侧区，按距离层累加到最接近 `全图可走 cells × ratio`。整块量化会带来约一个距离层的误差（首波实测 17.1%–23.0%）。**SUPERSEDED 2026-10-22**：每波改用 `_collect_cells_by_depth()` 按 `cell 中心到边距离 <= _best_depth` 二次筛选，`_band_cells` 变 cell 级，轮廓从 128×64 块级阶梯降为 64×32 菱形齿（同层块内约 17%~22% 外缘 cell 被裁掉，面积略小于块级）；`_chunks` 仍保留整块，仅用于 `_spawn_fog()` 撒点。原描述：每波把该距离层内全部块的 cells 汇成毒雾区，换边时重算目标面积，只按起始侧轮转，四侧轮完重洗但不重置比例。按设计**不做连通性/避让校验**，允许压缩玩家行动空间。视觉不再使用 `corruption_field`：预警用紫色 `WarningLayer`，生效由可复用 `FogField` 在 `YSort` 下为每块生成 `FogCloud` 粒子毒雾（`FogSettings` 控制参数，`density` 为总倍率）；玩家在 band cells 内每 tick 刷新减速，每 0.4 秒累积腐化。激活时播放一次 `CorruptionSpawn`。**2026-10-22 机制调整**：新增 5 秒间隔（`interval_ticks=50`，`Phase.IDLE`），雾延长到 10 秒（`active_ticks=100`），每次腐化 1% → 3%（满打约 75% max_hp）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-22
+
+### [VFX/Fog] `smoke_sprite_1.png` 是空心烟环，不能当浓雾纹理
+- Evidence / 证据: `sprites/particle/smoke_sprite_1.png`（1536×128、12 帧、128×128/帧，逐帧 alpha 均值 7–11，f10–f11 全透明）；旧 `resources/fog/poison_fog_settings.tres` 的 `scale_min/max=2.0/4.0` + `amount=6`
+- Notes / 说明: 该图中心空洞、边缘稀疏，单帧 alpha 极低；放大 2–4 倍且只放 6 朵时得到的是「几团模糊半透明方块」而非雾。像素风雾气改用 `NoiseTexture2D`（`resources/noise/fog_noise.tres`）同时作粒子纹理与 shader 噪声源，在 fragment 里乘径向衰减再做 Bayer 抖动 + alpha 量化，才消除 quad 方形边界。`NoiseTexture2D` 作粒子纹理时需 `texture_filter=NEAREST` 才出像素块；`GPUParticles2D` 的 `material` 若为共享 `ShaderMaterial`，用 `set_instance_shader_parameter()` 给每朵不同 `seed_offset`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Tooling] `editor_screenshot` 传 `max_resolution=1280` 会 transport failed
+- Evidence / 证据: 1280×720 窗口项目下连续两次 `godot-ai_editor_screenshot(max_resolution=1280)` 返回 transport error；`960` 正常
+- Notes / 说明: 用 960 或更小；2x 整数缩放项目在缩略图里像素块会变模糊，像素级判定需另想办法。`project_run` 后要等约 2 秒让 game helper 变 live 再截图；`game_eval` 在游戏窗口后台化时返回 `EVAL_GAME_NOT_READY`（主循环未推进），需聚焦窗口或重启游戏。
+- Source / 来源: test
+- Date / 日期: 2026-10-22
+
+### [VFX/Fog] `FogField.emit_points` 的 `emitter_spacing` 是发射盒尺寸，不是点间距
+- Evidence / 证据: `scenes/effects/fog/fog_field.gd:47-52`（`_spawn_cloud` 的 size 直接用 `emitter_spacing`）；`scenes/field_mods/corruption_spread.gd:276-280`（每块只传一个 `chunk.world_center`）；`scenes/main/main.tscn:77`（`tile_size = 64×32`）；`script/map_chunk_grid.gd:36`
+- Notes / 说明: 腐化蔓延用 4×4 chunk，相邻块中心间距约 `128×64` px；每块只 `emit_points` 一个点、发射盒 = `fog_emitter_spacing`（默认 64），粒子中心只覆盖块中心 ±32，靠 `size_min/max_px` 补缝。180~260px 时水平方向两边各覆盖约 58px，合计 116 < 128 → 出现**竖向缝隙**；`emit_rect` 路径因间距 80 且整片连续，不出现此问题。修法：`size_min_px/size_max_px` 提到 `220/320` 即可，`amount`/`dissolve`/falloff 不动可保留团块感。注意把 `fog_emitter_spacing` 调大只是放大发射盒，会把同样的粒子摊薄，需同时提高 `fog_density`。`tests/fog_tuner.gd` 的「块布局 emit_points」开关按 `block_x/block_y`（默认 128×64）撒点，可不用等回合就复现。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Net/Field] 客机不发 `field_chips_changed`，场地词条联机必须独立 RPC
+- Evidence / 证据: `scenes/manager/chip_manager.gd:236-252`（`apply_network_round_state()` 只 emit `chips_changed`）；`scenes/manager/chip_manager.gd:292-296`（`_refresh_active_field_chips()` 不发 `field_chips_changed`）；`scenes/manager/field_mod_manager.gd:30-32`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:1824,2333-2485`（`install_hooks` / `_bind_field_sync` / `_attach_field_effect` / `_remote_field_wave`）；`scenes/field_mods/corruption_spread.gd:9-11,335-380`（`wave_*` 信号 / `get_network_state` / `apply_remote_wave`）
+- Notes / 说明: 客机 `FieldModManager` 永远不会启动场地效果；腐化蔓延改为 host 在 `_start_warning()` emit `wave_started(cells: PackedVector2Array, fog_points: PackedVector2Array)`，`coop_net` 用 `@rpc("authority","call_remote","reliable")` 广播快照，客机以 `is_remote=true` 实例化 `corruption_spread.tscn` 并 `apply_remote_wave()` 重建 `_band_cells`/`_remote_fog_points`，本地跑 2s/10s/5s 相位但 IDLE 不自动开波（每波由快照重新对齐，误差不累积）。晚加入在 `_accept_peer` / `_client_scene_ready` 调 `_send_field_state_to_peer()` 补发；`is_remote` 效果仍只扫 `"Player"` 组，玩家减速/腐化各自本地结算，`RemotePlayer` 不受影响。单进程验证：`apply_remote_wave(..., ACTIVE, 50)` 后 `band=3`、`fog=true`、state `cells/points=3/2`，50 tick 后回 IDLE 且 `band=0`，再 60 tick 仍不开波。**修正（2026-10-22，来源：user + test）**：只靠 `_on_round_start` 的 `_bind_field_sync` 会漏掉首次开波——双端实测日志里 `attach` 早于 `bind`（`field_mod_started` 在 deferred 绑定前已发出）。改为 `coop_net.install_hooks()` 注入 `ExtensionHooks.on_field_mod_started/stopped`，`_bind_field_sync` 仅兜底并用 `get_active_effects()` 补接；新增 `wave_activated`/`wave_ended` 做 ACTIVE/IDLE 补发（host 需与 pck 同版本的新 exe）。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-22
+
+### [Chip] 玩家词条 Buff 每回合会被 `player_buff_clear` 清空，必须重挂
+- Evidence / 证据: `scenes/manager/round_manager.gd:151`（`emit_player_buff_clear()`）、`scenes/manager/player_buff_manager.gd:10-11`（`player_buff_clear` → `clear_all_buff`）、`scenes/manager/chip_manager.gd`（`_clear_player_chips()` / `_apply_player_chips()` / `_on_local_player_ready()` / `_apply_player_chips_deferred()` / `prepare_round()` / `apply_network_round_state()`）、`mods/etn_coop/net/coop_net.gd`（`_place_and_refresh_local_player()` 的 `emit_get_player`）
+- Notes / 说明: `round_upgrade` 会清空玩家全部 Buff，玩家词条的常驻 Buff 不能只挂一次；`prepare_round()` 开头先 `_clear_player_chips()`，抽完 `_active_chips` 后 `_apply_player_chips()` 重挂。客机不走 `prepare_round()`，必须在 `apply_network_round_state()` 末尾补挂，否则客机看不到玩家词条效果。**`active_ids` 可能早于本地玩家生成**：`apply_network_round_state()` 那次 `_apply_player_chips()` 会因 `PlayerRef.resolve()` 为空直接返回，之后不会自动补。必须监听 `GameEvents.get_player` / `PlayerData.set_player`，用延迟队列在本地玩家就绪后重挂；玩家实例变化时先清理旧 target，避免来源残留。`_reset_run()`、`_on_round_end()` 也要清理，避免跨局/回合残留。
+- Source / 来源: code
+- Date / 日期: 2026-10-23
+
+### [Chip] 玩家词条共享抽取池、计入 TM/计分，但不增加敌人同场上限
+- Evidence / 证据: `scenes/manager/chip_manager.gd:get_selected_enemy_chip_count()` / `_cap_for_round()` / `get_score_multiplier()`；`ui/gamemode_button.gd:76-85`（`get_selected_mod_count()` 统计全部，`get_selected_enemy_mod_count()` 复用）；`ui/level_select.gd:274`
+- Notes / 说明: 用户裁定：玩家削弱词条与敌人/场地词条共用 `enemy_mod_box` 和同一 `active_chip_limit` 抽取池；`havoc_min_enemy_mods` 与每词条 +3% 计分按**选中总数**（含玩家词条）；但同场敌人上限的额外部分只按选中 `ENEMY` 词条数计算。因此用 3 个玩家词条满足 TM 会比用敌人词条更难，这是预期。
+- Source / 来源: user
+- Date / 日期: 2026-10-23
+
+### [Buff] `max_ammo_mult` 只乘 `max_ammo_add`，不是弹匣基础倍率
+- Evidence / 证据: `script/PlayerData.gd:370`（`clamp(1, base_max_ammo + max_ammo_add * max_ammo_mult, max_ammo_value)`）；`script/buff_stat_map.gd` 未映射 `max_ammo_mult`
+- Notes / 说明: 想用 `Buff.modifiers` 做“弹匣 -30%”时不能映射到 `max_ammo_mult`——它只放大 `max_ammo_add`，基础 `max_ammo_add=0` 时完全无效。真正的基础倍率字段是 `hurt_resis_mult`（护甲/减伤）与 `reload_timer_mult`（换弹时间），弹匣类削弱需新增 `max_ammo_base_mult` 并改进 `PlayerData` 重算，或走 `BuffComponent`。
+- Source / 来源: code
+- Date / 日期: 2026-10-23
+
+### [Buff/UI] 玩家 debuff 会自动显示在玩家 Buff 栏
+- Evidence / 证据: `scenes/manager/player_buff_manager.gd:47-50`（`_buff_box()` 返回 `body.game_ui.buff_box`）、`scenes/manager/buff_manager_base.gd:451-472`（`_obtain_buff_card()`）、`ui/BuffCard.gd:39-57`（图标/层数/环形进度）
+- Notes / 说明: 经 `BuffRouter.apply_buff(player, ...)` 挂到玩家的 Buff 无需额外 UI 代码就会进 Buff 栏。卡片只显示 `Buff.icon`、层数和环形进度，不显示 `Buff.name`；因此玩家词条 Buff 必须配置 `icon`。`source_refcount=true` 时层数显示来源数，单来源不显示数字；`is_debuff=true` 时 `PlayerBuffManager._duration_multiplier()` 返回 1.0，不会吃到玩家“有益 Buff 持续时间”加成。99999 秒的常驻 buff 环形进度几乎一直满格，属于预期。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-23
+
+### [Combat] 玩家端 `TRUE_DAMAGE` 需要单独分支，否则仍吃护甲和 `hurt_mult`
+- Evidence / 证据: `script/player_health_component.gd:124-151`（真伤分支跳过 `_armor_reduction()`、`stats.hurt_mult`、`damage_modifier` 与 `damage_multiplier`）；`script/health_component.gd:256`（敌人端原有真伤分支）
+- Notes / 说明: 敌人 `HealthComponent` 早已用 `TRUE_DAMAGE` 跳过全局易伤和伤害修饰，但玩家 `PlayerHealthComponent` 原实现没有检查该 flag。轨道炮击要“10% 最大生命真伤”必须在玩家端补同等分支；否则面板数值会先被护甲/减伤/修正吃掉。真伤仍然尊重 `is_invincible`、`hurt_box.contact_invincible`、`stats.hurt_invalid`、临时生命 `t_hp` 和敌人 `shield_active`。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-23
+
+### [VFX/Field] 场地逻辑 10Hz tick，但毫秒倒计时必须由 marker 逐帧更新
+- Evidence / 证据: `scenes/field_mods/orbital_barrage.gd`（`on_tick()` 只推进 IDLE/WARNING 相位）；`scenes/effects/orbital_strike_marker.gd`（`_process(delta)` 更新 `%0.3f` 倒计时）
+- Notes / 说明: 场地词条统一走 `GameEvents.global_time_count` 10Hz，不能为了倒计时把整条逻辑改成逐帧；把视觉倒计时放在 marker 自己的 `_process()`，逻辑仍在 10Hz 结算。这样 label 连续显示 `4.000→0.000`，爆炸最多比 label 归零晚一个 10Hz tick；不要在 effect 的 `on_tick()` 里只显示一位小数。
+- Source / 来源: code
+- Date / 日期: 2026-10-23
+
+### [Chip/Gun] `max_ammo=1` + `bullet_cost=2` 必须把弹药扣到 0，不能要求“弹药足够才能开火”
+- Evidence / 证据: `script/player_gun.gd:134,159,229-230`；`scenes/update_item/concentrated_ammo.gd:5-11`；`resources/buff/player_buff/chip_bad_ammo_buff.tres:16`
+- Notes / 说明: `_shoot()` 在扣弹前只检查 `now_bullet_ammo <= 0` 触发换弹；`consume_ammo()` 把 `now - cost` clamp 到 0。若为了避免负数改成 `now >= cost` 才能开火，浓缩弹构筑（`max_ammo=1`）会既打不出子弹也不触发换弹。负弹药不会出现，HUD 也不会显示负数；扣到 0 后下一次扳机换弹。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-23
+
+### [Combat/Damage] 连射衰减系数是每颗子弹的生成快照，池化子弹必须每次 spawn 覆盖 meta
+- Evidence / 证据: `script/player_gun.gd:143,190-195,217-227`；`script/player.gd:492,526-530`
+- Notes / 说明: `_pending_damage_mult` 在 `_shoot()` 时按当前 streak 算出，`_configure_bullet()` 写入 `player_damage_mult` meta；`PlayerData` 在 base 伤害之后读取。子弹来自对象池，若只在生成新子弹时设 meta，复用旧子弹会沿用上一次的系数；每次 spawn 必须覆盖。streak 是扳机计数，多弹丸同一次 `_shoot()` 共享同一系数；换弹/停火 1 秒归零，第一发 1.0，第 11 发起 0.8（cap 0.2）。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-23
+
+### [Chip] 后坐力削弱用加算，避免与浓缩弹的 `+0.5` 相乘
+- Evidence / 证据: `resources/buff/player_buff/chip_bad_ammo_buff.tres:16`；`scenes/update_item/concentrated_ammo.gd:5-11`；`script/PlayerData.gd:139`
+- Notes / 说明: 用户拍板用 `bullet_recoil_mult` 的 `mode:"add", amount:0.5`；浓缩弹 1.5 → 2.0。若用 `mode:"mult", amount:1.5` 会 1.5 → 2.25，叠乘后后坐力过强，也与“+50 个百分点”描述不符。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-23
+
+### [Chip/Coin] 惩罚型金币掉落必须绕开 `coin_mult`，否则可套利
+- Evidence / 证据: `scenes/item/coin.gd`（`ignore_coin_mult`、`idle_state()` 重置）；`scenes/item/parabola_path.gd`（同名导出参数）；`resources/buff/components/sonic_coin_drop_component.gd`
+- Notes / 说明: 浩劫金币加成会放大拾取额，若扣款按原值、拾回再乘 `coin_mult`，玩家可通过反复受击净赚；因此 `parabola_path` 掉落时设 `body.ignore_coin_mult=true`，让拾回额与扣除额一致。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-23
+
+### [Coin] 青辉石后的全局 `auto_pick` 会吸走之后生成的所有金币，惩罚掉落要逐枚 opt-out
+- Evidence / 证据: `scenes/manager/coin_manager.gd:24-32`（`pyroxenes_pick_up` 置 `auto_pick=true`，`round_start` 重置）；`scenes/item/coin.gd:24-35,52-75,87-90`（`_ready→active_state`、`active_state/auto_pick/absorb`）；`scenes/item/parabola_path.gd`（`drop()` 取池/实例化 body 后重置 flag 与飞行层、`idle_state`/`_release_body`）；`script/player.gd:557-560`（`PickBox.area_entered` 无条件置 `pick_up`）；`scenes/update_item/multipurpose_rope.gd`、`robotic_vacuum_cleaner_body.gd`（自动拾取守卫）
+- Notes / 说明: 不能改 `CoinManager.auto_pick` 本身，否则正常金币也会失去青辉石后的自动吸取；惩罚金币用 `ignore_auto_pick=true`，只阻断自动飞向玩家，仍保留玩家走近 `PickItem` 拾取。**body 的 `_ready()` 可能早于 `drop()` 的 flag 写入**：`drop()` 从 `coins` 池取 idle body 或实例化后，必须立即清 `pick_up/target/can_pick` 再写 flag；仅设置 flag 不会清除已置真的状态。路径 scene 已不再自带 body，不需要 `_enter_tree()` 预写。**另有一条出生点重叠路径**：金币起点就是玩家位置，玩家 `PickBox` 会在出生帧把 `pick_up` 置真（不看 `can_pick`），落地后 `can_pick=true` 即自动飞回；因此惩罚金币飞行期间必须 `collision_layer=0`，落地恢复后再清 `pick_up/target`。绳索/吸尘器是另外的自动来源，也必须检查 `ignore_auto_pick`。索尼克落地动画用 `fall_duration=1.2`，旧 `coin_box` 保持 `3.0`。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-23
+
+### [Coin/Pool] `parabola_path` 双池化：路径根与金币 body 分离回收
+- Evidence / 证据: `scenes/item/parabola_path.gd`（`PATH_POOL_ID`/`COIN_POOL_ID`、`_acquire_body`、`idle_state`、`_release_body`、`_reset_drop_config`）；`scenes/item/coin.gd`（`idled` 信号）；`scenes/item/coin_box.gd`、`resources/buff/components/sonic_coin_drop_component.gd`（`get_pool_idle`）；`scenes/main/main.gd`（`coin_clear_unit` 的 `Path2D` 分支）
+- Notes / 说明: 旧实现里 `parabola_path` 自带 coin body，且 `body.free_self -> queue_free` 会把整条路径销毁，无法复用。现改为路径根入 `parabola_coins`，body 入 `coins`。关键顺序：`idle_state()` 先让 body 发 `idled`，再在 `_release_body()` 里把 body `reparent` 回 `CoinRoot`、补 `PoolManager.add_pool("coins", body)`，最后才把路径标记 `is_idle=1`；否则路径池可能返回仍挂着 body 的路径。`coin_box` 末尾会 `erase_pool("coins")`，所以释放 body 时必须重新 `add_pool`。路径池跨索尼克/coin_box 共用，idle 时重置为 coin_box 默认参数，避免索尼克配置泄漏；`is_idle`/`PathFollow2D` 与 `coin.idled` 是这套回收协议。`main.coin_clear_unit()` 只遍历 `CoinRoot` 直接子节点，必须单独处理 `Path2D`，否则未拾取路径会一直留着。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-23
+- SUPERSEDED: 2026-11-20 `parabola_path` 改为 Node2D + `CoinBallistic` 代码弹道（无 `PathFollow2D`/`Curve2D`/`Tween`）；双池化与回收顺序不变，`main.coin_clear_unit` 改为按 `has_method("clear_uncollected")` 识别未拾取节点。
+- UPDATE: 2026-11-20 `coin_box` 不再在 `add_coin()` 末尾 `erase_pool("coins")`——`erase_pool` 只删池条目、不回收节点，会把共用金币池里未被盒子复用的空闲币变成 `CoinRoot` 下的隐藏孤儿（详见下方 `[Coin/Pool] coin_box 不能 erase_pool` 条）；`_release_body()` 的 `add_pool("coins", ...)` 保留作兜底。
+
+### [Coop/Chip] B1 索尼克掉币：客户端上报、host 生成、拾取者独得
+- Evidence / 证据: `resources/buff/components/sonic_coin_drop_component.gd`（`player_coin_drop_interceptor`、`spawn_burst_at`）、`script/extension_hooks.gd`（`player_coin_drop_interceptor`）、`scenes/item/coin.gd` / `scenes/item/parabola_path.gd`（`personal_pickup`）、`mods/etn_coop/net/coop_net.gd`（`_gate_player_coin_drop`、`_server_player_coin_drop`、`_remote_parabola_coin`、`_server_pickup_coin`、`_do_shared_coin_pickup`）
+- Notes / 说明: 客户端不能在本地生成索尼克路径，否则 `_on_coin_spawned()` 只在 host 执行，客机掉币不会广播。现由客户端发 `total + origin` 给 host，host 校验频率/位置/激活词条后用静态 `spawn_burst_at()` 生成，沿用 `on_coin_spawned → _register_parabola_coin` 广播。`personal_pickup` 必须随 `_remote_parabola_coin` 同步：拾取时 host 只 `rpc_id(picker, "_apply_shared_coin_remote")`，其余端只收 despawn；host 自己拾取只本地加币，不再广播加币。普通金币 `personal_pickup=false`，仍走共享逻辑。`ignore_auto_pick` / `ignore_coin_mult` 也要同步，且 host 的 `_gate_coin_pickup` / `_server_pickup_coin` 必须读取 `ignore_coin_mult`，否则索尼克金币会被自动吸走或乘 `coin_mult`。严格反作弊未做：金额信任客户端，仅 clamp/限速/位置校验。
+- Source / 来源: code + user
+- Date / 日期: 2026-10-23
+
+### [Chip/Damage] `chip_sonic` 受击掉金币用 `stats.is_hurt`，含 DOT 每 tick
+- Evidence / 证据: `script/Stats.gd:7,176`（`is_hurt`）；`script/player_health_component.gd:177,202`（`damage_taken` 也会在 `play_hit_feedback` 发出）；`resources/buff/components/sonic_coin_drop_component.gd`（`_on_hurt`）；`resources/game_mode/chip_sonic.tres`
+- Notes / 说明: 用户明确要求 DOT 每跳也触发、不做去抖；`stats.is_hurt` 只在真实结算扣血后发，`damage_taken` 还会被联机表现回放 `play_hit_feedback()` 复用，监听后者会让客机凭空掉钱。同一时间多段伤害会多次扣款/掉落，属于预期。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-23
+
+### [Item/Path] `parabola_path` 复用给惩罚掉落时，落点必须用 `MapBounds` 压回地图
+- Evidence / 证据: `scenes/item/parabola_path.gd`（`_pick_end_pos`）；`script/map_bounds.gd`（`nearest_inside`）
+- Notes / 说明: `coin_box` 默认落点在 `30~120` 内且不 clamp；索尼克 360° 且 `80~260`，可能落到墙外。`clamp_to_walkable=true` 时每枚最多重采样 `target_attempts=8`，最终用 `nearest_inside(world, 16)` 兜底；默认关闭，避免改变旧掉落。
+- Source / 来源: code
+- Date / 日期: 2026-10-23
+- SUPERSEDED: 2026-11-20 用户要求 coin_box 与索尼克金币都必须落在可行走区：`clamp_to_walkable` 默认改 `true`；`MapBounds` 只覆盖外边界，还必须排除壁垒 `NavObstacle` 内部墙（`EnemyNavField.is_solid/is_body_safe`，仅 `has_blocks()` 为真时启用），兜底 `EnemyNavField.safe_pickup_point()`。
+
+### [Coop/Field] 场地伤害的“房主结算”是房主计算、客机落地
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_on_host_orbital_blast`、`_remote_orbital_damage`）；`scenes/field_mods/orbital_barrage.gd`（`strike_blast_fired`）；`script/player_health_component.gd`（`TRUE_DAMAGE`）
+- Notes / 说明: 玩家 HP 由各客户端本地权威，房主不能直接改远端玩家的 `Stats.hp`。轨道炮击采用房主用远端玩家代理位置/同步 `max_hp` 计算命中与 10% 真伤，再定向 RPC 给客机，客机用本地 `PlayerHealthComponent` 应用；客机视觉层绝不自行扫描范围或调用 `_apply_damage()`。不要再把“房主结算”误解为房主直接扣远端 HP。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-23
+
+### [Coop/Field] 取活玩家不能只扫 `"Player"` 组
+- Evidence / 证据: `scenes/field_mods/orbital_barrage.gd:_alive_players()`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（远端镜像加入 `"RemotePlayer"` 组，`_remote_player_down_changed()` 同步 `is_downed`）
+- Notes / 说明: 房主本地玩家在 `"Player"`，客机玩家在房主侧只是 `"RemotePlayer"` 代理。只扫 `"Player"` 会让轨道炮击永远锁房主；房主倒地后列表为空，落点回退随机 cell。场地取点必须同时扫描两个组、按 `instance_id` 去重，并过滤 `is_downed`/`hp<=0`；这样房主死后才会转火存活客机，所有玩家都倒地才允许随机兜底。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-23
+
+### [Map] R1 场地词条在物理就绪前调用 `ensure_ready` 会把 `MapBounds` 边界毒化成 SpawnMap 兜底（贴墙每秒回传）
+- Evidence / 证据: `script/map_bounds.gd`（`_ensure_hull` 原早退 `_hull>=3` 永久缓存兜底；新增 `_retry_physics_frame` / `invalidate` / `_wall_crossing` / `_apply_pull`）；`script/GameEvents.gd:183-204`（`change_scene_to_file` 后 deferred `first_round_add` → `main.first_round()` → `round_manager.first_round_start()` → `emit_round_start` → `ChipManager.prepare_round` → `FieldModManager.apply_field_chips` deferred → effect `start`）；`scenes/field_mods/corruption_spread.gd:69` / `orbital_barrage.gd:50` / `terrain_field_effect.gd:38`（首帧 `MapChunks.ensure_ready()` → `MapBounds.ensure_ready()`）；`script/map_chunks.gd:46,175-180`（用 hull 建 cells，来源非 walls 时 warning）；`scenes/field_mods/field_mod_effect.gd`（新增 `_await_bounds_ready`）。玩家录像：R1 带腐化蔓延，腐化带明显不贴真实墙、留下 SpawnMap 与墙之间的一整圈地板，贴那圈下墙约每秒被拉回。
+- Notes / 说明: **现象**（user）：导出的 PC 测试版偶发“下方贴墙约 1 秒回传一次”；玩家录像带腐化蔓延场地词条，腐化生成边界明显比真实可行走区小一圈，且这一圈会触发回传。**根因**：`Game.change_scene()` 在场景切换后 deferred 发 `first_round_add`，同帧内 `round_start → ChipManager.prepare_round → FieldModManager`（deferred）就启动了场地 effect；此时主场景的 `FloorWall` 刚进树、Rapier 还没跑过带新墙体的物理步，effect 的 `MapChunks.ensure_ready() → MapBounds.ensure_ready()` 4 条射线全部 miss → `_hull` 回退 `SpawnMap` 凸包（±768/±384，比墙内壁 ±864/±432 小一圈），且 `_ensure_hull` 的“`_hull>=3` 就早退”把它**永久缓存** → 腐化蔓延只按 spawn-safe 区生成；玩家/敌人贴真墙时超出这个小边界，`_is_out` 每 1s 判出界并拉到兜底边（下方差约 48px + miter，实测被拉到 y≈872）。首帧没被场地词条抢跑时，第一次构建是 round_start 后 1s 的 tick，物理已就绪 → 正常，故只“有时”出现。**修法**（A+B+C1）：① 只有 `boundary_source=="walls"` 才早退，兜底每次调用都重试射线（同物理帧一次），`first_round_add` / `Map` 实例变化 `invalidate()`；② `FieldModEffect.start()` 先 `await _await_bounds_ready()`（≤60 物理帧 ≈1s，超时打 warning 后仍以当前边界启动）再连 tick / `on_start`；③ 正常 walls 路径完全不动；仅兜底边界改用“中心→实体”墙射线（`entity_dist > wall_dist + 24` 才拉，落点 `hit - dir*(radius+INSET)`），贴墙不误拉；腐化蔓延每波 `_prepare_wave()` 前检查边界来源变化并重建 cells/块/边，`_await_bounds_ready` 先 `is_inside_tree()` 守卫避免空树 `get_tree()` 报错。**探针实测**（headless `map_bounds_probe.tscn`，已删除）：主场景加入树后同帧 `first_source=spawnmap`，下一物理帧 `after_physics_source=walls`；强制兜底 + 下墙贴墙 `(704,878)` 位置不变；墙外 `(704,940)` → 拉到 `(704,872)`；再强制兜底后 2 帧 `ensure_ready` 恢复 `walls`。**通用教训**：任何“惰性构建 + 失败回退”的边界/缓存，回退值绝不能用“已构建”作为终态；要么重试到可信来源，要么把回退标记为不可信并禁止其参与判定。依赖物理查询的初始化不要在场景刚进树的同帧信任结果。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-24
+
+### [UI] 立绘卡片离树只释放引用，隐藏才清空纹理
+- Evidence / 证据: `script/lazy_texture_binding.gd:8-32`、`ui/player_card.gd:173-185`、`tests/refactor_reuse_checks.gd:_check_cards`（本地测试不提交）。
+- Notes / 说明: 三类卡片重构前离开场景树时释放 LazyTexture 引用，但仍保留显示节点的 texture；共用绑定需保持此区别。owner.tree_exiting 仅释放并清空路径记录，clear 才同时置空纹理；重新入树后 reveal 会重新 acquire，不把仍有 texture 误当成已持有缓存引用。四类真实卡片（含继承的 mod_player_card）已验证离树/重新入树与共享引用平衡，结果见 REFACTOR_REUSE.md。
+- Source / 来源: test
+- Date / 日期: 2026-10-20
+
+### [Upgrade] 纯属性重复扫描须忽略说明注释，按函数体核对
+- Evidence / 证据: `scenes/update_item/samuela_the_beyond.gd:1-7`；`tests/run_refactor_reuse_checks.py:effect_lines/repeated_effect/verify_item_diff`（本地测试不提交）。
+- Notes / 说明: 初轮依赖完整文件模板，漏掉了 extends 与函数之间带说明注释的 samuela_the_beyond；该脚本并无特殊首次效果。复查已补齐，合计 35 个道具。识别相同首次/叠加效果时须按函数体剔除空行/说明注释，再核对属性表达式、顺序与 quantity=1 守卫；不能因脚本头部注释而排除候选，也不能去重首次/后续不同的 s_bullet。当前守卫仅针对同型常量属性赋值，不代表所有复杂道具均可机械重构。
+- Source / 来源: code
+- Date / 日期: 2026-10-20
+
+### [Shop] 确认动画之后才读触屏余额，解锁通知之前不扣款
+- Evidence / 证据: `ui/shop_purchase_card.gd:57-89`、`ui/character_shop_card.gd:add_character`、`ui/item_shop_card.gd:add_item`、`script/PlayerData.gd:13-20`；本地 `tests/shop_purchase_flow_checks.gd` 追踪（不提交）。
+- Notes / 说明: 触屏 yes 先等待选中动画，随后才判断余额与价格；shoot/鼠标立即判断。共用流程须先调用商品解锁（角色/社团各按需存档并发 check_data；服装按分组存档），再重读当前价格扣款。货币 setter 的 pyroxenes_changed 又早于其存档，所以通知中读到的主档可能仍是扣款前值。把存档合成一次、提前缓存价格或统一触屏/鼠标的等待点都会改变可观察行为；本次只提取流程，没有改变这些契约。
+- Source / 来源: code
+- Date / 日期: 2026-10-20
+
+### [DOT] 火与毒扩散共享生命周期，但不能统一计时与选敌时机
+- Evidence / 证据: `scenes/debuff/fire_diffuse.tscn:23-25`、`poison_diffuse.tscn:22-23`、`script/dot_diffuse.gd:18-57`、`scenes/debuff/poison_diffuse.gd:6-41`；本地 `tests/diffuse_lifecycle_checks.gd`（不提交）。
+- Notes / 说明: 火 Timer 为单次、毒 Timer 为重复模式；共同超时回调只先置 add_end=true、结算、关闭探测，不停 Timer 或清目标。毒仅在集合进出时排序，结算前不会因目标移动重新排序；已有 poison_diffuse 标签不覆盖。集合在进入结算时非空、剔除后全无效，或毒 enemy_num=0，仍生成扩散飘字。上述差异已用原版基线与真实物理/Timer 对照确认，提取共用逻辑时不可顺手统一或提前短路。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-20
+
+### [Upgrade] 旧抽取入口无仓库内调用，但“备用”抽样方法与标签上下文仍须保留
+- Evidence / 证据: 基线 `1e84934` 的 `scenes/manager/upgrade_manager.gd:73-126,142-150,199-231,259-287,300-306`、`ui/UpgradeScreen.gd:201-214`、`script/mod_api.gd:60-61`；2026-10-20 对本体、SDK、官方 coop 与文本场景/资源进行静态引用扫描。
+- Notes / 说明: 当前选卡走 add_upgrade_card→get_triple_choice→get_random_options→get_random_item_from_pool，get_random_options 虽标“备用”仍是正式路径。pick_upgrades 未发现仓库内调用；tag_sort 仅被该旧入口调用，tag_count 的调用已注释。round_bouns 与 tag_1/2/3 的读取仅属旧算法，可作为后续清理候选；但 round_bouns_upgrade 仍负责回合权重等现用流程，不能随字段一并删除。tags_group 仍由 get_current_context 以 player_tags 键输出，即使当前本体没有活跃写入，也应保留字段与上下文形状。本轮仅核实，未删除代码；外部已打包或以动态拼接方法名调用的 Mod 兼容性无法由此静态扫描保证。
+- Source / 来源: code
+- Date / 日期: 2026-10-20
+- Follow-up / 后续（2026-10-20，来源：code + test）：用户授权清理后已删除上述三个旧方法、四个字段、旧增量及注释调用，现用方法与 tags_group 保留；此前“仅核实、未删除”描述属于核实阶段。固定 5 种子的 50 场景、966 项断言、520 条当前行为追踪与改前一致，现用 14 个方法的可执行内容仅减少旧字段增量；详见 `docs/UPGRADE_LEGACY_CLEANUP.md`。仓库外 Mod 直接调用旧方法的兼容风险仍存在。
+
+### [UI] 难度页入场窗口内展开的预览会被父级忽略，按钮动画永久卡在展开态
+- Evidence / 证据: `ui/level_select.tscn:410-435`（`select_in` 在 t=0.2 的 method track 调 `emit_player_selected`）；`ui/level_button.gd:26-27,61-87`（`player_selected→open_mouse` 启用鼠标/焦点、`mouse_entered/focus_entered→mouse_in→open_preview`、新增 `_preview_allowed` 门控）；`ui/level_select.gd:306-324`（`animation_finished` 后再等一个 `process_frame` 才置 `_keyboard_ready=true`）、`:222-234`（未就绪时 `previewed` 被忽略/收起）；入场窗口内调用 `open_preview()` → `_preview_open=true` 且 `_open_level_button=null`，之后不再被收起。
+- Notes / 说明: **现象**（user）：进入难度选择时，鼠标在难度框内来回移动，有概率某个按钮的动画一直保持展开。**根因**：动画 method track 先启用按钮的鼠标/焦点，`_keyboard_ready` 晚一帧；窗口内 hover 展开后 `previewed` 被父级忽略且不记录 `_open_level_button`，该按钮 `_preview_open` 永久为 true → 后续 `open_preview()` 全部早退、父级也只会关闭“被记录的那一个”。若入场时鼠标停在非第一个难度上，ready 后第一个难度又展开，便会同时出现两个展开且其中一个卡死。**修法**：`level_button.mouse_in/open_preview` 经可选 `is_preview_ready()` 门控（`level_select` 返回 `_keyboard_ready and not _selection_pending`；`coop_difficulty` 无该方法、行为不变），父级在忽略路径主动 `close_preview()` 兜底。**通用教训**：① 「按钮先播动画、再通知父级」的预览模式必须让父级能在通知时拒绝并回滚本地状态；② 动画 method track 启用输入与逻辑就绪标志分属两帧时，门控应画在按钮侧或延后启用，不能只靠父级忽略信号；③ 卡死类 UI 问题优先核对「按钮本地状态」与「父级记录」是否会失配。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-24
+
+### [UI/Boss] 乱入提示复用 FEVER 横幅时，FEVER 播放入口必须写回默认文本
+- Evidence / 证据: `ui/round_timer.gd`（`play_fever_anim()` / `play_boss_intruder_anim()` / `_play_banner(text)`）、`ui/round_timer.tscn:399-435`（`FeverTime` 节点与 `fever_time`/`fever_anim` 动画）
+- Notes / 说明: `!! BOSS RAID !!` 与 `>> FEVER TIME >>` 共用同一个 `$FeverTime/Label` 和两段动画；只在乱入时改文本会让下一次 FEVER 继续显示 RAID 文本。当前两条触发在时间上互斥（乱入为回合开始后 10–25s；FEVER 在普通计时归零或 Boss 超时），但新增任何复用该横幅的触发都必须走 `_play_banner(text)`，并在各自的播放入口显式给文本。
+- Source / 来源: code
+- Date / 日期: 2026-10-24
+
+### [PlayerData] `_recompute_player_ability` 的 clamp 参数全部颠倒，属性上限是死参数；满弧公式含整数除法
+- Evidence / 证据: `script/PlayerData.gd:354,359,362,370,374-376,378,379,386`（`clamp(下界常量, 计算值, 上界)`，如 `:354` `clamp(0, ...critical_luck..., 101)`、`:359` `clamp(50, ...MAX_SPEED..., MAX_SPEED_value)`、`:362` max_hp 上界 99999）；`:384` `360 * (1 - 1/player.stats.bullet_count)`，`script/Stats.gd:61` `bullet_count: int`。
+- Notes / 说明: GDScript `clamp(value, min, max)`，这里 value 位放的是常量下界，实际语义为 `max(下界, 计算值)`——下界碰巧生效、**上界全部不生效**：暴击率可超 101（>100 即必暴）、速度/HP/弹药/弹速/伤害的 9999/99999 级上限均可被乘区突破且不可逆。满弧分支 `1/bullet_count` 是 int/int 整除，count≥2 恒得 0 → 弧度恒 360（本意 360*(1-1/count) 避免首尾重叠），单弹 arc=0、多弹全圆。修复需逐条改回 `clamp(计算值, 下界, 上界)` 与 `1.0/count`，并核对各上限的既有实际表现（改动会改变数值行为，须跑数值回归）。
+- Source / 来源: code
+- Date / 日期: 2026-10-24
+- Follow-up / 后续（2026-10-24，来源：code）：当日已按上述结论修复——`_recompute_player_ability` 内 11 处 clamp 改回 `clamp(计算值, 下界, 上界)`、满弧公式改 `1.0/count`；另全局排查并修复 7 处同型误用（`EnemyStats.gd:168`、`mashiro_sniper_bullet.gd:193`、`tester_automaton_shield.gd:130`、`GunOverheating.gd:47-48`、`spiked_shell.gd:51`、`ability_upgrade_card.gd:56`）。上限参数首次真正生效，属性数值行为会变化（超上限不再穿透）。
+- Follow-up / 后续（2026-10-24，来源：code）：修复同时让**外部注入的上限变量第一次真正生效**，合并前需实机确认：`PlayerData.max_ammo_value`（`scenes/player/tsurugi/tsurugi_ps.gd` 弹匣 2、`scenes/player/hibiki/HibikiPS.gd` 1、`scenes/update_item/concentrated_ammo.gd` 1）、`PlayerData.max_bullet_speed`（`scenes/update_item/crystal_haniwa.gd` 150）、`PlayerData.MAX_SPEED_value`（`scenes/update_item/encyclopedia.gd` 锁当前速度）。另有数值调整：子弹伤害上限 `999999` → `9999999`（`PlayerData.gd`），Aris 过热路径的独立上限 `99999` → `9999999`（`GunOverheating.gd`），否则该路径仍会卡在旧上限。
+
+### [Stats] 暴击率 101 上限：判定值与溢出消费分工（PS3 读总量，PS1 刻意封顶）
+- Evidence / 证据: `script/PlayerData.gd`（`get_critical_luck_total()` = `max(0, base_critical_luck + critical_luck_add) * critical_luck_mult * ability_mult`；`_recompute_player_ability` 用 `clamp(get_critical_luck_total(), 0, 101)` 写 `stats.critical_luck`）、`scenes/player/hasumi/hasumi_ps.gd:53-59`（PS1 射速读封顶后的 `stats.critical_luck`）、`:66-74`（PS3 暴伤 `int(get_critical_luck_total()) - 100`）、`scenes/update_item/buried_treasure_map.gd`（幸运→暴击改走 `critical_luck_add` 增量 + `reset_done` 清账）、`hasumi_ps_1/3` 卡面文案（`ETN_player_localization.csv`）。
+- Notes / 说明: `stats.critical_luck` 只服务判定与 HUD（判定 `randf_range(0,100) < crit`，≥100 与 250 等价必暴），上限由 `clamp(..., 0, 101)` 负责。**溢出消费按用途区分**：PS3「每溢出 1% 暴击率 +2% 暴伤」读未封顶总量 `get_critical_luck_total()`；**PS1「每 1% 暴击率 +1% 射速」刻意读封顶后的判定值**——2026-10-24 用户裁定射速不应随溢出无限成长，加成上限停在 +101%（早期曾改为读总量，随后按此裁定改回）。`critical_luck_add` 仍不封顶（Hasumi PS0 换弹叠 5/8/15%、怀表/狙击镜、藏宝图等都写它）。藏宝图原直接写 `stats.critical_luck`（绕过 clamp，且只被 PS1 读到），改为对 `critical_luck_add` 做「先扣旧再加新」的增量记账并在 `PlayerData.reset_done` 清本地记账，避免 `reset_date()` 归零后扣成负数、也避免它重新把 `stats.critical_luck` 顶过 101；同一重算代内重复进入由 `new_luck_add == luck_add` 早退收敛。若以后要让 PS1 也吃溢出，改回 `get_critical_luck_total()` 即可。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-24
+
+### [GDScript] 基类调用子类方法必须声明桩，否则整个 class_name 注册链编译失败
+- Evidence / 证据: `ui/ability_shop_card_base.gd:_attempt_purchase` 调 `item_upgrade()` 时基类未声明，报 `Function "item_upgrade()" not found in base self`，连带两个子类 `Could not resolve class "AbilityShopCardBase"`；同仓库既有模式 `ui/shop_purchase_card.gd`（基类声明 `_get_purchase_cost`/`_grant_purchase`）、`script/fire_field_base.gd`（钩子 `_field_lifetime` 等均带默认实现）。
+- Notes / 说明: GDScript 2 对基类内直接调用未声明方法是**硬编译错误**（不是 warning），且基类编译失败会让 class_name 无法注册、所有按类名引用的脚本连锁失败。基类模板方法（Templated Hook）必须显式声明空桩或默认实现；探针脚本 `--script` 模式 `load()` 全部相关脚本是验证这类继承链的最小手段（`--check-only --script` 不注册 autoload，不可用）。
+- Source / 来源: code
+- Date / 日期: 2026-10-24
+
+### [Pickup] `coin.can_pick` 不随 `idle_state()` 重置：parabola 飞行态污染金币池，复用币 `pick_up=true` 却永不归位
+- Evidence / 证据: `scenes/item/parabola_path.gd:50`（`drop()` 取池时置 `body.can_pick = false`，落地 `:83` 才恢复）；`scenes/item/coin.gd` `idle_state()`（重置 `pick_up/target/ignore_*` 但**不重置 `can_pick`**）；`scenes/manager/coin_manager.gd` `_activate()`（复用池内金币时不设 `can_pick`）。实测（SceneTree 探针 + 真实场景）：sonic 掉币 → 拾取回池（`can_pick` 残留 false）→ `CoinManager.drop_coin` 复用该币 → PickBox `area_entered` 置 `pick_up=true`，但 `coin._physics_process` 要求 `pick_up && can_pick` 同真 → 金币永久躺在原地，玩家走近/站上去都无反应，币值不入账。
+- Notes / 说明: **现象**（user）：单机启用 sonic 词条后，获得大量金币时受伤，掉落的金币部分无法捡起；用 Trainer 把拾取范围 ×10 后成堆卡死币在玩家眼皮底下可见（PickBox 在币重新激活时补发 `area_entered` 置 `pick_up=true`，卡死状态更显眼）。**根因**：`can_pick` 的生命周期只由 `parabola_path.drop()` 维护，回池时残留 `false`；`coins` 池被 parabola（sonic/coin_box）与 `CoinManager` 双方共用，后者假设池内金币 `can_pick=true`（首次生命周期成立、复用后不成立）。**修法**：① `coin.gd idle_state()` 重置 `can_pick = false`（回池即失能，状态显式化）；② `coin_manager.gd _activate()` 显式置 `can_pick = true`（地面投放立即可拾取）；`parabola_path.drop()` 本就显式写 false/true，不受影响。**通用教训**：双消费方共用的对象池，激活路径必须显式设置**全部**门控状态，不能依赖「上一次使用者恰好留对了值」；`idle_state()` 的重置清单与 `drop()/active_state()` 的写入清单要对齐审计（本例 `pick_up/target/ignore_*/add_end` 都有对齐，唯独漏 `can_pick`）。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-24
+
+### [UI/Coop] 共享 `level_button` 直接写父级 `transition_started`，父级未声明会中断 `_on_timer_timeout`
+- Evidence / 证据: `ui/level_button.gd:148-155`（`:151` 直接赋值、`:155` 才 `GameEvents.change_scene`）、`ui/level_select.gd:17`（单机难度页声明该属性）、`mod_sdk/coop_mod/mods/etn_coop/ui/coop_difficulty.gd`（`_populate_levels` 把 `level_select` 指向自身但修复前未声明；已解包 `etn_coop_0.1.10`～`0.1.13` 的 pck 均不含该字符串）、`mod_sdk/coop_mod/mods/etn_coop/entry/coop_entry.gd:1012-1016`（devflow 直接 `change_scene`，绕过按钮）。
+- Notes / 说明: **现象**（user）：0.5.2.0-test 联机模式选完人后卡在难度选择界面，房主点关卡不转场、客机停在「等待房主选择」；反馈集中在移动端。**根因**：`level_select` 是挂 `coop_difficulty.gd` 的 `CanvasLayer`，GDScript 对不存在属性的赋值是**运行时错误并中断当前函数**（运行中的游戏 `game_eval` 实测：`Invalid assignment of property or key 'transition_started' with value of type 'bool' on a base object of type 'CanvasLayer'`），`_on_timer_timeout` 在 151 行结束 → 转场与 `change_scene` 都不执行。**为何漏测**：联机自动化全走 `--coop-devflow`，房主侧直接 `GameEvents.change_scene(...)` 绕过 `level_button`；README 声称的「难度按钮走 level_button」从未被自动跑过。**修法**：`coop_difficulty.gd` 补 `var transition_started: bool = false`（与单机页对齐；两份副本同步；协议仍 v6，`MOD_VERSION` 0.1.13→0.1.14 仅作发布标记，旧 PCK 因握手版本号不等会被拒）。**移动端放大因素**：联机难度面板只有 ESC 取消、没有屏幕返回按钮，手机无 ESC → 连退出都做不到。验证：`tests/run_coop_difficulty_start_checks.py`（本地、从 `mod_sdk` 打包 pck、隔离 user://、headless 走 `level_button → Timer → change_scene`；修复前 `checks=5 failures=2` 并打印 `level_button.gd:151` 的 SCRIPT ERROR，修复后 `failures=0`），单机难度页 `--level-focus-only` 37 项仍通过。**通用教训**：① 共享 UI 脚本向父级写属性时，父级必须声明；② 带 `await`/Timer 的启动回调里一次运行时错误就足以让整个流程静默卡死；③ 自动化若绕过真实 UI 入口，等于没测该入口。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-24
+
+### [Coop/Enemy] 敌人「非死亡移除」不会自动同步，host 侧 queue_free 必须以离树为最终事实广播 despawn
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`register_enemy_spawn` → `_connect_enemy_despawn`、`_on_server_enemy_exiting`；`_connect_enemy_dead`/`_on_server_enemy_dead` 先 `_forget_enemy_net_id` 再延时 despawn）；`scenes/manager/enemy_manager.gd:318-338`（`resolve_boss_intruder_timeout` / `_clear_boss_intruders` 直接 `queue_free`）；`scenes/enemies/boss/goliath.gd:275-305`、`scenes/enemies/boss/erosion_tower_group.gd:187-213`（`boss_intruder_escape`）；`scenes/main/main.gd:99-110`（`enemy_clear_unit` 跳过 `"BOSS"` 组）；本地双进程回归 `tests/run_coop_intruder_despawn_checks.py`（不入库：修复前 host/client 双 FAIL，修复后 PASS）。
+- Notes / 说明: **现象**（user）：联机 TM 乱入 Boss 死亡或离场后客机仍残留，含其自带 `BossHP` 血条，后续回合也不消失。**根因**：coop 只同步 `stats.is_dead`，而乱入 Boss 的**离场**（FEVER 超时倒放入场动画后 `queue_free`）与**清场**（`round_end` / `game_over` / 首轮 `_clear_boss_intruders`）都不 emit `is_dead`，也没有 despawn 广播；客机镜像不在 `enemy_clear_unit` 的清理范围内（`"BOSS"` 组被跳过）→ 永久残留。**修法**：host 登记敌人时挂 `tree_exiting`，离树时若该 net_id 仍映射到本节点就 `_forget_enemy_net_id` + `rpc("_despawn_enemy_remote")`（复用现有 RPC，协议不变）。**为什么安全**：普通敌人死亡在 `_on_server_enemy_dead` 里先抹掉映射、节点之后才离树 → 回调早退，不截断死亡动画；普通敌人死亡走 `idle_state()` 回池、不离树；场景切换/回标题在真正换场景前已 `_reset_enemy_sync()` 清空映射。**通用教训**：只挂「死亡」信号的同步方案必然漏掉「超时离场 / 回合清场 / 被系统直接移除」，实体移除应以「节点离树」为最终事实并做幂等广播；新增移除路径时不要再逐点补钩子。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Coop/Field] 场地词条音效在客机是「纯表现」，host 播了不代表客机有声
+- Evidence / 证据: `scenes/field_mods/orbital_barrage.gd:155,199`（host 播 `BlipSounds1` / `ExplosionSounds2`）；`scenes/effects/orbital_barrage_remote.gd`（客机纯表现，2026-10-25 在 `add_marker`/`spawn_blast` 补同一 key 与节流，`apply_state` 传 `play_sound=false`）；`scenes/field_mods/corruption_spread.gd:310` + `:363-380`（`is_remote` 镜像 `apply_remote_wave(ACTIVE)` → `_activate_wave()` 本地播 `CorruptionSpawn`，已同步）；本地单进程回归 `tests/field_sfx_checks.gd`（不入库）。
+- Notes / 说明: **现象**（user）：联机场地词条音效不同步。**结论**：轨道炮击的落点提示与逐发爆炸音只在 host 的 `orbital_barrage.gd` 里播，客机 `OrbitalBarrageRemote` 只复刻 marker/粒子 → 客机完全无声；腐化蔓延反而本来就是同步的（客机镜像 `apply_remote_wave(ACTIVE)` 会走 `_activate_wave()`，同一 `AudioStreamPlayer` 重播，听感一次）。**约定**：新增场地词条时，host 的每个 `SoundManager.play_sfx*` 都要在对应客机纯表现脚本里以同一 key/节流参数回放；补发历史状态（`apply_state`）不补播音效；不要给已同步的腐化蔓延再加第二份。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Coop] Ako 链锁到塔组根（无 `frozen` 的聚合 Node2D）→ 整组 BOSS 被拖、远端激光留在原地
+- Evidence / 证据: `scenes/enemies/boss/erosion_tower_group.tscn:59`（塔组根无 `groups`、无 `frozen`；子塔才是 `BOSS`/`Enemy`）、`script/spawn_anim.gd:146`（net_id 打在塔组根）、`scenes/player/ako/ako_chain.gd:144`（本体 BOSS 超距只释放不拖）、`scenes/bullet/launcher/laser_launcher.gd`（发射器是塔体子节点，客机看到的是特效克隆）；mod `mods/etn_coop/net/coop_net.gd`：`_resolve_enemy_net_id`（`:3183` 回溯父链）、`_apply_ako_lock`（`:3293`，原实现对根写 `frozen`）、`_tick_ako_locks`（`:3346`，只对 `BOSS` 组跳过夹取）、`_on_projectile_spawned`（`:3637`，一次性特效通道）、`_effect_anchor_of/_bind_effect_anchor/_tick_effect_anchors`（`:3726/:3773/:3790`）；`docs/LEARNINGS.md:3379`（不存在的属性赋值会中断当前函数）。
+- Notes / 说明: **现象**（user）：联机侵蚀之塔 Boss 被 Ako 链拖动；塔移动后客机端激光留在原地（伤害洞也在原地），房主/客机两种角色都能复现。**根因**：链命中子塔后 `_resolve_enemy_net_id` 沿父链回溯到塔组根；host `_apply_ako_lock` 对根写 `frozen` → GDScript 运行时错误并中断函数，但错误前 `_ako_lock_by_enemy` 已登记；`_tick_ako_locks` 只对 `BOSS` 组跳过夹取，塔组根不在组里 → 整组塔被夹到 Ako 120px 内。客机激光是 `on_projectile_spawned` 的一次性特效克隆，只在生成时定位，不随镜像塔移动。**「房主和客机都会」不是本体 bug**：两条锁定路径最终都汇到 host 的同两个 mod 函数；本体没有写塔组根位置的代码，战斗动画也不移动发射器（只有 `enter_anim` 移动 `Graphics`，且开火在入场结束后）。**修法（纯 mod）**：① `_apply_ako_lock` 对 `enemy.get("frozen") == null` 的聚合实体返回 false、不再登记；host 本机入口与 `_server_ako_event` 按返回值收回链（`_ako_release_owner_chain`），`_tick_ako_locks` 加不可冻结防御分支；② `laser_launcher` 特效 entry 附 `an`(宿主 net_id)+`ap`(相对 net entity 根的路径)，客机解析镜像发射器并逐帧把克隆 `global_position` 贴过去（只锚位置、旋转仍自驱）。**通用教训**：① 聚合实体根（Node2D + 聚合 stats）没有 `Enemy.frozen`，按 net entity 写敌人字段前必须做能力检查，拒绝时不能只吞错误、必须撤销登记；② 一次性视觉克隆若宿主会移动，必须按 net_id + 相对路径绑定镜像节点，不能只信生成时世界坐标；③ 「房主和客机都复现」先确认权威路径是否都汇到 host，再判断本体；④ 塔组根故意不在 `BOSS`/`Enemy` 组（`main.gd:enemy_clear_unit` 只清直接子节点），不要为了这条链把根加组。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Chip/Field] 轨道炮击金币优先取点只认落地金币，且选点必须 host 权威
+- Evidence / 证据: `scenes/manager/coin_manager.gd`（`get_active_coins()`）；`scenes/field_mods/orbital_barrage.gd`（`_collect_gold_samples` / `_score_gold_candidates` / `_choose_gold_target` / `_choose_target_point`）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_on_host_orbital_marker`）。
+- Notes / 说明: **金币密集**只能读 `CoinManager` 的活跃集，不能扫 `CoinRoot` 直接子节点（会漏掉挂在 `PathFollow2D` 下的金币、也拿不到回池真源）；取样必须过滤 `pick_up`（已被玩家 PickBox 触发归位，马上消失）、`can_pick == false`（抛物线/Boss 演出飞行期）、`is_idle == 1`（回池）与无效/出树节点。按面值加权并对单枚设上限（默认 10），否则一枚合并大币会压过真实密度；候选用世界空间分桶质心 + 半径内权重线性衰减，避免逐点聚类。无合格金币/最高分 < `gold_min_weight` 时回退玩家；全部候选都离已有落点太近时仍取最密集点，不转去打玩家。客机只收 marker 坐标、不评估金币，**不要**在客机重复选点。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-25
+
+### [Coop/Field] 场地词条给远端玩家的 debuff 必须走玩家 buff RPC，不能对代理直接 apply_buff
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_gate_player_buff_apply` / `_support_buffed_peers` / `_on_local_support_ex_end` / `_remote_player_buff`）；`scenes/field_mods/orbital_barrage.gd`（`_apply_player_slow` / `get_player_slow_config`）；`scenes/manager/buff_manager_base.gd`（`apply_buff` / `_create_entry` / `source_refcount`）。
+- Notes / 说明: `BuffRouter.apply_buff(远端玩家代理, ...)` 虽会被 `player_buff_apply_interceptor` 转交到客机，但该通道同时把 `peer -> buff.resource_path` 写进只按 peer 记**单路径**的 `_support_buffed_peers`（供支援 EX 结束兜底移除）；场地词条复用它会把光环路径覆盖掉，导致支援 buff 的兜底移除指向错误路径。轨道炮击改为 host 在 `_on_host_orbital_blast` 用既有 `_remote_player_buff` RPC 直接下发 buff（不新增 RPC/协议），客机 `_remote_player_buff` 对本地真实玩家 `BuffRouter.apply_buff`。减速 buff 用 `source_refcount=true`：多次命中只刷新 1.5 秒、不叠层；`is_debuff=true` 才不吃“有益 Buff 持续时间”加成。数值由本体 `get_player_slow_config()` 提供（含 `buff_path`/`value`/`source_id`），mod 不另写一份。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-25
+
+### [Boss][Tower] 塔组攻击窗口会被激光 `total_active_ticks` 拉长：招式时长必须以它为下限
+- Evidence / 证据: `scenes/bullet/launcher/laser_launcher.gd:204-205`（`total_active_ticks = WARNING_TICKS + life_time + END_TICKS`）、`scenes/enemies/boss/erosion_tower.tscn:1571-1579`（两台 launcher `life_time=120/150` → 150/180 tick）、`scenes/enemies/boss/erosion_tower_group.gd:188-199`（`_effective_window`）、`:165-179`（`_begin_step`）；旧实现见 git 历史 `_active_attack_ticks()`。
+- Notes / 说明: 旧 `_active_attack_ticks()` 对**所有 `can_shoot` 塔**的 `launcher_pool_1` 取 max，而三座塔（含弹幕/召唤）都实例化同一个 `erosion_tower.tscn`、各自带两台 launcher，所以只要任一塔参战窗口就会变成 180 tick（18s）——「弹幕招只有 6 秒」是错觉，旧阶段 1 实际每轮恒为 180+25 tick。2026-10-25 改序列驱动后，窗口下限只统计 `tower_type==1` 的激光塔，`window_ticks` 才真正可控；要让非激光招维持旧时长，需在 `.tres` 里显式写 180。**通用教训**：用「节点是否存在某组件」推断「本次是否真的会用到它」不可靠（这里是 launcher 继承），能力判断应按角色/开关字段来做。
+- Source / 来源: code
+- Date / 日期: 2026-10-25
+
+### [Mod/PS] 裁决态子弹伤害乘区用**加法 +1.0**，不能用 `*=2 / /=2`
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_ps.gd`（`_apply_bullet_bonus()` / `_remove_bullet_bonus()`、`activate_crucible()` / `exit_crucible()` 接线、`_reset_hard()` 只清 `_bullet_bonus_applied` 不做减法）；生效点 `script/PlayerData.gd:381`（`bullet_damage = clamp(max(1, base+add) * bullet_damage_mult * ability_mult, 1, 9999999)`）；共享该字段的道具：`scenes/update_item/aether_piece.gd:5`（+0.15）、`dumbbell_set.gd:5`（+0.12）、`s_bullet.gd:6`（**`*= 0.4`**）等 20+ 处。
+- Notes / 说明: `bullet_damage_mult` 是全项目共享乘区，语义以 `+=/-=` 为主；升到裁决态时 `+= 1.0`（+100 个百分点）、退出时 `-= 1.0`，加法与顺序无关，能精确还原裁决期间新拿到的加算。**不能**用 `*= 2` 再 `/= 2`：升级界面在裁决态仍生效（`_on_round_upgrade_carry` 保留裁决态），期间拾取的道具会被乘除回滚吞掉一半加算。**生命周期**：`_reset_soft`（回合开始）不动该加成（裁决态跨回合保留）；`_reset_hard` 只清标志不减法（`reset_date()` 已把字段复位为 1，再减会变负，与 `_combo_bonus` 同款约定）。**已知限制**：`s_bullet` 是唯一用 `*= 0.4` 的道具，若在裁决态生效期间拾取，退出时按 `max(0, x-1.0)` 还原会少约 0.4；规避＝非裁决态拾取，或后续把 `s_bullet` 改加法。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-25
+
+### [UI][Input] 全屏模态遮罩只盖内容区时，KEEP 黑边里的点击会穿透到「伸出内容区」的控件
+- Evidence / 证据: `project.godot:57`（`canvas_items`，未设 aspect → KEEP）、`ui/level_select.tscn`（遮罩 `ColorRect` 原为 `(0,0,640,360)`）、`ui/level_select.gd`（`MODAL_BACKDROP_MARGIN` / `_extend_modal_backdrop`）、`scenes/main/menu_screen.tscn:2144-2156`（`SocietyCardBox` x=594，`ScrollContainer` 内容坐标 x≈586..699，比 640 内容区多出约 59px）
+- Notes / 说明: 视口只渲染 640×360（`get_visible_rect()`），比 16:9 宽的窗口两侧是未绘制的黑边；黑边里的点击会被拉伸变换映射到内容区**之外**的坐标，而 GUI 命中测试只按控件矩形判定、不看视口裁剪 → 伸出内容区的可交互控件（这里是最右侧社团卡列）会被黑边点击命中，难度页整屏遮罩因为只有 640×360 挡不住，表现为「点黑边，背后社团切了一组」。修法：全屏模态的遮罩/输入屏障必须把**命中矩形**外扩出内容区（本项目 `MODAL_BACKDROP_MARGIN=1024`，覆盖到约 7:1 比例）；只扩命中区不扩外观——视口外不会绘制，画面不变。注意这只修有遮罩的模态页：没有遮罩的页面（如裸选角页）同样会被黑边点击命中伸出内容区的控件。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-25
+
+### [UI] 切社团的异步填充必须可取消：`on_select` 是既有的代次信号
+- Evidence / 证据: `scenes/main/menu_screen.gd:271-308`（`society_card_filter` / `_society_seq`）、`scenes/main/menu_screen.gd:327-334`（`change_player_card` 先摘树再释放）、`ui/society_card.gd:33-52`（`populate_player_cards` 的 `on_select` 检查）、`ui/mod_society_base.gd:43-64`、`scenes/main/menu_screen.tscn`（`SelectPlayer/AnimationPlayer` 的 `change_player_card` 在 t=0.14s method track 调 `change_player_card()`）
+- Notes / 说明: `player_card_clear_done` 是**全局信号**，每次清卡会唤醒**所有**正在等它的 `society_card_filter` 协程；旧请求若不检查请求序号，就会和新请求各跑一遍 0.07s/张 的填充循环，同一个 `PlayerCardBox` 里混进上一社团的角色卡（表现为卡池混卡 / 重复 / 数量翻倍）。填充循环跑在卡片脚本里、mod 会覆写单参数 `populate_player_cards(box)`，所以不能给它加参数，改用卡片自己的 `on_select` 当代次信号：新社团被选中时父级先对旧卡 `out_select_card()`（同步置 false），旧循环下一轮即退。**契约**：`on_select_handle()` 必须先置 `on_select = true` 再 `emit_society_card_selected()`，否则首轮填充会被自己取消。另一个坑：`AnimationPlayer.play()` 对**正在播放的同一动画不会重置**、method track 不重放 → 清卡动画播放中（尤其过了 t=0.14 的 track 之后）再点社团会永远等不到 `player_card_clear_done`（`_society_switching` 卡死、新社团卡池不生成）；重播前需先 `stop()`，但只在重播同一条动画时 stop，避免打断 `select_player` / `out_player` 的滑入滑出。
+- Source / 来源: user + code
+- Date / 日期: 2026-10-25
+
+### [Combat] 腐化下的「满血 / 最大生命值为 1」判定必须用 `get_effective_max_hp()`，不能直接比 `max_hp`
+- Evidence / 证据: `script/Stats.gd:145-158,211-233`（`corruption` 绝对扣减 + `get_effective_max_hp()`）；`scenes/update_item/energy_supplement.gd:24-44`（`player_hp_count()` 原 `hp == max_hp`、`fatal_damage_health()` 原 `max_hp <= 1`）；`resources/buff/components/last_stand_component.gd:80-130`（新增 `_effective_max_hp()` + `on_timeout`/`check_time_start`/`check_player_hp`）；`scenes/update_item/student_council_hard_hat.gd:22-25`（半血阈值）；反例 `scenes/item/medical_kit.gd:12` 已用有效上限。
+- Notes / 说明: 腐化不改 `max_hp`，只把有效上限压成 `max_hp - corruption`，所以任何 `hp == max_hp` / `hp >= max_hp` 的满血判定在腐化 > 0 时**永不成立**：`energy_supplement` 的免死因此完全不 arm；`last_stand` 的 buff 永远无法靠回血提前结束，且 `on_timeout` 的 `hp < max_hp` 恒真 → 超时必 game over。反过来，`fatal_damage_health` 的 `max_hp <= 1` 早退在腐化到有效上限 1 时也不再成立，会让「每次致命伤害保留 1 血」变成无限触发，必须按有效上限早退。`last_stand` 组件也可能挂 `EnemyStats`（独立类、不继承 `Stats`、无 `get_effective_max_hp`），helper 需 `has_method` 回退 `max_hp`。腐化保持**绝对数值扣减**（用户裁定），加 `max_hp` 的道具是纯收益；各比例腐化来源仍在各自计算处换算成整数后再 `add_corruption`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Coop] 退房收尾协程不能用 `_session_generation` 判活：`close_connection` 会把它自己作废
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_schedule_host_left_return` / `_handle_host_left` / `_on_server_disconnected` / `close_connection` / `_reset_run_state`）；复现：host `--coop-host --coop-devbattle`、client `--coop-join=127.0.0.1 --coop-devbattle --coop-devquit`（隔离 `user://` + `mod_sdk/pack_mod_source.ps1` 打包 0.1.14 源码），主机退出后客机停在 `peer disconnected: 1` / `server disconnected`，45s 无任何输出、无 `host session closed -> return to menu`，进程常驻；加窗口跑同样结果。玩家日志同样停在 `server disconnected`（`ETN_debug2026-10-25T16.07.35.log:308-310`、`ETN_debug (1).log:39-40`）。
+- Notes / 说明: `_on_peer_disconnected(1)` 里 `_schedule_host_left_return()` 先 queue `_handle_host_left`，同一 poll 的 `_on_server_disconnected()` 又 queue `close_connection(true)`；延迟队列按序执行时 `_handle_host_left` 在 `await tree.process_frame` 处挂起，紧随其后的 `close_connection` 递增 `_session_generation`、且 `_reset_run_state` 把 `_returning_to_menu_due_to_close` 清回 false，协程恢复后 `generation != _session_generation` 直接 return → 客机不回菜单、停在已断线的战斗场景（玩家/测试表现为「崩溃/卡死」，实际是死局常驻）。修法：①新增 `_session_epoch`，只由 `host_game`/`join_game`/`create_relay_room`/`join_relay_room`/`close_session` 递增，退房协程用它判活；②`_on_server_disconnected` 在 `_returning_to_menu_due_to_close` 为真时直接 return（收尾权归 `_handle_host_left`）；③`_reset_run_state` 不再清该标志（改由新会话入口清）；④`_remote_change_scene` 客机侧补 `_flow_phase = FlowPhase.BATTLE`（dev-flow 实测客机停在 3/ALL_READY、host 已 4/BATTLE；阶段不一致会让 `is_all_ready()` 等阶段判定在客机上停在旧值）。**通用教训**：任何「延迟执行 + await」的收尾协程，判活令牌必须只由「开启新局」递增；不能用收尾动作自己也会递增的代次（`_session_generation` 被 `close_connection` 递增），否则协程在第一次 await 后就被自己弄死。验证：主机退出 → 客机 `host session closed -> return to menu` → `returned to menu: res://scenes/main/menu_screen.tscn`；`tests/run_coop_recovery_checks.py` 13 项全 PASS。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Coop] 宽限期 peer 仍在状态字典里但已不在 `get_peers()`：定向 `rpc_id` 必须先判存活
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_begin_peer_grace` 保留状态、`_cleanup_peer` 超时才清、新增 `_peer_online`）；玩家日志 `ETN_debug2026-10-25T16.20.08.log:100-121`（同一 peer 连续 11 条 `Attempt to call RPC with unknown peer ID`）。
+- Notes / 说明: 45s 宽限期内 host 会把断线 peer 的镜像/角色/归属关系都留着，但它已从 `multiplayer.get_peers()` 移除，此时任何 `rpc_id(<存储 id>, ...)` 都会被引擎判为未知 peer：只会刷屏，且对已断端毫无意义。修法：新增 `_peer_online(id)`（`_net_connected()` + `get_peers().has(id)`，本机 id 恒真），覆盖三类定向发送——补发类（`_send_existing_enemies_to_peer`/`_send_existing_summons_to_peer`/`_send_existing_medkits_to_peer`/`_send_boss_visual_states_to_peer`/`_send_orbital_state_to_peer`/`_send_field_state_to_peer`/`_send_chip_state_to_peer`）、归属类（attacker/owner_peer 的 `_remote_enemy_proc`、`_remote_summoned_melee_kb`、`_remote_summoned_upgrade`、`_send_player_buff`/`_send_summoned_buff` 的 host 分支）、播报类（`_on_host_orbital_blast` 循环、`_send_orbital_player_slow`）。注意**客机侧不能用它判其他客机**（客机 `get_peers()` 只有房主 1），所以经 host 中转的分支保持原样。**通用教训**：`MultiplayerPeer` 连接态正常 ≠ 目标 peer 还活着；只要 id 来自字典/持久归属（而不是刚收到包的 sender 或本帧 `get_peers()` 迭代），发送前一律判存活。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-25
+
+### [Boss] 乱入撤退不能 await 由状态机驱动的 animation_finished
+- Evidence / 证据: 旧 `scenes/enemies/boss/erosion_tower_group.gd:boss_intruder_escape()`（`stop_shoot()` → `play_backwards("enter_anim")` → `await tower_1.animation_player_3.animation_finished`）；`scenes/enemies/boss/erosion_tower.gd:242-252`（`idle_anim()`/`attack_anim()` 写同一个 `animation_player_3`）；`scenes/enemies/boss/erosion_tower.tscn:1048-1051`（`idle` `loop_mode=1`）；`script/EnemyStateMachine.gd:21-32`（状态机是独立子节点，`tower.set_physics_process(false)` 关不掉）；`ui/round_timer.gd:_finish_intruder_fever()`（await resolve 后才 `emit_round_end`）。
+- Notes / 说明: **现象**（user）：TM 乱入刷侵蚀之塔，60s 计时归零 → FEVER 结束后塔组撤退，撤退中打爆一柱 → 计时器停在 0、无转场、普通刷怪继续跑、回合不结束。**根因**：撤退的 `stop_shoot()` 把 `can_shoot` 置 false，下一物理帧塔状态机从 `SHOOTING` 切 `IDLE` → `idle_anim()` 把同一个 `animation_player_3` 换成循环 `idle`（`attack_anim` 同样循环）；循环动画**不发** `animation_finished` → 退场协程永挂 → `resolve_boss_intruder_timeout()` / `_finish_intruder_fever()` 永不返回 → `round_end` 永不发。触发条件只是「撤退瞬间塔在出招窗口内」，与是否打爆柱子无因果。**修法**：先 `state_machine.set_physics_process(false)` 冻结驱动源并显式 `tower.stop_shoot.emit()`，再按入场动画长度做固定时长等待（有界）；`boss_intruder_wait_death()` 改 deadline 轮询；`_finish_intruder_fever()` 加 token + 8s watchdog 兜底。**通用教训**：退场/结算流程不要 await 由 AI/状态机驱动、可能被替换成循环动画的动画信号；先冻结驱动源，再用有界等待，并为终止信号（`round_end`）准备兜底。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Boss] 乱入侵场/撤退必须用 HealthComponent.is_invincible 免疫：`set_deferred` 关形状挡不住
+- Evidence / 证据: `scenes/enemies/boss/erosion_tower_group.gd`（`_set_towers_invincible`、`boss_enter_anim`、`boss_intruder_escape`）、`scenes/enemies/boss/goliath.gd:188-215,250-283,308-346`（`idle_state`/`active_state`/`boss_enter_anim`/`_clear_enter_invincible_*`/`boss_intruder_escape`）、`script/health_component.gd:9,78,244`（`is_invincible` 在 `_take_damage_internal` 最前端拦掉一切伤害；`resolve_damage` 同步返回 0）、伤害旁路 `scenes/debuff/fire_field.gd:46-48`（直接 `hit_received.emit`）与 `script/health_component.gd:58-75`（pending extra）、既有先例 `script/boss_enemy.gd:95`（离场无敌）。
+- Notes / 说明: 入场阶段 HurtBox 已由 `active_state()` 打开（`script/entity_ENEMY.gd:150-169`），乱入路径不暂停（塔/Goliath 均如此），玩家在 3.0s/2.5s 入场内能直接打到 Boss；撤退只对碰撞形状 `set_deferred`，同帧命中、DOT/火场、pending extra、`one_hit_kill` 仍会结算。用 `HealthComponent.is_invincible` 统一免疫（同时阻断暴击/破盾/击退/策反/命中特效），入场结束按 `_dead_started/_intruder_escaping/_is_idle/hp<=0` 守卫恢复；`active_state`/`idle_state`/`update_tower` 复位防止池化残留；`network_remote_enemy` 镜像不设（客机 HP 与伤害预测由快照/host 驱动）。撤退中免疫还顺带消除了「撤退中被打死」与退场/自释放竞争。**通用教训**：演出期免伤不要只靠关碰撞形状或死亡流程早退，必须走伤害结算最前端的免疫闸门。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Boss] 乱入撤退中击杀由 `_intruder_escaping` 门统一吞掉（含 Goliath），该门 load-bearing
+- Evidence / 证据: `scenes/enemies/boss/erosion_tower_group.gd:291-297`（`boss_dead` 的 `if _intruder_escaping: return`）、`scenes/enemies/boss/goliath.gd:900-904`（`on_dead` 的 `is_idle == 1 or _intruder_escaping` 早退）、`scenes/enemies/boss/goliath.gd:1139-1140`（`_on_enemy_stats_is_dead` 只排 `on_dead`）、`scenes/enemies/boss/goliath.tscn`（`death_anim` 的 `_coin_drops` method 轨；`BossEnter`/`DeathAnim` 为 `process_mode=3` 专用播放器）、`scenes/enemies/boss/erosion_tower.tscn:641-644`（单塔 `dead` 3.5s、非循环）。
+- Notes / 说明: 复核「撤退中死亡」：**不是**本次卡死主因。单塔 `dead` 非循环、会正常结束；Goliath 退场等的是专用 ALWAYS 播放器（AI 只写 `$BodyAnim`/`$LegAnim`），没有塔那种「循环 idle 覆盖等待目标」；两处 `_intruder_escaping` 早退阻止死亡路径在退场期间 `boss_death_anim`/`_coin_drops` 自释放（否则退场 await 的对象被提前释放 → 同款永久挂起），因此该门必须保留。撤退中击杀不结算奖励是既定行为（与「撤退不结算奖励」一致）。Goliath 仍需有界等待：其 `boss_intruder_escape`/`boss_intruder_wait_death` 原本无超时，节点在 await 期间被移除（game_over 清场/切场景/未来清理路径）同样会让 `resolve` 永久挂起。**通用教训**：撤退优先的早退门与有界等待必须成对存在——只靠早退挡死亡、或只靠有界等待兜底都不够。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-25
+
+### [Coop] release 包闪退没有栈：用「事件级面包屑日志 + 内存心跳」取证
+- Evidence / 证据: 新增 `mod_sdk/coop_mod/mods/etn_coop/net/coop_trail.gd`（`user://logs/coop_trail.log`，轮转保留 3 份、单文件 256KB、≤50 行/秒、写后 flush、退出 `seal()`）；埋点位于 `coop_net.gd`（`gate_scene`/`remote_scene`/`peer_on`/`peer_off`/`server_off`/`grace`/`cleanup`/`migrate`/`hello_ok`/`close`/`teardown`/`first_round`/`spawn_remote`/`scene_ready`/`reset_sync`），`_physics_process` 每 10s 一行 `mem` 心跳。开关 `coop_settings.debug.network_trail`（默认开）。
+- Notes / 说明: **现象**：玩家/自己复现的客机闪退在 `ETN_debug.log` 里只表现为「输出戛然而止」，而导出 release 模板不含 crash handler，无法区分「原生崩溃 / 主线程卡死 / 被系统或玩家结束」。**做法**：只记**事件级**（不逐帧）关键节点并逐行 flush，崩溃时最后一行就是现场；`mem` 心跳区分「内存涨爆」与「原生崩溃」。实测一条完整链路可直接读出：`peer_off` → `server_off(flag=true)` → `cleanup` → `teardown begin` → `close(silent=true)` → `teardown transport_closed` → `transition_done` → `gate_scene(menu)` → `teardown menu=menu_screen`。**两个实现坑**：①重开日志必须 `FileAccess.READ_WRITE` + `seek_end`，用 `WRITE` 会在 `_notification` 的 EXIT_TREE/PREDELETE 二次打开时把整份现场截断（首版实测只剩 3 行）；②退出路径要 `seal()` 而不是 `close()`，否则后续任何 `mark` 会重开文件。**通用教训**：release 版取证不要指望引擎栈，自己写「事件级 + 逐行 flush + 可轮转」的面包屑，比事后让玩家复现便宜得多。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-25
+
+### [Coop] 劣化链路下的「假掉线」：心跳单次超时判定 + 超大包声明都会放大重连风暴
+- Evidence / 证据: `coop_net.gd`（`HOST_TIMEOUT_MSEC` 8000→12000、新增 `HOST_MISS_LIMIT=3`/`HOST_MISS_CHECK_MSEC=1000`、`_network_heartbeat` 连续缺失计数、`_host_miss_count` 复位点）、`coop_enet_peer.gd`（`_get_max_packet_size()` `1 << 24` → `1 << 16`）。
+- Notes / 说明: 玩家日志里 host 侧反复「连上→断开」、同一 token 换 peer id，触发条件是虚拟局域网的丢包/抖动。旧逻辑「8s 没收到房主包就拆链」会把房主主线程短暂卡顿（换关加载、boss 演出）误判成房主离开 → 客机拆链重连 → host 进 45s 宽限 → 重连迁移反复执行；`_get_max_packet_size` 声明 16MB 时超大 RPC 会直接交给 ENet 分片，丢一个分片就整包重传，可靠通道队头阻塞会把心跳一起拖住。现在：超时后按 1s 一拍累计、连续 3 次才判（约 15s 才认掉线，宽限 45s 内仍可重连），单包上限收口 64KB（视觉批量本来已按 `BULLET_BATCH_LIMIT` 分块）。**实测**：双端 test_room 空转 100s，内存 622.6MB 恒定不涨、无 `Lambda capture`/`unknown peer ID`/`SCRIPT ERROR`；`run_coop_recovery_checks.py` 13 项全 PASS。
+- Source / 来源: code + test
+- Date / 日期: 2026-10-25
+
+### [Equip] 跟随图标是链表：挂点归属过滤不能只看玩家子树（`is_ancestor_of`）
+- Evidence / 证据: 22 个角色场景各带 **1 个** `Follow`（`scenes/player/shiroko/shiroko.tscn:275` 等）、15 个 `scenes/update_item/*_icon.tscn` 各自内置 `Follow` 子节点（如 `black_ninpero_icon.tscn:52`）；`script/equip_item.gd`（`attach_follow_icon` / `_follow_owned_by` / `FOLLOW_OWNER_META`）；回归引入 `7cc6cc3`（2026-10-14 加 `is_ancestor_of` 守卫，当时仅 mint/tnt 走 helper）与 `35d28e9`（2026-10-24 把 kikyou/renge/nagusa/yukari_doll、black/red_ninpero、cherino_matryoshka 7 件改调 helper → 故障面 9/15 件），`docs/AUDIT_REFACTOR_20261024.md:22,40` 当时判断「与 mint/tnt 现行一致」；镜像侧 `mod_sdk/coop_mod/mods/etn_coop/net/coop_item_visuals.gd:89-112`（按「复刻本体的链表」实现镜像链）、`coop_net.gd:5625-5629`（镜像 Follow 移出全局组）；玩法连带 `scenes/update_item/kikyou_doll.gd:24-25`、`nagusa_doll.gd:36-37`、`renge_doll.gd:44-45`（`doll == null` 早退）。
+- Notes / 说明: **现象**（user）：跟随式道具只有第一件能生成并跟随玩家，后面再拿看不到生成。**根因**：挂点链是「玩家.Follow ← icon1.Follow ← icon2.Follow ← …」，图标挂在 `PlayerRoot` 下、其内置 Follow **不是玩家后代** → `local_player.is_ancestor_of(follow)` 恒假 → 除玩家自带的那个挂点外全部被跳过；该挂点 `follow_use=true` 后，9 件走 helper 的道具全部返回 null（无图标、无报错），依赖 `doll` 的毒环/冰环/火场同时失效。6 件仍手写循环的道具（voodoo_doll/ancient_battery/millennium_flag/flammable_explosives/puzzle_cube/peroro_kagami_mochi）不受影响，所以现场常表现为「第一件出图、之后 helper 系不出图」。**修法**：`attach_follow_icon` 只占用「玩家自身子树」或「本玩家图标链（图标带 `follow_owner` meta 且指向该玩家）」上的挂点，新建图标打 meta 续链；无 `PlayerRoot`/无可用挂点时 `push_warning`；6 件手写循环一并收敛到 helper（它们自建的图标没有 meta，不收敛就无法被后续道具续链）。**通用教训**：给「遍历全局组 + 对每个成员做副作用」加归属过滤时，别只判「是不是玩家后代」——挂点常被挂在玩家之外的容器下（图标链是典型反例）；归属判定要覆盖**所有合法宿主**（玩家子树 + 已归属的挂点链），并给失败路径留 warning，避免「静默什么都不生成」。验证：`tests/follow_chain_checks.gd`（headless）全部 15 件跟随道具依次链式挂载（玩家→icon1→…→icon15）、镜像/未消毒镜像挂点零占用、换玩家后挂到新玩家挂点、`kikyou/nagusa/renge_doll` 的 `doll` 非空；同一探针在旧守卫下 1 件即 `failures=1`（可作负向对照）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-26
+
+### [Equip] 帽子/导轨/枪口挂点也要按「玩家子树」过滤；道具释放必须回收图标并复位 `*_use`
+- Evidence / 证据: `script/equip_item.gd`（`attach_rail_icon` / `attach_hat_icon` / `attach_muzzle_icon` 的 `local_player.is_ancestor_of(marker)`；`_attached_icons` / `_exit_tree` / `_clear_attached_icons` / `_track_icon`）；4 件手写枪口道具收敛（`scenes/update_item/suppressor.gd`、`blunderbuss_muzzle.gd`、`muzzle_brake.gd`、`fuel_tank.gd`）；挂点定义 `script/hat.tscn:5`（组 `Hat`）、`script/picatinny_rail.tscn:5`（组 `Rail`）、`script/muzzle.tscn:5`（组 `Muzzle`）；玩家侧位置 `scenes/player/shiroko/shiroko.tscn:308`（Hat 在 `Graphics/AnimatedSprite2D` 下）、`:311`（Gun 在 `Graphics` 下）、`scenes/weapon/White_Fang_465/white_fang_465.tscn:107,111`（Rail/Muzzle 在武器 `Sprite2D` 下）；镜像只移出 Follow 组（`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:5625-5629`），Hat/Rail/Muzzle 仍留在全局组；`scenes/update_item/follow_icon.gd`（失效 `follow_mark` 守卫）。
+- Notes / 说明: **问题**：`attach_hat_icon` / `attach_rail_icon`（以及 4 件自写循环的枪口道具）只从全局组取第一个空闲挂点，LAN 下镜像玩家的 Hat/Rail/Muzzle 也在组里 → 本地道具可能挂到镜像身上；手写循环还缺 `break`，多个空闲挂点会把同一图标重复 `add_child`（`already has a parent`）。**为什么这里不需要 follow 那套 meta**：帽子/导轨/枪口的图标本身就是挂点的**子节点**，图标内嵌的同类挂点天然还在玩家子树内，`local_player.is_ancestor_of(marker)` 同时满足「排除镜像」与「继续续链」。**回收**：`EquipItem` 记录 `{icon, marker, field}`，`_exit_tree` 时回收图标并复位挂点的 `hat_use` / `picatinny_rail_use` / `muzzle_use` / `follow_use`——测试房重置只清 `EquipLayer` 与 `PlayerRoot` 的非 Player 节点、**保留玩家**，不复位会让玩家自带挂点永远处于已占用状态，下一轮第一件同类道具直接挂不上（玩家场景自带的 `Follow` 同理）。**注意**：链式图标嵌套（icon2 在 icon1 内嵌挂点下）意味着释放上游道具会连带释放下游图标；当前所有道具都在同一时机一起释放（重置/切场景），可接受，但后续若出现"单独移除某件道具"就需重建链。**通用教训**：给挂点组加归属过滤后必须同时回答「谁占的谁释放」——`*_use` 是玩家节点上的持久状态，只回收图标不复位标记，下一次就静默挂不上；这类"释放即失效"的状态最好跟占用者绑定生命周期，而不是散落在各道具脚本里。验证：`tests/mount_chain_checks.gd`（headless）Hat/Rail/Muzzle 各自双件链式挂载、镜像挂点零占用、释放道具后图标回收 + 4 个挂点复位 + 新道具可重新占用；`tests/follow_chain_checks.gd` 仍 `failures=0`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-10-26
+- UPDATE: 2026-10-26 已实现「释放期自愈」，上面"单项移除需重建链"的遗留已处理：`_clear_attached_icons` 倒序释放（嵌套挂点把下游图标 `reparent` 到上游宿主）+ follow 链按快照重建（`_collect_follow_chain` / `_rebuild_follow_chain`）；宿主运行时现取（`icon.get_parent()` / `follow_mark`），`marker` / `owner` 只在图标被外部提前释放（如 `reset_clear_unit` 先清 `PlayerRoot`）时兜底，且对象参数不能写 `Node` 类型（已释放实例会先于 `is_instance_valid` 抛错）。探针 `tests/mount_chain_checks.gd` 增加阶段 2/3/4（中间件移除、全量释放、先清图标再清道具），关闭自愈后该探针报 16 条 FAIL/SCRIPT ERROR 可作负向对照。来源：code + test。
+
+### [Combat] `Timer.start(t)` 会把 `t` 写回 `wait_time`：「缩短/覆盖时长」必须缓存原始值
+- Evidence / 证据: `script/player_health_component.gd`（`invincible_frame_mult/add/override`、`_cache_invincible_frame_time()`、`invincible_frame_duration()`、`_start_invincible_frame()`）；`script/player.gd:430` `_on_invincible_frame()` 与 `:445-456` `_on_invincible_frame_end()`；22 个玩家场景 `InvincibleFrame` 全部 `wait_time=0.5`（如 `scenes/player/shiroko/shiroko.tscn:353-355`）。
+- Notes / 说明: Godot 4 的 `Timer.start(time_sec)` 在 `time_sec > 0` 时先 `set_wait_time(time_sec)` 再启动，因此把 `timer.wait_time` 当作「原始时长」时，第二次调用已被上一次的缩短值污染（0.5 → 0.1 → 0.02…）。任何「按倍率/绝对覆盖缩短计时器」的接口都必须在计时器被改写**之前**缓存原始值（这里在 `PlayerHealthComponent._ready()` 缓存到 `_base_invincible_frame_time`），并让所有 `start()` 收敛到唯一入口 `_start_invincible_frame()`。`_ready()` 里不能依赖玩家父节点的 `@onready var invincible_frame`（子节点 `_ready` 先于父节点赋值），需回退 `get_parent().get_node_or_null("InvincibleFrame")`。0 秒不可由 Timer 表达（`wait_time` setter 最小 0.001），用 `MIN_IFRAME_SECONDS=0.001` 表示「无无敌帧」；不要 `timer.stop()` 后手动清 `contact_invincible`，那会漏掉 `_on_invincible_frame_end()` 里的闪白归零。验证：`tests/test_invincible_frame_override.gd`（10 项全绿）+ headless 探针（`PlayerData.invincible_frame_mult=0.2 → 组件 0.2 → wait_time 0.1`；`chip_easy_fall_buff` 经 `BuffRouter → PlayerBuffManager → PlayerData → 组件` 生效，移除后恢复 0.5）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-01
+
+### [Visual] 受击闪烁不要用固定时长动画：无敌帧时长可变时必须代码驱动 visible
+- Evidence / 证据: `script/player.gd`（`INVINCIBLE_FLASH_INTERVAL=0.075`、`_start_invincible_flash()` / `_stop_invincible_flash()` / `_update_invincible_flash()`、`_process`）；22 个玩家场景的 `Invincible frame` 动画全部 `length=0.5`，分两套轨道——11 个角色只闪 `Graphics:visible`（如 `scenes/player/shiroko/shiroko.tscn`），11 个长发角色闪 `GraphicsHalo` + `CanvasGroup` + `GraphicsGun`（如 `scenes/player/aris/aris.tscn`，`CanvasGroup` 是根子节点、`Graphics` 在其下）。
+- Notes / 说明: 旧实现在 `_on_invincible_frame()` 里 `invincible_frame_anim.play("Invincible frame")`，动画把 visible 关键帧烘焙成固定 0.5s；一旦无敌帧时长变化（`chip_easy_fall` 缩到 0.1s、未来道具延长），闪烁会拖尾/不同步；而把 0.1s 直接塞进 0.5s 动画（speed_scale=5）会得到约 35Hz 的切换，视觉上会糊成灰。正确做法是代码按**固定 0.075s 周期**切 visible、总时长读 `InvincibleFrame`，于是 0.1s 只闪一下、0.5s 与旧动画节奏一致、任意时长都能适配。闪烁节点**不要硬编码**：长发角色由 `CanvasGroup` 包身体（`Graphics` 在其下）+ 根级 `GraphicsHalo`/`GraphicsGun`，其余角色只有 `Graphics`；按 `has_node("CanvasGroup")` 选集合。`_process` 里补 `invincible_frame.time_left <= 0` 兜底恢复（跳跃/飞行/倒地不走 `tick_physics` 的收尾），否则 visible 可能停在 false 让角色短暂隐形。场景动画保留但不再播放（`_start_invincible_flash()` 里 `stop()`），22 个 tscn 零改动。验证：headless 探针在 shiroko（`Graphics`）与 aris（`CanvasGroup`/`GraphicsHalo`/`GraphicsGun`）上得到 `true → false → true`、多节点同步、停止后恢复可见、动画未播放。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-01
+
+### [Coop] 镜像受击表现必须带上拥有端的可变时长；RPC 契约变更要同时升协议与 mod 版本
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_local_iframe_duration()`、`_remote_player_hurt(peer_id, iframe_duration)`、`_server_player_hurt(iframe_duration)`、`PROTOCOL_VERSION = 7`、`MOD_VERSION = "0.1.16"`）、`mod_sdk/coop_mod/mods/etn_coop/mod.json:4`（0.1.16）、`script/player_health_component.gd:invincible_frame_duration()`；镜像为完整 `player.tscn` 实例（`coop_net.gd:spawn_remote_player`），且 `net/coop_player_proxy.gd:356-388` 只停输入/gun/state_machine/Area2D，**玩家根 `_process` 未停**。
+- Notes / 说明: 玩家伤害是**每端本地权威**（`net/coop_visual_sync.gd:_open_player_damage_hole` 给敌方视觉弹开 `enemy_bullet`(128) 层伤害洞，本地 HurtBox 本地结算），所以词条数值两端天然生效；但镜像受击表现靠 `_remote_player_hurt` 回放，旧实现固定 `timer.start()`（镜像场景默认 0.5s），一旦拥有端时长可变（`chip_easy_fall` 缩到 0.1s、未来道具/技能延长）就表现不一致。修法：拥有端算 `health_component.invincible_frame_duration()` 随受击广播，接收端 `timer.start(clampf(duration, 0.001, 5.0))`，非有限值/`<=0` 直接忽略；本体代码驱动的 visible 闪烁会自动跟随该时长。`PROTOCOL_VERSION` 与 `MOD_VERSION`（含 `mod.json`）必须在同一提交/同一次发布一起升——任一不同都会在握手阶段被拒绝（`protocol` / `mod_version`）。**通用教训**：镜像表现里凡是「拥有端可变、且镜像不参与判定」的时长/状态，都不要用镜像场景的默认值，必须随事件上报；同时注意镜像的可见性/闪烁若要跑代码驱动，依赖玩家根 `_process` 未被 proxy 禁用，若未来 proxy 停根节点 process，需要改用 proxy 驱动或保留该节点。验证：`tests/coop_hurt_duration_checks.gd`（本地、不入库，静态契约检查 `failures=0`）；`coop_net.gd` 源码 `GDScript.reload()` 编译通过。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-01
+
+### [UI] 触屏二次确认的归属区默认只看 tooltip 目标矩形：目标小于卡片时，卡片其它区域永远无法确认
+- Evidence / 证据: `ui/hover_tooltip.gd:100-102`（按下时 `_active.owns_press(event.position)` 不成立即 `dismiss()`）、`ui/hover_tooltip_binding.gd:15,81-86,128-140`（新增 `press_bounds` / `owns_press()`，默认回退 `visible_rect()`）、`ui/ability_shop_card_base.gd:10,24-38`（按卡面 `Node2D/ColorRect3` 接整卡归属区）；`ui/ability_shop_item_card.tscn:161-165`（成本条 `3..35 × 2..12`）与 `:245-250`（图标区 `EquipTextP`，`ui/ability_shop_item_card.gd:19-28` 只把它当第二个提示绑定）；对照 `ui/ability_shop_ps_card.tscn:156-161`（PS 卡 `upgrade` 本来就盖住整卡 `3..67 × 2..46`）；前提 `project.godot:215` `pointing/emulate_mouse_from_touch=false`。
+- Notes / 说明: **现象**（user）：移动端能力商店（局内升级页）的装备卡必须点顶部那条「↑ 数字」成本条才能升级，点图标只会反复弹提示，判定区域太小。**根因**：触屏确认态存在卡片 `on_touch` 上，但「这一下算不算点在本卡」由宿主按**绑定目标控件的矩形**判定；装备卡只把成本条 `Node2D/upgrade` 绑成目标，图标区是另一个 `EquipTextP` 绑定 → 第二下点图标被判为「点别处」→ `dismiss()` → `on_preview_closed` 把 `on_touch` 清回 false → 同一次释放走 `touch_button()` 又变成「首点预览」，于是永远到不了 `_attempt_purchase()`。PS 卡的 `upgrade` 面板本来就把整卡当矩形，所以同一套代码下枪卡正常、5 张装备卡不正常（用户看到的差异就是这么来的，不是两个功能）。**修法**：把「悬停/提示目标」与「确认命中区」解耦——`HoverTooltipBinding.press_bounds`（返回画布坐标 `Rect2`）+ `owns_press()`，默认不设置时行为不变；`AbilityShopCardBase` 用卡面 `Node2D/ColorRect3`（含升级页对 `Node2D/AbilityShop:scale` 的入场缩放，用 `get_global_transform_with_canvas()` 现算）作为整卡归属区，装备卡与 PS 卡统一。保留「首点预览 / 二次点按确认 / 拖动取消」语义，不改成单击即买。**通用教训**：提示目标可以很小（局部元素），确认命中区必须是用户以为的可点区域；两者默认相等会静默吃掉同卡其它区域的二次点按，且只在「目标 != 卡片」的卡片上暴露。验证：`tests/test_ui_ux_regressions.gd` 的 `_check_ability_shop_touch`（本地用例，按约定不提交）用 `push_input` 走真实 GUI 路由，改前 2 条 FAIL（二次点图标不升级 / 不能连升）而成本条 PASS，改后 8 项全 PASS；全套 UI 回归 142 项 0 失败。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-01
+
+### [Coop] 重连「解冻」不能无条件对写 `player_stop`；本机倒地态不走镜像同步通道
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`：`_freeze_local_player_for_reconnect`（旧实现 `p.player_stop = on` / `p.can_control = not on`）、`_finish_reconnect`（调 `_freeze(false)`）、`_remote_peer_rejoined`（只写 `down_peer_ids` + 调 `_remote_player_down_changed`）、`_remote_player_down_changed`（首行 `peer_id == 本机 id → return`）、`_revive_all_downed_for_upgrade` / `_complete_revive`（`rpc("_remote_revived")`）；本体 `script/player.gd:191-205`（`set_downed_state(true)` 只写 `player_stop=true`）、`:267-288`（`_unhandled_input` 受 `player_stop` 门控）、`:370-373`（`move()` 受 `player_stop` 门控）。
+- Notes / 说明: **现象**（user）：联机玩家倒地（全屏黑白 + 0 血）后断线自动重连，回来仍是 0 血黑白，但能移动/射击。**根因**：重连收尾把「掉线期间冻结」与「倒地硬停」当成同一个布尔对写，解冻时无条件 `player_stop=false`；同时 host 权威的倒地标记只同步「他人镜像」，本机永远不校正，掉线期间 host 的升级统一复活/队友救起（`_remote_revived`）又必然错过 → 两端分叉。**修法**：① 冻结/解冻改快照：`_reconnect_prev_stop/_prev_control/_prev_downed`，解冻时 `player_stop = downed_now or (prev_stop and not prev_downed)`（冻结前已倒地则只看当前倒地态，升级复活后能正常放开），并 `_ensure_motion_down_visible()` 补回黑白遮罩；② `_reconcile_local_downed_state(host_down)` 在 `_remote_peer_rejoined` 里对 `new_id == 本机 id` 生效：host down → `set_downed_state(true)` + 硬停 + 遮罩；host up 且本机仍倒地/0 血 → `_apply_revive_local(本机, 1.0)` 满血复活（分不清升级复活 1.0 与救援 0.5，取满血）；③ 重连成功刷新本地 `peer_id` meta / 本地 proxy，避免 `_gate_player_buff_apply/remove` 把本机光环 buff 转发到旧 id。**已知取舍**：断线前 down 上报（reliable）恰好未送达的极小窗口，以 host 为权威 → 重连后满血复活。**通用教训**：① 「网络断开时的临时冻结」和「玩法状态的硬停」不能共用同一个写入路径，解冻必须按状态还原而不是按事件对写；② 凡是「本机 vs 他人镜像」分流的同步函数，本机一侧一定要有独立的校正入口（`peer == self` 早退的函数不能顺手当成状态恢复）；③ 断线期间由服务端推进的状态变更（复活/结算/升级）在重连时必须按权威补同步，不能指望广播重放。验证：`tests/coop_reconnect_downed_checks.gd`（本地、不入库，静态契约 `failures=0`）；`tests/run_coop_recovery_checks.py --cases downed_rejoin rejoin3 upgrade` 全 PASS（`downed_rejoin`：重连后仍硬停/遮罩在 → host 说存活时满血复活 → host 说倒地时幂等补回）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-02
+
+### [Mod/IZZY] 动画单键隐藏 `Graphics/Gun` + 唯一程序恢复点 ⇒ 镜像回放/被打断后枪永久隐身
+- Evidence / 证据: `mods/doom_slayer_izzy/scenes/doom_slayer_izzy_izzy.tscn`（`crucible_execute_1`=`Animation_6ooj6` 的 `tracks/5`、`crucible_execute_2`=`Animation_rlvvn` 的 `tracks/6`，`Graphics/Gun:visible` 原只有 t=0 的 `false` 单键）；`mods/doom_slayer_izzy/scenes/doom_slayer_izzy_melee.gd`（旧唯一恢复点 `_end_execution()` 的 `player.gun.visible = true`，仅在 `_execute()` 协程末尾）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:4699-4701`（`_remote_player_melee` 在远端镜像 `kick_anim.play("crucible_execute_*")`，镜像没有处决逻辑）；`coop_player_proxy.gd:321-332/356-360`（proxy 只关相机/UI/输入，Kick 的 `_process` 仍在跑，镜像显示裁决剑同依赖此 `_process`）。
+- Notes / 说明: **现象**（user）：IZZY 偶发「枪械消失」。**根因**：处决动画只在 t=0 把 `Graphics/Gun:visible` 置 `false`，恢复只靠 `_end_execution()` 一次调用 → ① 联机镜像回放处决动画时镜像端永不执行恢复（其他玩家眼里 IZZY 的枪永久隐身）；② 动画被别的动画顶掉/处决协程中断时无恢复点。**实测澄清**：单键 value 轨道在动画开始时写一次、播放中不再逐帧重写（暂停期间手动置 true 不会被写回），所以「本地暂停打断」并非成因，别据此过度设计。**修法**：① 场景两条轨道补 `t=length(0.7)` 的 `true` 结束键；② `melee.gd` 新增 `GUN_HIDE_ANIMS` + `_hook_gun_guard()`（`_ready` 里连 `kick_anim.animation_finished`）与 `_sync_gun_visible()`（`_process` 每帧：只有「正在播隐藏枪的动画」才允许不可见，否则强制恢复，不依赖 `_executing`，故镜像端同样生效）。**通用教训**：① 动画里「只写一次的状态」（隐藏/显隐/scale）必须配结束键，且程序侧恢复点不能是唯一保险；② 联机镜像只回放动画，不会跑拥有端的收尾逻辑——凡是靠「动画 + 拥有端代码」共同维护的状态，镜像端都要有独立兜底（这里放在 `Kick._process` 自愈，避免跨 mod 依赖）。验证：`tests/izzy_gun_visibility_checks.gd`（本地、不入库；修复前 3 条 FAIL，修复后 `failures=0`）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-02
+
+### [Enemy] `EnemyCard.chip_tags` 的 `"melee"/"ranged"` 是词条匹配标签，不是 AI 角色
+- Evidence / 证据: `resources/enemy/enemy.gd:12`（`chip_tags`）、`scenes/manager/chip_manager.gd:472-483`（只用于 `_matches_target`）；`resources/enemy/menacing_automaton.tres`、`tester_automaton.tres`、`tester_automaton_shield.tres` 都标了 `"melee"`，但它们挂 `automaton.gd`/`tester_automaton_shield.gd`，`shoot_range` 300~450 属远程站桩射击。
+- Notes / 说明: 给「所有敌人」加走位/角色逻辑时**不要**复用 `chip_tags` 判定近战/远程——那会让 `menacing_automaton` 变成贴脸怪。AI 角色改由各脚本 `_init()` 给出默认值（`Enemy.ai_role`），既覆盖全部同类变体与 Mod 复用，又不需要改 16 个 `.tscn`。
+- Source / 来源: code
+- Date / 日期: 2026-11-04
+
+### [Enemy/Boss] Boss 的 `time_count()` 会调 `super`，基类 tick 改动必须按角色短路
+- Evidence / 证据: `scenes/enemies/boss/goliath.gd:361-364`（`super.time_count()` 后按 `move_mode` 重写 `direction`）、`scenes/enemies/boss/erosion_tower.gd:84-85`（同样 `super.time_count()`）；`goliath.gd:1`、`erosion_tower.gd:1` 都是 `extends Enemy`；`goliath.gd:188-202` 的 `idle_state/active_state` 也调 `super`。
+- Notes / 说明: 在 `Enemy.time_count()` 里加钩子会**实际作用到 Boss**（不是只影响杂兵）。钩子必须 `ai_role == MELEE` 才改写 `direction`，Boss 恒为 `NONE`；并且只放 Boss 时 `EnemyAI` 不应建场。`EnemyPart` 是 `Node2D`、塔组根也是 `Node2D`，天然不进这套逻辑。
+- Source / 来源: code
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 导航场用等权 BFS 即可；边界必须等 `MapBounds` 的 `walls`
+- Evidence / 证据: `script/map_chunks.gd:162-213`（可行走格由 `MapBounds.get_walkable_polygon()` 内缩 `TERRAIN_INSET_PX=8` 后逐点判定）、`main.tscn:76`（`tile_shape=1` 等距、`tile_size=64×32`）；实测 `MapChunks.get_all_cells().size() == 729`（`tests/ai_probe.gd`，本地不入库）。
+- Notes / 说明: 等距瓦片四邻接的世界间距恒等 ≈35.8px，所以 729 格用 `Array` FIFO 的等权 BFS 就够（2600 次松弛 ≈0.3–1ms），不需要优先队列/`AStarGrid2D`。但**首帧** `MapBounds` 的 4 条墙射线可能还没就绪，此时 `get_boundary_source() != "walls"`、hull 会退化成 `SpawnMap` 兜底（比真实可走区小一圈），必须「不建场、下次重试」，否则场会永久建小。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 障碍格不能用逐格物理查询：会把 Boss/敌人/玩家自己标成障碍
+- Evidence / 证据: `script/props/prop_wall_body.gd:9-14`（障碍碰撞体 `collision_layer = 256`(层9 wall)，`block_bullets` 时 `|=2`，`collision_mask = 0`）；`scenes/enemies/sweeper.tscn:162-163`（敌人根 `layer=8`）、玩家 `layer=1`、`enemy_part=11/1024`。
+- Notes / 说明: 若用 `intersect_point` 逐格扫，Boss（`CharacterBody2D`，体积极大）与正在格子上的敌人/玩家都会被算成障碍，场会瞬间被自己堵死。正确做法：建拓扑时遍历 `StaticBody2D` 且 `collision_layer & 256`，取子 `CollisionShape2D` 的世界 AABB 外扩 28px 标记覆盖格——只认静态墙体，零逐格物理查询。
+- Source / 来源: code
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 冲撞：sweeper 根系只与墙碰撞，收尾必须唯一，撞墙即结束
+- Evidence / 证据: `scenes/enemies/sweeper.tscn:162-163`（`layer=8 / mask=256`）、`mystic_sweeper.tscn:178-179` 与 `enhanced/modded`（`mask=258` = 墙 256 + 子弹墙 2，**不含玩家层 1 / 敌人层 4**）；`scenes/enemies/sweeper.gd`（`get_next_state` 里 `move_mode != 0` 时一直走 `match`，而 `move_mode` 只在收尾那一处清零）。
+- Notes / 说明: ① 因为只与墙碰撞，冲撞中 `get_slide_collision_count() > 0` 只可能是墙/障碍，「撞到墙就结束」不需要按碰撞体类型筛选；② 收尾必须走**同一个** `_end_charge(cd)`（清 `can_charge/move_mode/charge_time/charge_dir` 并停 `AnimationPlayer`），漏清 `move_mode` 会永久卡在 `CHARGING`；③ 结束时要同时清 `charge_time/charge_dir`，否则状态机重评前的 3 tick 仍以 3× 速度冲；④ 发起前只判定一次通路（`ai_charge_path_clear`），失败给 1 秒重试，不要逐帧重判。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 难度参数注入放 `spawn_anim` 且 `idle_state()` 必须清空；阻挡注册要按来源计数
+- Evidence / 证据: `script/spawn_anim.gd:87-155`（`spawn_enemy_body` 是普通波次/测试房/作弊菜单共用入口）、`script/entity_ENEMY.gd:idle_state()`、`script/enemy_nav_field.gd`（`add_block/remove_block` 用 `_block_sources` + `_block_counts` 引用计数）。
+- Notes / 说明: 敌人是池化的，难度 profile 必须在**每次生成**时注入、在 `idle_state()` 清空，否则上一局的难度参数会被带进下一局；反之若注入点放在 `_ready` 或别处，池化复用就不会刷新。阻挡同理：多词条重叠时若只 `erase` 不解引用计数，先结束的那个词条会把共同格子解锁，导致仍在生效的障碍被 AI 无视。客机镜像会 `active_state()` 但不走 `spawn_anim`，天然拿不到 profile，再加 `has_meta("network_remote_enemy")` 早退即可零开销。
+- Source / 来源: code
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 包围手感：侧向权重不能是常数，方位不能各敌随机；距离带的方向别写反
+- Evidence / 证据: `script/entity_ENEMY.gd`（`_melee_band_weight()` 的 `near_gate` / `far_gate`、`_melee_steer()` 的 `flow.rotated(turn * weight)`）、`script/enemy_ai.gd`（`_assign_melee_slots()`、`_nearest_slot_error()`、`_mean_bearing()`、`predict_anchor()`）、`tests/ai_probe.gd` 的 `_run_formation_checks()`。
+- Notes / 说明: 一期实现里 `weight = encircle * smoothstep(engage*0.6, engage*1.6, dist)` 是**越远越大且恒定**，于是远处敌人也全程斜着走 → 手感「呆、来得慢」。正确形状是「远 → 只做最小散开（`far_spread`），环带 → 全力占位，贴脸 → 归零」，即 `max(encircle * near_gate * far_gate, far_spread * (1-far_gate))`。**两个 gate 的方向极易写反**：写成 `1 - smoothstep(engage, ring*0.9, dist)` 会让环带权重恒为 0（探针的 `w_ring`/`w_close` 断言就是守这个）。方位同理：用实例 id 奇偶各敌随机会东倒西歪，必须在 5Hz 求解里集中算「均匀槽位」再下发，且分配要用「去最近空槽角距升序」的贪心（同角距按距离定序）——先到先挑会让总位移变大、来回换位。另：`Dictionary.get(key)` 在缺失时返回 **null**，用 `var g: Dictionary = dict.get(k)` 会直接运行时报 `assign Nil to Dictionary`，必须写成 `var g = dict.get(k)` 再判空。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 「留空 = 关闭」是危险默认：功能型系统留空必须回退到安全基线
+- Evidence / 证据: `resources/level/normal.tres`（原无 `enemy_ai`）、`script/spawn_anim.gd`（`_resolve_ai_profile()` 原来 `level.enemy_ai` 为空即返回 null）、`script/entity_ENEMY.gd`（`ai_steer()` 原来 `if not has_field and ai_profile == null: return base_dir`）、`apply_soft_collision()`（接触推挤间距 ≈27px）。
+- Notes / 说明: **现象**（user）：实机截图中敌人沿竖直方向排成一列、彼此间距约 27px。**根因不是 AI 逻辑错，而是 AI 根本没开**：`normal.tres` 没有 `enemy_ai` → `spawn_anim` 注入 `null` → `ai_steer()` 早退 → 全员同向直冲 + 碰撞挤成队列。**识别特征**：队列间距等于碰撞半径而不是排斥半径（88px），说明连 `_ai_separation` 都没跑，可直接判定为「AI 未启用」。**修法**：① `normal.tres` 挂上 `resources/enemy_ai/normal.tres`；② `spawn_anim` 增加 `DEFAULT_AI_PROFILE` 兜底，`level.enemy_ai == null` 或 `current_level == null` 时回退基线，只有 Boss / 测试房 / 路线型才返回 null；③ 去掉 `ai_steer()` 里「无 profile 无场就原样返回」的早退，改为始终施加一次基础扇开（`FAN_BASE`），任何漏网场景都不会出现完美直线；④ `Game.dev_mode` 下每回合打印一次 `[ETNAI] level=… profile=…`。**通用教训**：可选配置的默认语义要按「功能是否应该存在」来选——难度档位一类的东西留空应回退基线（`null` 只保留给「明确不该有」的实体），否则新难度/Mod 关卡/调试入口都会静默退化成没有功能，而玩家只会描述成「敌人很傻」，难以从表现反推是配置没接上。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 只旋转场方向不会让人「停在包围半径上」；近零向量不能归一化
+- Evidence / 证据: `script/entity_ENEMY.gd`（`_steer_intent()` 的 `dir = flow*radial + flow.orthogonal()*…*weight`、`if dir.length_squared() < 0.0004: return Vector2.ZERO`）、`tests/ai_probe.gd` 的径向驻留三连断言（`R*1.4` 向内 / `R*0.6` 向外 / 正好 `R` 不继续贴）。
+- Notes / 说明: 一期用 `dir = flow.rotated(turn * weight)` 实现「包围」，但**径向分量恒朝玩家**——环只是走位曲线，敌人最终仍会贴成一团，看起来就是「围了但没停」。要真正驻留必须显式给径向符号：`radial = clampf((dist-R)/(R*0.35), -1, 1)`，门外向内、门内向外、正好在半径上为 0。**第二个坑**：`radial≈0` 且方位已对齐时合成结果是近零向量，此时 `normalized()` 会把浮点噪声放大成任意方向（实测被「前方阻挡」回退成了反向，表现为站在包围圈上却往外跑）。修法是长度阈值以下**直接返回零向量**（交给 `move()` 减速停下），且不要回退成 `flow`（那会继续贴上去）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 密度场分散的两个必踩坑：自身 splat 污染邻格、后压让队伍越走越慢
+- Evidence / 证据: `script/enemy_ai.gd`（`_build_density()` 的 1/0.45/0.2 核、`_self_kernel()`、`_apply_density_push()` 的 `DENSITY_BACKPRESSURE = 0.35`）、`tests/ai_probe.gd` 的「挤在一起有推力 / 单独一只无推力」断言。
+- Notes / 说明: ① 把每只敌人 splat 到自身格 + 邻格后，若采样邻格时**不扣掉自己的份额**，单独一只也会被自己推开（实测「单独一只不应有密度推力」直接 FAIL）；必须按邻居方向减 `0.45`（四邻）/`0.2`（对角）。② 直接用密度梯度做排斥会变成**后压**：人群在前方时把后排往后推，队伍整体减速但依然挤。做法是把合力按「朝目标方向」拆开——横向全保留、朝目标分量保留、背离目标只留 35%。③ 一字排开时密度梯度几乎全是径向（被抑制后不足以分道），仍需「正前方排队」的对称破缺（左右按实例奇偶各半），否则又是一条线。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 远程若共用一个 standoff 半径，视觉上就是「一圈摆拍」
+- Evidence / 证据: `script/enemy_ai.gd`（`_assign_ranged_slots()` 的方位槽 + `_jitter_of()` 半径抖动 + `_has_line_of_sight()` → `INTENT_REPOS`）、`script/entity_ENEMY.gd`（`AIIntent` 的 `HOLD/KITE/REPOS/CHASE` 径向规则）。
+- Notes / 说明: 原实现所有远程用同一个 `standoff = lerp(back, shoot, ratio)`，于是它们永远停在一个完美同心圆上、还常常挤在同一侧，看起来极不自然。远程需要和近战一样有**方位槽**（`clamp(n,1,8)` 均分）与**半径抖动**（按实例 id 稳定，0.85~1.15），并夹在 `[back+12, shoot*0.95]` 内避免站到贴脸位。另外「走 A」只在有视线时成立：被障碍挡住就该 `REPOS` 换位（目标角偏移 ±50°，符号取稳定的 `_ai_strafe_sign`），否则会对着墙原地横移。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 包围环不能直接当极坐标目标点：玩家靠边时会大面积出界，敌人就去顶墙
+- Evidence / 证据: `script/enemy_ai.gd`（`_fit_slot()` 的收缩循环、`SLOT_WALL_MARGIN=24`、`_invalidate_slot()`）、`script/map_bounds.gd:169-200`（`nearest_inside` + `_poly_for_radius` 的 4px 分桶腐蚀缓存）、`tests/ai_probe.gd` 的 `_run_wall_checks()`（场地中心 / 贴边两种场景的槽点合法性断言）。
+- Notes / 说明: **现象**（user）：敌人数量多起来后大量敌人贴着墙挤。**根因**：环带半径随人数增长（`max(ring, n*28/TAU)`，40 只≈178px），而槽位只下发 `(角度, 半径)`、从未校验该点是否在场内；玩家靠边时环的大半圈落在场地外，被分到那些角度的敌人径向与切向都指向墙，`move_and_slide` 只能让它们沿墙蹭。**修法**：新增 `_fit_slot()` 逐级收缩半径（0.8/步、上限 12 步），接受条件必须同时满足「离内壁 ≥24px」「不在阻挡格」「相对目标可达」，收不下去就 `_ai_slot_valid=false` 退回 `flow`。两个细节：① `MapBounds.is_inside_walkable()` 判的是**墙内壁**，不含本体半径，必须用 `nearest_inside(point, 24) == point` 来留余量，否则收缩出来的"合法点"身体仍插墙；② 半径也必须 `lerp` 平滑，只平滑角度会让收缩档位（142→91）跳变。**已知取舍**：在 90° 角落，物理上只能站进约 1/4 平面，会有一半槽位判不可用（探针实测 `radii={104}`、`invalid=4`），这些敌人退回 `flow` 直接贴身——比顶墙好，若要更平整需做「自由弧重排」。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 对称多方向探针在「完全被包围」时会相互抵消：出界的实体永远出不来
+- Evidence / 证据: `script/enemy_ai.gd`（`_apply_wall_push()` 的 `if EnemyNavField.is_solid(position)` 分支，直接取 `MapBounds.nearest_inside(position, 24) - position`）、`tests/ai_probe.gd` 的「出界敌人应被推回场内」断言。
+- Notes / 说明: 离墙力用 8 方向探针累加反向力，在正常贴墙时有效；但当实体被击退出界、或卡在障碍格中心时，**8 个方向的探针全是 solid**，正负两两抵消 → 合力≈0 → 离墙力为 0，实体永久卡死。必须先判自身格：`is_solid(position)` 为真则直接朝 `nearest_inside` 走（权重放大到 2.0）。**通用教训**：任何"多方向采样求合力"的势场都要有「采样点自身非法」的兜底分支，否则最需要逃生的那种情况恰好得到零向量。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [UI] CanvasLayer 的 visible 会连带隐藏子节点：叠加层不能挂在「会被关掉的菜单」下
+- Evidence / 证据: `ui/cheat_menu.gd`（`close_menu()` 里 `self.visible = false`；`_get_ai_overlay()` 把叠加层挂到 `get_parent()` 而不是自己）、`ui/ai_debug_overlay.gd`（`layer=90`、`process_mode=PROCESS_MODE_ALWAYS`）、`tests/ai_probe.gd` 的 `_run_overlay_checks()`。
+- Notes / 说明: 想把调试叠加层做进开发者控制台时，直觉是把它当成菜单的子节点；但 `cheat_menu` 关闭时执行 `self.visible = false`，而 CanvasLayer 的可见性会**递归隐藏全部子节点**——结果是「一关菜单叠加层就没了」，恰好破坏了「关掉菜单才能正常看战斗」的用法。正确做法：叠加层挂到 `get_parent()`（战斗场景根），由菜单**懒创建**并只保存引用，关闭只 `set_enabled(false)`。另外两点：① 叠加层必须 `process_mode = PROCESS_MODE_ALWAYS`，否则菜单打开时 `get_tree().paused = true` 会让它停止刷新；② `layer` 要低于 F3 性能面板（100），否则图例会盖住性能数字。**绘制侧可测**：`CanvasItem.draw` 信号 + 运行时创建的 `Control` 可以让脚本自己持有绘制目标，但 `_draw` 不能在绘制流程外调用，所以取数（`build_snapshot()`）与绘制（`_on_draw()`）必须分离，测试只断言前者，再用一帧 `process_frame` 让引擎真正跑一次绘制（`draw_passes` 计数器可验证确实执行过）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] "散开"类势场必须单向：允许反向分量 + 满强度归一化 = 散得开但不接近
+- Evidence / 证据: `script/enemy_ai.gd`（`DENSITY_BACKPRESSURE=0.0`、`DENSITY_MAG_REF=2.5`、`_apply_density_push()` 里 `push = lateral + toward*max(radial,0)*0`）、`script/entity_ENEMY.gd`（`_steer_intent()` 里近战 `CHASE` 径向恒 `+1`、`CUTOFF` 的径向 `clamp(..., 0, 1)`）、`tests/ai_probe.gd` 的 `_run_press_intercept_checks()`。
+- Notes / 说明: **现象**（user）：密度场让敌人向外散开、不接近玩家。**根因是两件事叠加**：① 后压系数 0.35 保留了「背离玩家」的径向分量，人群越挤、后排越被往外推；② 推力被 `normalized()` 成单位长度，哪怕只有一只同伴在 60px 外，也产生满强度（`separation_strength` 0.28~0.45）的横向分量，把前进方向拧偏 16~24°。**修法**：背离目标的分量直接丢弃（系数 0），幅度按拥挤度软饱和（`|push|/2.5`）。**更一般的教训**：任何「把同类推开」的势场，如果既不禁止反向分量、又不做幅度衰减，最终都会表现为「散得开但不推进」——玩家的直观描述通常是「AI 在发呆 / 不追我」，而不是「排斥太强」。另外，靠「停在某个半径上」制造包围感是错的：正确做法是分角色（一部分贴身压迫、一部分前插到预判落点），并让两组的径向分量都**不为负**。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 全员径向压向同一点 + 横向力无预算 + 槽位按下标分配 = 包围退化成追尾队列
+- Evidence / 证据: `script/enemy_ai.gd`（`LATERAL_CAP=0.6`、`RING_SPACING=34`、`RING_SLOT_SIZE=32`、`_assign_melee_slots()` 的「前排/同心环」与 `members.sort_custom(按 bearing)`、`_apply_slot()` 的 `minf(lerpf(...), radius)`）、`script/entity_ENEMY.gd`（`_steer_intent()` 的横向封顶与「失效槽不再 `return flow`」）、`tests/ai_probe.gd` 的「队列状排列也应被铺开到整圈 / 40 只应出现多层 / 极密人群仍偏向玩家 / 槽位失效不应退化成纯 flow」。
+- Notes / 说明: **现象**（user，截图）：`candidates=89` 时近战聚成一条竖直长队，间距等于碰撞半径。**四个叠加原因**：① 横向力没有预算——切向 ≤0.75 + 密度 ≤0.45 + 反排队 ≤0.45，合计最大 1.65 > 径向 1.0，归一化后净方向被横向主导，整群侧滑打转；② 槽位按 `press_list[i]` 的**数组下标**分配（`PoolManager` 注册顺序），与位置无关，等于随机指方位，`min(|turn|/max_turn,1)` 又把它饱和成恒定侧推；③ 73 人同时径向 +1 压同一个点，只能沿到达方向排成队列；④ 槽点站不住时直接 `return flow`，失去全部方位信息，全员跟随同一条导航流向——89 人时靠墙槽位大量失效，这一条被成倍放大。**修法**：横向合力封顶 0.6；按方位角排序后同序分配（队列会被铺成整圈）；近战拆成「前排贴脸 ≤6 + 同心环（容量 `floor(TAU*R/32)`，人多自动扩圈）+ 前插」三层；失效槽只置 `valid=false`、仍按保留方位塑形。**识别特征**：队形沿玩家移动轴、间距=碰撞半径、`CHASE` 人数≈全部近战。**通用教训**：包围不能靠"所有人朝同一个点走 + 排斥力自然分开"，人数一多就必须显式分层（每层有独立半径与容量），否则任何排斥力都会被"全员径向"压成一条线。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 槽位只会向内收缩 + 失效即压流 = 玩家在场地角落时全员挤进轴线
+- Evidence / 证据: `script/enemy_ai.gd`（`_fit_slot()` 的「先收缩再外扩」双段搜索、`_slot_ok()`、`_free_arc()`、`_assign_queue_push()` 的 `_ai_queue_pressure`、`_assign_melee_slots()` 第 7b 步用 `arc_span` 算容量与角度）、`script/entity_ENEMY.gd`（`_steer_intent()` 里 RING 的 `radial *= 1-QUEUE_DAMP*pressure`）、`tests/ai_probe.gd` 的 `_run_corner_checks()`。
+- Notes / 说明: **现象**（user，截图）：玩家待在菱形场地**下半区**时，`RING 62 / CHASE 10` 全部挤在场地竖轴附近，形成一条竖直窄带，后排"不靠近"。**根因**：① `_fit_slot` 只会把半径**向下收缩**——玩家靠近顶点时，朝外的方位永远无解，整圈环带大量判失败；② 失效槽的降级是"径向=1 + 沿 flow 压上"，于是这几十只全部沿导航流向汇入楔形轴线；③ 角度按**整圈 360°** 分配，不管该方向能不能站，白白制造失效槽；④ 环带没有队列纪律，后排一直死推，视觉上就是"挤成一坨互相顶"。**修法**：`_fit_slot` 改成"原半径 → 向内收缩 → 向外增长"双段搜索（`SLOT_MAX_RADIUS=420`）；新增 `_free_arc()` 求最长连续可站立弧，环带的角度与容量都按这段弧来；`_ai_queue_pressure` 只对 RING 衰减径向（前排与前插不衰减）。**验证**：把玩家放到菱形下顶点上方 40px、40 只近战 → 槽点全合法、失效 ≤10%、覆盖弧 <270° 且空档朝场外、≥3 档半径。**通用教训**：任何"目标点搜索"如果只允许单向调整（只收缩/只外扩），在几何受限区域一定会大面积失败，而大面积失败又会被"降级策略"放大成完全不同的行为；另外**验收必须覆盖场地角落**，开阔地永远测不出这类问题。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 角色分配只看距离会选错人：贴脸但被卡住的敌人抢走前排/前插名额
+- Evidence / 证据: `script/enemy_ai.gd`（`_enemy_velocity()`、`_score_intercept()`、`_score_front()`、`ROLE_HYSTERESIS/CLOSING_REF/ETA_REF/RANGED_DANGER_SPEED`、`_assign_melee_slots()` 第 5/7 步改按分数选人）、`tests/ai_probe.gd` 的 `_run_role_score_checks()`。
+- Notes / 说明: 九期之前前排=离玩家最近的 N 个、前插=离预判点最近的 N 个，**完全不看速度**。问题在于"距离近"不等于"能干活"：一个被挤在人堆里、`velocity≈0` 的敌人会被选中当前排/前插，结果它既贴不上去也堵不到位。改法：用 `velocity`（`move_and_slide` 之后的实际速度）参与评分——前排分 = `0.6×1/(1+d/ring) + 0.4×clamp(接近速度/140)`，前插分 = `0.55×1/(1+ETA/2s) + 0.45×朝向对齐`，并给当前角色 `+0.15` 留任加成防抖。两个细节：① 位置项**不要硬截断**（`1-d/(2ring)` 在远处恒为 0，会让远处敌人只剩速度项可比），要用 `1/(1+d/ring)` 这种平滑衰减；② 速度抖动大（碰撞会让 `velocity` 突变），所以位置项权重给到 0.6、速度项 0.4，再加滞回。**通用教训**：凡是"从一群单位里挑几个担任角色"的分配，判据至少要同时包含**空间位置**与**运动趋势**；只有位置的分配在拥挤场景下会系统性地挑到"卡住的那批"。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 等距格子的 4 邻接流向场没有正方向分量：敌人上下方会左右摇摆
+- Evidence / 证据: `script/enemy_nav_field.gd`（`NEIGHBORS4` 四个格偏移 + `flow[i] = normalize(_world[best] - _world[i])`）、`script/enemy_ai.gd`（`_has_line_of_sight` 驱动的 `_ai_flow_direct`、`_smooth_field_flow()`、`TANGENT_DEADZONE`）、`script/entity_ENEMY.gd`（`ai_steer()` 里 `_ai_flow_direct ? toward : _smooth_field_flow(...)`、`_steer_intent()` 的切向死区）、`tests/ai_probe.gd` 的 `_run_sway_checks()`。
+- Notes / 说明: **现象**（user）：敌人在玩家正上方/正下方时左右摇摆。**根因**：等距瓦片 `64×32` 下 4 邻接的世界偏移只有 `(±32,±16)`，所以流向场的取值只有 `(±0.894,±0.447)` 四个对角方向，**没有正上/正下**。敌人在玩家正上/正下时，`toward` 与格轴成 45°，两条对角线的 BFS 距离对称，跨格时选中的对角线会翻面 → 左右摆；斜向敌人因为 `toward` 本身就接近某个对角方向，所以看不出来。更糟的是摆动会让"相对锚点的方位差"变号，`signf(turn)` 翻面使切向力反向，与摆动形成正反馈。**修法**：① 直线可走就别用场（`_ai_flow_direct`，开阔地这一条就够了）；② 被挡时用两点采样平均（当前点 + 沿目标方向 26px）让锯齿抵消；③ 切向加 3° 死区。**识别特征**：只有正上/正下/正左/正右摆、斜向正常 → 一定是格流锯齿，不要试图用调 `max_turn_deg`、加方向平滑或加大排斥来压，那只会把摆动换成延迟。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] `time_count()` 覆写不调 `super` 会静默丢掉脱困递减与策反结算
+- Evidence / 证据: `scenes/enemies/tester_automaton_shield.gd:67`、`scenes/enemies/enemy_tank.gd:129` 的完整覆写；基类 `script/entity_ENEMY.gd:625` 尾部的 `_ai_unstuck_ticks -= 1` 与 `_convert_tick()`；连线在 `script/entity_ENEMY.gd:212`（`GameEvents.global_time_count.connect(time_count)`）；对照组 `automaton.gd:61`/`sweeper.gd:36`/`goliath.gd:361` 都调了 `super.time_count()`。
+- Notes / 说明: `GameEvents.global_time_count` 直接连的是对象上的 `time_count`，子类一旦定义同名方法就**整体覆盖**基类实现。基类里除了闪白/击退，还顺手做两件很容易被忘掉的事：① `_ai_unstuck_ticks` 递减 —— 不递减的话 `EnemyAI._update_stuck()` 一旦置 8 就永不归零，该单位会**永久侧移**；② `_convert_tick()` —— 策反进度结算，不调就**永远无法策反**。`tester_automaton_shield` / `enemy_tank` 都属于后者，属于长期存在的隐性 bug。**注意不能简单改成调 `super.time_count()`**：那会执行两遍 `flash_time`/`knockback_time` 递减（一个 tick 减两次），正确做法是在覆写末尾手动补这两行。**通用教训**：这个仓库大量系统用 `GameEvents.global_time_count.connect(time_count)`，任何 `time_count` 覆写都要检查基类尾巴上有没有"顺手做的事"；加新敌人脚本时优先写 `super.time_count()` + 自身增量，而不是完整复制。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 「不在候选集里」的敌人其 `_ai_*` 会冻结，重新入集前必须清掉
+- Evidence / 证据: `script/enemy_ai.gd` 的 `_is_candidate()`（`faction == PLAYER_SIDE` 直接 false）与 `debug_candidates()`；`script/entity_ENEMY.gd` 的 `_on_revert()`、`apply_network_conversion()` 解除分支、`_reset_ai_runtime()`、`idle_state()`；`tests/ai_probe.gd` 的 `_run_convert_checks()`。
+- Notes / 说明: 策反（`faction = PLAYER_SIDE`）期间敌人被排除在 `EnemyAI._candidates` 之外，于是求解器**不再为它写任何 `_ai_*` 字段**——`_ai_intent`、`_ai_anchor`、`_ai_slot_angle/_ai_slot_valid/_ai_target_radius`、三种推力、`_ai_flow_direct` 全部冻结在策反前的最后一帧。解除策反后到下一次 5Hz 求解之间有最多 200ms，`ai_steer()` 会拿这些过期值做形塑：旧 `_ai_anchor` 可能是几秒前的玩家位置，旧意图可能还是 `CUTOFF`，表现为"刚变回来时愣一下、围着旧点转"。**修法**：解除时调 `_reset_ai_runtime()` 把运行时状态清空（`idle_state()` 复用同一个函数），清空后的首帧恰好是安全兜底——`_ai_intent == NONE` 直接走纯 `flow`，`_ai_anchor == ZERO` 会回退到 `predict_anchor`。**通用教训**：凡是"某个实体在某些状态下不参与某个系统"的设计，都要在**重新参与**的那一刻清掉该系统留给它的缓存，否则读到的就是历史值；并且给缓存留一个"未初始化"哨兵（这里是 `ZERO`）比留"上一次的值"安全得多。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 名额要设"保底"：三层会被前排+前插吃光，人少时环带直接为 0
+- Evidence / 证据: `script/enemy_ai.gd` `_assign_melee_slots()` 的三层保底（`count >= 6` 时 `intercept ≤ count-2`、`attack ≤ count-1-intercept`）、`resources/enemy_ai/{insane,torment}.tres`、`tests/ai_probe.gd` 的 `_run_full_form_checks()`。
+- Notes / 说明: `attack_slots`（前排贴脸）与 `intercept_ratio/cutoff_*`（前插围堵）各自独立算人数，**两者相加可能把 n 吃满**：旧 TORMENT 在 n=8 时是 `前排 5 / 前插 3 / 环带 0` —— 三层里的"包围环"直接消失，看起来像"完全体只有两层"。修法是加**结构性保底**：`count >= 6` 时强制 `intercept ≤ count-2`、`attack ≤ count-1-intercept`，保证三层各至少 1 个（n=6 → 3/2/1，n=8 → 4/3/1）。**通用教训**：多角色配额系统里，每个角色各自 `clamp` 是不够的，必须再加一条"总和不超预算 + 每个角色保底"的约束；另外 `attack_slots` 这类名字极易被误解成"围堵人数"，文档里要写清"它只管前排"。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-04
+
+### [Enemy/AI] 性能必须先测：静态估算把最贵的一项低估了 10 倍
+- Evidence / 证据: `tests/ai_probe.gd` 的 `_run_perf_checks()`（本地、不入库）实测 n=89：`solve_now` 8324µs，其中 `_apply_wall_push` **2005µs**、反排队 1836µs、槽位分配 4897µs（**含反排队**）。优化后 3239µs。涉及 `script/enemy_ai.gd` 的 `_apply_wall_push()` / `_assign_queue_push()` / `_slot_ok()` / `_sorted_indices()`、`script/enemy_nav_field.gd` 的 `_clearance` / `_near_solid` / `cell_*`。
+- Notes / 说明: 直觉会以为"O(n²) 反排队 + 排序"是大头，实际**最大单项是每敌 8~16 次墙探针**（`is_solid` ≈1µs，89 只 × 12 ≈ 1ms）。四条可复用结论：① `world_to_cell` / `is_solid` / `nearest_inside` 都是 ~1µs 的引擎调用，**能预计算成按格数组就别逐次调**（`_clearance`、`_near_solid`、`_margin_ok`）；② 同一函数里对同一个点反复换格是纯浪费（`_slot_ok` 原来 3 次）；③ 计时口径要看清——`_assign_melee_slots` 的计时**包含**它内部调用的 `_assign_queue_push`，否则会重复计算、误判热点；④ "排序键预计算 + 手写归并排序（不走 Callable）"只省了 ~150µs（`sort_custom` 没想象中贵），而"墙探针快速放行"一改就省 1.8ms。**每次只改一项并复测**，否则无法归因。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Enemy/AI] Godot 4 的 `get()`/动态派发很便宜，别为它重构：真正的成本是 ~1µs 的引擎调用次数
+- Evidence / 证据: `script/enemy_ai.gd`（`_candidates: Array[Enemy]` + `_ctx_pos/_ctx_vel/_ctx_intent` 快照、`_is_candidate/_resolve_target` 直接字段、`predict_anchor` 位置精确缓存）、`script/enemy_nav_field.gd`（`epoch`）、`script/entity_ENEMY.gd`（`_ai_flow_*` 记忆化）；基准 `tests/ai_probe.gd::_run_perf_checks()`：3239µs → 3173µs（**-2%**），`ai_steer` 8.00µs 不变。
+- Notes / 说明: 把 89 只敌人的逐敌 `get()`/`global_position`/`set()` 全部换成类型化直接字段 + 打包数组快照后，总耗时只降 2%——**`Object.get()`/属性访问在 Godot 4 里是 ~0.1µs 量级**，不是瓶颈。真正的成本结构是：`world_to_cell` / `is_solid` / `nearest_inside` 各 **~1µs**，`_slot_ok` 每次最少 1 次换格、`_fit_slot` 89 次、密度 8 次、墙探针被放行后 0 次；再加上 GDScript 本身的算术体积（89 只 × 每人上百次浮点运算）。**结论**：① 优化优先"减少引擎调用次数"（预计算表、缓存、放行门），而不是"减少动态派发"；② 减法比换写法有用——本次真正的收益来自"墙探针放行"（-1.8ms）这种**跳过整段工作**的改动；③ 到了 3ms 量级后，剩下的只能靠**减少参与量**（人数上限/降频/静止跳过）或换语言（GDExtension），继续抠写法收益 <5%。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Enemy/AI] 每敌成本降不下去时，用「战术分层人数上限」把尖峰与人数解耦
+- Evidence / 证据: `script/enemy_ai.gd` 的 `TACTICAL_LIMIT = 60`（2026-11-18 起是 L0 基线，实际上限由 `tactical_limit()` 按性能档位给出 60/44/30）与 `_trim_group()`、`script/entity_ENEMY.gd` 的 `_ai_tactical`；`tests/ai_probe.gd::_run_perf_checks()` 实测 n=40/89/150 → 1411/2677/3652µs，其中 slots+queue（战术部分）在 89 与 150 时分别是 1192+354 / 1212+366（**基本不变**）。
+- Notes / 说明: 当一个 AI 系统的单次求解成本主要由「~1µs 的引擎调用 × 每敌次数 × 人数」决定时，继续抠写法收益 <5%（见上一条），真正的杠杆是**限制参与量**。做法是按目标分组、只保留最近 K 只进入战术层（角色/槽位/反排队），其余清空意图退回纯场流——`_steer_intent()` 对 `INTENT_NONE` 已经直接返回 `flow`，所以"降级"是零成本的既有路径，不需要新分支。两个必须做对的细节：① 被裁掉的敌人要**主动清** `_ai_intent/_ai_slot_valid/_ai_flow_direct`，否则会带着上一轮的意图和陈旧的直线判定继续被塑形；② 上限按**目标**而非全局计（联机两个玩家各一份；L0 各 60，性能自适应可降到 44/30），否则一个玩家会把另一个的份额吃光。⚠️ 该上限只约束战术层，`_collect`/密度/离墙仍随人数线性增长——要彻底封顶得连 `_candidates` 一起裁，代价是远处敌人失去离墙逃生。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05（2026-11-18 更新：上限改为性能驱动的动态值）
+
+### [Enemy/AI] 自适应 AI 预算用「档位 + 滞回 + 确认时间」，且先削上限再拉间隔
+- Evidence / 证据: `script/enemy_ai.gd`（`QUALITY_*` 常量、`_evaluate_quality()`、`tactical_limit()`、`solve_interval_ms()`、`decision_stale_ms()`）、`scenes/manager/PoolManager.gd` 的 `get_fps_ema()`、`script/entity_ENEMY.gd`（`_ai_decision_ms` 过期判定、`_ai_stuck_since_ms`）、`tests/ai_probe.gd::_run_adaptive_checks()`。
+- Notes / 说明: ① 单帧 FPS/耗时不能直接当输入：AI 降频会反过来抬帧率，直接反馈会「降→恢复→升→再掉」。必须用滞回（50/55、38/45、6/4.5ms、9/7.5ms）+ 升档 1.2s / 退档 3s 确认 + 一次只退一档。② 杠杆顺序：先削**参与量**（战术层 cap，slots/queue 成本随它近似线性下降），再拉**间隔**（降总量，但槽位延迟 ×3 相）。实测 n=89：L0 5343µs → L2 3910µs（约 -27%）；该机比二十期记录慢约 2×，只看相对值。③ 降频会连带改变依赖「求解次数」的语义：`_update_stuck()` 的「4 次求解」必须改墙钟（否则脱困 1.44s→3.6s），决策过期阈值在 L0 必须保持 2000ms（逐值不变）、降频后按 `max(2000, 4×间隔)` 放大（无场 L2=2560ms、壁垒场 L2=4000ms；槽位周期 1.92s、壁垒场 3s，否则会被 2000ms 误判过期、频繁退回简单追踪）。④ 采样要放在求解门控**之前**，否则降频后永远读不到恢复信号；空闲 5s 回 L0，避免把上一回合的瞬时降档带进下一回合。⑤ 自测必须在 headless 用注入信号（`perf_override`）+ 直接调 `_evaluate_quality(t, …)`，不要依赖真实帧率或 sleep。⑥ `fps<=0`（headless/未知）按健康处理，否则无渲染环境会永远停在最低档。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-18
+
+### [Enemy/AI] 给敌人加 AI 状态前先问"客机要不要"：镜像不模拟 AI，两个拦截点缺一不可
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_enemy_proxy.gd`（`network_remote_enemy` meta、`disable_mirror_ai()`）、`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_send_enemy_snapshot()` 打包 `pos/vel/hp/state/converted/gauge`）、`script/enemy_ai.gd` 的 `_is_candidate()`、`script/entity_ENEMY.gd` 的 `ai_active()` 与 `ai_steer()` 顺序、`tests/ai_probe.gd` 的 `_run_coop_mirror_checks()`。
+- Notes / 说明: 本项目是 **host 权威 + 客户端镜像快照插值**。镜像节点的判据是 `has_meta("network_remote_enemy")`，必须同时保持两个拦截点：① `EnemyAI._is_candidate()` 直接排除（否则镜像会占前排/环带/前插名额、被 splat 进密度场、被算进角色评分）；② `Enemy.ai_active()` 让 `ai_steer()` 在**调用 `ensure_solved()` 之前**返回 `base_dir`（否则客户端会自己跑求解）。缺任何一个都会变成"客户端也跑 AI"——表现是位置抖动、双份决策、甚至两边敌人走位不一致。反过来，**任何新的 `_ai_*` 运行时字段都不要加进快照**：镜像不模拟，同步过去只会覆盖出双份真相。当前快照只带 `pos/vel/hp/state/converted/gauge`，这是刻意的。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-04
+
+### [Coop/Relay] 建房/入房有四段独立时钟；服务端先超时只会给客机一条无原因的 `STATE_CLOSED`
+- Evidence / 证据: `mod_sdk/coop_mod/server/relay_server.py:40-53`（4 个超时常量，均读环境变量）、`:612`（HTTP 头读取）、`:680-691`（读循环剩余时间 + `except asyncio.TimeoutError` 打 `[ADMIT] timeout`）、`:473-475`（`join_room` 接受时记 `peer.joined_at`）、`:501`（`client_ready` → 准入）；客户端 `mod_sdk/coop_mod/mods/etn_coop/net/coop_relay_peer.gd:11-12`（两个 30 s 常量）、`:84-91`（`STATE_CLOSED` 只报 "Relay connection failed"）；`tests/test_relay_limits.py` 的 `RelayTimeoutConfig` / `RelayAdmissionDeadline`。
+- Notes / 说明: ①「读 HTTP Upgrade 头」的 10 s 从 TCP accept 后起算（DNS/TCP 时间不计入），可它一旦先到点，客户端侧只看得到 `STATE_CLOSED → "Relay connection failed"`，完全看不出是服务端提前掐断——2026-10-11 把客户端握手放宽到 30 s 时漏了这里，2026-11-05 才统一到 30 s。原则：**服务端任何握手超时必须 ≥ 客户端同段预算**，否则报错信息会退化成一个没有任何线索的 disconnect。②`join_prepared → client_ready` 原本没有专属时限：`join_room` 接受后 `peer.room` 已非空，`JOIN_TIMEOUT_SEC` 立刻失效，只剩 20 s 无数据兜底；而服务端每 5 s 发 PING、客户端自动回 PONG 会刷新 `last_seen`，所以「TCP 活着但不推流程」的客机永远回收不掉，pending 又计入房间容量 → 别人看到 `Room full`。现在用独立 `ADMIT_TIMEOUT_SEC` 从 `join_room` 接受起算，`client_ready` 到达（`admitted=True`）后失效。③这类到点在实现上是 `asyncio.wait_for` 抛 `TimeoutError` 结束的，会落进通用 `except Exception`，必须单独 `except asyncio.TimeoutError` 才能留下可分辨的日志，否则日志里只有一条 `[DISCONNECT]`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-05
+
+
+### [Combat] `damage_taken` 的数值含过杀，表现回放也会发它 —— 统计类消费者必须自己选口径
+- Evidence / 证据: `script/health_component.gd:161-168`（先算 `overkill_damage`，再 `stats.hp = max(0, hp - final_damage)`，最后 `damage_taken.emit(final_damage, ...)`）；`script/health_component.gd:50-56`（`play_hit_feedback` 也 `damage_taken.emit`，但不扣血）；`scenes/enemies/dps_count.gd`（沙袋 DPS 表按原值累计）
+- Notes / 说明: 挂在该信号上的统计（DPS 表/伤害计量/连击计数）拿到的不是「实际扣血」：目标只剩 35 血时一发 99999 记 99999（沙袋 `is_test_target=true` 且 0 血仍放行，几乎每发都是过杀）。要「构筑输出」就直接累加（沙袋 DPS 的选择），要「有效输出」必须自己用命中前的 `stats.hp` 夹一次。另：联机客机命中表现回放走 `play_hit_feedback` → 同一信号，本地计量会把它计入（与飘字一致）；做玩法结算的监听者不能假设「发信号 = 真掉血」。
+- Source / 来源: code
+- Date / 日期: 2026-11-05
+
+### [Godot/2D] Y-sort 会递归展平 `sort_y` 子树，TileMapLayer 可与玩家/敌人交错
+- Evidence / 证据: `main.tscn` 的 `YSort`/`PlayerRoot`/`FieldModRoot` 均 `y_sort_enabled=true`；Godot `renderer_canvas_cull.cpp::_collect_ysort_children` 在 `child_items[i]->sort_y` 为真时递归展平；`tile_map_layer.cpp` 在 y-sort 模式下按 `map_to_local().y + tile_y_sort_origin + y_sort_origin` 建每格 quadrant。
+- Notes / 说明: 挂在 `YSort` 下、自身开 `y_sort_enabled` 的 `TileMapLayer` 不需要退回“每格一个 Sprite2D”也能和角色/敌人前后遮挡；`TileData` 的每 tile `y_sort_origin` 决定排序点，`0` = 按格中心、`16` = 按底边。`barricade_tileset.tres` 按现有 Wall 标准用 `0`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/TileMapLayer] 独立 layer 的 cell body 归属于 layer 节点，`BulletWall` 组可直接被子弹命中
+- Evidence / 证据: `scenes/bullet/enemy_bullet.gd:52-58`（`body_entered` + `is_in_group("BulletWall")`）、`script/player_bullet.gd:177-190`（RayCast collider 同组检查）、`scenes/field_mods/barricade.gd::_build_overlay`；引擎 `tile_map_layer.cpp::_physics_update_cell` 的 `body_attach_object_instance_id(body, tile_map_node ? tile_map_node->get_instance_id() : get_instance_id())`。
+- Notes / 说明: 独立 `TileMapLayer`（不是旧 `TileMap` 子层）的物理 body instance id 就是 layer 节点自身，所以 `add_to_group("BulletWall")` 对玩家 RayCast 与敌人 Area2D 都生效。层必须同时含 `bullet_wall(2)` 与 `wall(256)`（本项目用 `collision_layer=258`）；只给 2 会挡不住角色，只给 256 会挡不住子弹。`EnemyNavField` 的自动障碍扫描现在认两类：`StaticBody2D`，以及 **`NavObstacle` 组**的 TileMapLayer/TileMap used cells；独立 TileMapLayer 加入 `NavObstacle` 后无需 `add_block`，cells 变化后 `invalidate()` 即可。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/TileSet] 64×32 等距 tile 用 `texture_region_size=(64,32)+size_in_atlas=(1,2)` 得到 64×64 绘制区域
+- Evidence / 证据: `scenes/main/main.tscn` 的 `TileSet_5duvi`/`TileSet_1vifn`（`texture_region_size=Vector2i(64,32)`、`0:0/size_in_atlas=Vector2i(1,2)`、`texture_origin=(0,16)`）；Godot `tile_set.cpp::TileSetAtlasSource::get_tile_texture_region()`：`region_size = texture_region_size * size_in_atlas`。
+- Notes / 说明: 新墙体优先复用该标准：`tile_size=(64,32)`、`tile_shape=1`、每 tile 1×2、`texture_origin=(0,16)`、碰撞菱形 `(0,16),(-32,0),(0,-16),(32,0)`。`tile_wall_1.png`（256×64、4 个 64×64 变体）按 4 列 × 2 行放置为 `0:0`/`1:0`/`2:0`/`3:0`；不要再自算 13 之类的 origin（现有素材按现有标准画，`16` 即可）。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-05
+
+### [Map/Bounds] 阻挡词条必须在 `MapBounds.get_boundary_source()=="walls"` 之后生成墙体
+- Evidence / 证据: `script/map_bounds.gd:19,325-344`（从 `CenterPosition` 向 ±x/±y 射线，mask=256 取 `FloorWall` 内壁）；`script/map_bounds.gd:35-48`（只有 `first_round_add` 会 invalidate，正常局内不重建）；`scenes/field_mods/field_mod_effect.gd` 的 `_await_bounds_ready()`；`scenes/field_mods/barricade.gd::on_start()` 的 walls 门控。
+- Notes / 说明: 若在兜底 `spawnmap` 阶段就把 layer 258 的墙放下，之后 `MapBounds` 重试射线时可能先命中新墙，把“可行走菱形”缩到墙内侧，触发每秒一次的误拉回。用 `FieldModEffect` 的基类会先等 walls；自建效果也必须显式门控，且不要用 SpawnMap 兜底 hull 生成阻挡物。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [GDScript/FieldMods] 无类型 Array 不能直接赋给 `Array[MapChunk]`；连通性过滤在玩家种子无效时会静默跳过
+- Evidence / 证据: `scenes/field_mods/terrain_field_effect.gd:59`（本轮由 `chunks = _filter_connected_chunks(chunks)` 改为 `chunks.assign(...)`）、`:215-244`（`_reachable_cells()` 以玩家格为 BFS 种子，种子无效时返回空基线，`_filter_connected_chunks()` 直接返回源块）。
+- Notes / 说明: GDScript 4.7 实测把 `_filter_connected_chunks()` 返回的无类型 `Array` 直接赋给 `Array[MapChunk]` 会在运行时抛 `Trying to assign an array of type "Array" to a variable of type "Array[MapChunk]"`，打断场地词条；必须用 `Array.assign()` 复制。另：任何调用 `TerrainFieldEffect` 的阻挡词条都要在 `on_start()` 先确认玩家在当前 `all_cells` 内，否则连通性过滤会静默失效，可能把玩家/刷怪口围死。
+- Source / 来源: test + code
+- Date / 日期: 2026-11-05
+
+### [Tool/Godot] 运行期保存 `.tscn` 模板用 `PackedScene.pack` + `ResourceSaver.save`，只在编辑器运行时可写 `res://`
+- Evidence / 证据: `scenes/field_mods/barricade_template_editor.gd` 的 `_save_to()`（Node2D 根 + `ObstacleMapTemplate` 脚本 + `Core`/`Optional` 复制层 → `PackedScene.pack` → `ResourceSaver.save`）；`scenes/field_mods/barricade_templates/default.tscn` 即由该工具写出。
+- Notes / 说明: 工具是开发工具，不是 EditorPlugin；用 F6 在编辑器里运行，`res://` 可写。导出后的游戏 `res://` 只读，不能保存模板。目录创建要用 `ProjectSettings.globalize_path()` 转原生路径再 `DirAccess.make_dir_recursive_absolute()`；直接传 `res://...` 会报 `Could not create directory: 'res://scenes'`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Map/Editor] 主地图中心是 `BattleRoom (704,448)`，模板红边界/参考图都要用它
+- Evidence / 证据: `scenes/main/main.tscn` 的 `BattleRoom` Marker2D `position=(704,448)`；`BackLayer/MapTest2` Sprite2D `position=(704,450)`、`rotation=-0.453786`、`scale=2.48`、`skew=-0.663225`；`scenes/field_mods/barricade_template_editor.tscn` 的红色菱形 `[(704,16),(1568,448),(704,880),(-160,448)]`。
+- Notes / 说明: 地图不是以原点为中心；模板编辑器如果按 (0,0) 画红边界会整体错位。`MapChunks` 的 cell 坐标与 `main.tscn` 的 `YSort` 同系；模板的 Core/Optional 层保持原点，不要给节点加位移。地图背景是旋转/斜切的 Sprite2D，不是等距 TileMap，所以模板工具必须复制它的 transform 才能“所见即所得”。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Map/Barricade] 整图模板的随机浮动只做减法；加法随机必须配连通性修复
+- Evidence / 证据: `scenes/field_mods/barricade.gd` 的 `_pick_terrain_chunks()`（`Optional` 按 `optional_keep_chance` 只保留/移除）、`_carve_out()`（只移除玩家/中心/portal/敌人/召唤物/预留格上的墙）、`_ensure_connectivity()` / `_find_wall_bridge()`（从玩家格 BFS 自由格；不可达区沿墙格最短路径拆开并 warning）。
+- Notes / 说明: 只移除墙不会产生新的封闭区；随机加墙可能把区域围死，必须每次生成后做自由格连通性检查。连通性修复在墙格图上 BFS 找“不可达自由区 → 已可达区”的最短拆墙路径，比逐块丢弃整图模板更细。模板目录扫描要“编辑器优先 `DirAccess`（能立刻看到刚保存的文件），导出回退 `ResourceLoader.list_directory`”；`_` 开头的模板文件跳过。实测：合成 4 格环包住 1 格自由格 → 修掉 1 格后全图 706/706 可达。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/TileMapLayer] 离树读模板 cells 可行；模板实例用 `free()`，隐藏挂载兜底
+- Evidence / 证据: `scenes/field_mods/barricade.gd` 的 `_read_template_layers()`；模板场景根 `ObstacleMapTemplate` + `Core`/`Optional`；`PackedScene.instantiate()` 后不加入树即可 `get_used_cells()`/`get_cell_atlas_coords()`。
+- Notes / 说明: 模板只是数据源，Core/Optional 的 `collision_enabled=false`；离树读不到时（防御分支）挂到隐藏 `Node2D` 下再读，然后 `queue_free()`；正常路径直接 `free()`。不要在模板层上挂碰撞/可见的 Reference 到运行时（工具里的参考图不写进模板文件）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/2D] Y-sort 链上不能有非 y-sort 中间节点，否则整棵子树按该节点 y 排序
+- Evidence / 证据: `scenes/field_mods/barricade.tscn`（根 `Barricade` 现在 `y_sort_enabled=true`，子层 `ObstacleWall` 也开）；`scenes/field_mods/barricade.gd::_build_overlay()`；运行时把 `BarricadeEffect` 根临时设 `y_sort_enabled=true` 后，玩家在墙后时墙能遮住玩家腿部（截图对比）。
+- Notes / 说明: 层级是 `YSort → FieldModRoot → FieldMod_chip_barricade（BarricadeEffect）→ ObstacleWall（TileMapLayer）`。之前效果根 `y_sort_enabled=false`，Godot 的 y-sort 遇到非 y-sort 中间节点会把整棵墙体子树当成一个节点（按效果根 y≈0 排序），结果墙体永远在玩家后面、玩家永远盖住墙。**修复 = 从 YSort 到具体 TileMapLayer/Sprite 的每一级中间节点都开 y_sort_enabled**；墙层 `y_sort_origin=-3` 让排序点落在视觉底边中心（tile base 中心在格子中心 -3）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/TileSet] 碰撞多边形相对格子中心；`texture_origin` 的偏移必须在多边形上补偿
+- Evidence / 证据: `scenes/field_mods/barricade_tileset.tres` 的 4 个 tile 从 `PackedVector2Array(0,16,-32,0,0,-16,32,0)` 改为 `PackedVector2Array(0,0,-32,-16,0,-32,32,-16)`；`barricade_tileset.tres` 的 `texture_origin=(0,16)`；TileSet 编辑器的白点图对应 texture `(32,16),(0,32),(32,48),(64,32)`，换算到格子中心即新 points。
+- Notes / 说明: TileSet 编辑器里多边形看起来是相对**贴图区域中心**画的；运行时 body 原点在**格子中心**，而贴图又被 `texture_origin` 上移。`texture_origin=16` 时，编辑器预览与运行时碰撞差 16px；要让碰撞对齐贴图中心，必须把多边形整体上移 16。四个变体必须同步改，否则同一墙不同视觉变体碰撞位置不同。墙体视觉/碰撞仍共用 `ObstacleWall` 层，物理层 `258`。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-05
+
+### [Godot/TileMapLayer] `BulletWall` 组必须挂在 TileMapLayer 节点上；效果根上的组不会被子弹 body 命中
+- Evidence / 证据: `scenes/field_mods/barricade.tscn` 的 `ObstacleWall` 节点 `groups=["BulletWall"]`；`scenes/field_mods/barricade.gd::_build_overlay()` 对场景层做防御性补组；实测 `shiroko_bullet.tscn`（`player_bullet.gd` RayCast mask=2）与 `enemy_bullet.tscn`（Area2D mask=2050）撞墙 `is_idle` 均 0→1，`ObstacleWall.is_in_group("BulletWall")` 为真。
+- Notes / 说明: 独立 TileMapLayer 的每个 cell 物理 body instance id 绑定 layer 节点；子弹检查的是 body 的组，所以组要挂在 `ObstacleWall`，不是 `BarricadeEffect` 根。场景里直接写 `groups=["BulletWall"]` 比运行时临时 `add_to_group` 更容易检查；代码仍保留补组防御。模板工具的 `CoreEdit`/`OptionalEdit` 是 `collision_enabled=false` 的数据层，不需要也不应挂这个组。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/工具] Random 模板层是“必放 + 随机外观”，不要和 Optional 的“随机存在”混用
+
+SUPERSEDED: 2026-11-06 用户澄清 Random 是墙体贴图随机，本质仍是 Core 一类；不是独立放置层/第三模式，见下方新条目。
+- Evidence / 证据: `scenes/field_mods/barricade_template_editor.gd`（`PaintMode.RANDOM`、`_paint_at_hovered()` 强制 variant 0、`_save_to()` 写 `Random` 层）；`scenes/field_mods/barricade.gd::_pick_terrain_chunks()`（Random 优先于 Optional 加入 `wall_set`）。
+- Notes / 说明: Core = 必放固定外观；Optional = 按 `optional_keep_chance` 随机存在、固定外观；Random = 必定生成、运行时每格随机外观。同一格手工重叠时优先级 Core > Random > Optional；工具绘制会从另外两层擦除，正常不会重叠。
+- Source / 来源: code
+- Date / 日期: 2026-11-05
+
+### [Godot/工具] Random 模板格统一存 variant 0，绿色 tint 只是编辑器标识
+
+SUPERSEDED: 2026-11-06 改为 Core/Optional 内的 source 1 随机贴图标记，不是独立 Random 层，见下方新条目。
+- Evidence / 证据: `barricade_template_editor.gd::_copy_layer()` 把 atlas.x 夹到 0..3 后写 variant 0；`_save_to()` 给 `Random` 层 `modulate=Color(0.55,1,0.65,0.85)`；`barricade.gd::_build_overlay()` 对 `_random_variant_cells` 调 `_pick_variant()`（默认 `variant_weights=0.7/0.1/0.1/0.1`）。
+- Notes / 说明: 模板文件不记录随机结果；Random 格的外观完全由运行时 RNG/`variant_weights` 决定，所以同一模板重开回合会变化。要四种等概率就把 `variant_weights` 改成 `[1,1,1,1]`；绿色 tint 不会进入战斗渲染，只用于工具/模板场景里区分“随机”。
+- Source / 来源: code
+- Date / 日期: 2026-11-05
+
+### [Godot/工具] 删除模板用 DirAccess.remove_absolute，失败回退到目录 remove；删除当前模板要清空编辑区
+- Evidence / 证据: `barricade_template_editor.gd::_delete_path()`；实测工具保存 `probe_random.tscn` 后 `_load_path()` 计数恢复、`_delete_path()` 返回后 `FileAccess.file_exists=false`、当前模板被清成 New（`Core 0 / Optional 0 / 随机贴图 0`）。
+- Notes / 说明: 编辑器内运行工具时 `res://` 可写；`DirAccess.remove_absolute(ProjectSettings.globalize_path(path))` 正常，失败再 `DirAccess.open(TEMPLATE_DIR).remove(file)`。导出游戏不能写 `res://`，该工具是编辑器开发工具。删除非当前模板保留当前编辑内容；删除当前模板必须 `_new_template()`，避免继续保存到已删路径。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-05
+
+### [Godot/工具] 模板工具预览层也要 Y-Sort；只修战斗墙层不够
+- Evidence / 证据: `scenes/field_mods/barricade_template_editor.tscn` 的 `World` 与 `CoreEdit`/`OptionalEdit` 现在都 `y_sort_enabled=true`、`y_sort_origin=-3`；`barricade_template_editor.gd::_setup_editor_y_sort()` 在 `_ready()` 里防御性再设一次。用户截图（红边界 + 绿色随机贴图方块）里前方墙不遮挡后方墙，是工具预览层没有 y-sort，不是战斗表现。
+- Notes / 说明: 战斗的 `ObstacleWall` 已经在上一轮修好，但模板工具的编辑层默认 `y_sort_enabled=false`，墙块按绘制顺序画；Core/Optional 两层还要父节点 `World` 也开 y-sort，才能跨层正确交错。排查“墙不遮挡墙”时先看红边界/绿色 tint，确认是编辑器预览还是战斗；两者要分别设置，不能只修一边。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-05
+
+### [Godot/工具] Random 是 Core/Optional 的随机贴图标记，不是独立放置层
+- Evidence / 证据: `scenes/field_mods/barricade_tileset.tres` 新增 source 1（`tile_wall_random.png`，第一墙体改绿色）；`barricade_template_editor.gd` 调色板第 5 项 `RANDOM_VARIANT=4`，绘制时 `set_cell(cell, RANDOM_SOURCE_ID=1, (0,0))`；`barricade.gd::_read_layer_cells()` 读 source 1 返回 `-1`，`_pick_terrain_chunks()` 只把该格加入 `_random_variant_cells`，`_build_overlay()` 用 `variant_weights` 随机 0~3。
+- Notes / 说明: 放置语义完全由 Core/Optional 决定：Core 必放、Optional 按概率保留；“随机贴图”只影响外观，不改变是否生成。模板 Core/Optional 里 source 0 是固定变体（atlas 0~3），source 1 是随机贴图标记；工具里 5 个调色板选项（4 变体 + 绿色随机）。旧版独立 `Random` 层只作兼容：效果按 Core 类必放随机贴图处理，工具加载时迁移到 Core source 1，保存后不再写该层。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] EnemyNavField 可直接从 NavObstacle TileMapLayer 生成阻挡场
+- Evidence / 证据: `script/enemy_nav_field.gd` 的 `_scan_static_obstacles()`/`_mark_obstacle_tilemap()`/`has_obstacle_tilemaps()`；`scenes/field_mods/barricade.tscn` 的 `ObstacleWall` 组 `["BulletWall","NavObstacle"]`；`scenes/field_mods/terrain_field_effect.gd` 的 `nav_use_obstacle_tilemap` 跳过 `add_block` 并在 `_build_overlay()` 后 invalidate。
+- Notes / 说明: 运行时障碍 tilemap 的 used cells 经 `map_to_local`/`to_global` 映射到 `MapChunks` 格，写入 `_solid_auto`；`has_blocks()` 包含 `has_obstacle_tilemaps()`，所以只有 tilemap 源、没有手动 `add_block` 时 AI 也会建场。cells 改变后必须 `invalidate()`，否则场缓存旧墙；`on_stop()` 先移出 `NavObstacle` 组再释放层，避免 `queue_free` 延迟期间重建扫到旧墙。身体安全用 `is_cell_body_safe`/`nearest_body_safe_point`（8 邻域无阻挡才算安全），刷怪/贴墙槽位/卡墙逃逸共用。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] 模板工具所见 ≠ 实机：建墙先做避让减法，Optional 再随机删
+- Evidence / 证据: `scenes/field_mods/barricade.gd:208`（`_pick_terrain_chunks` 分层 Core/Optional）、`barricade.gd:406`（`_build_carve_ctx`：player 64 / portal cells+96 / 敌人 96 / 召唤物 80 / 预留格）、`barricade.gd:43`（`connectivity_scope=RANDOM_ONLY`）；`scenes/field_mods/barricade_layout.gd:32`（`carve_out`）。
+- Notes / 说明: 实机最终墙 = Core − 避让 − Boss 出场清墙 + 按 `optional_keep_chance` 保留的 Optional（再被随机墙连通回收）。编辑器以前只提供红边界/网格，所以“满环”在实机必然缺墙。模板工具新增实机避让圈、`PreviewEdit` 与页脚预计数量；调模板时先看页脚的“实机预计”。
+- Source / 来源: code + user + test
+- Date / 日期: 2026-11-06
+
+### [Map/Nav] 寻路场用主地图 TileMap 的格子（菱形），不是世界坐标正方形格
+- Evidence / 证据: `script/map_chunks.gd::ensure_ready()/get_all_cells()`（`map.get_used_cells()` + `map.local_to_map`/`map_to_local`，格子即主地图 TileMap 的 cell）；`script/enemy_nav_field.gd:53-57`（`NEIGHBORS8` + `DIAGONAL_COST`）、`:777-786`（`_diagonal_ok` 要求两侧正交格都可通行）、`:788-847`（`_rebuild_flow` 用 NEIGHBORS8 建流场）；`script/map_chunk_grid.gd:86-90`（4×4 只是按格坐标分块，块内仍是 TileMap 格）。
+- Notes / 说明: 寻路场的格子来自 64×32 等距 TileMap，视觉上是菱形；索引空间是方格坐标，但邻接是 tile 的 cell 邻接，不是另建的世界正方形网格。AI flow 用 8 邻域（直 1、对角 √2），对角步要求两侧正交格可通行，因此**可达连通块与 4 邻接完全等价**；8 邻域只改变流向/路径长度，不会让“4 邻接断开、8 邻接连通”的区域变成可走。壁垒模板的 4 邻接连通判定用的就是同一套 `MapChunks` 格坐标，和寻路场的连通块一致。`MapChunkGrid` 的 4×4 分块是索引空间的分块（选块/刷怪用），不是移动图的格。调试 overlay 只在小方块标记/箭头上画，不代表底层是正方形格。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] 可通行 = 实心墙不可通行 + 可行走格 4 邻接连通（2026-11-06 用户裁定）
+- Evidence / 证据: `scenes/field_mods/barricade_layout.gd`（`bfs_reachable` 4 邻接、`repair_optional_connectivity`）、`scenes/field_mods/barricade.gd`（`connectivity_scope=RANDOM_ONLY` 分支）。
+- Notes / 说明: **模板连通判定不使用 body-safe / clearance / 8 邻域 / 窄缝 3×3 扩宽**。solid 墙格不可通行；其余可行走格只按 4 邻接判断。Core 是作者基线（只读）；Core 自身不可达的区域（大块实心墙围住）视为不可通行，只进编辑器“信息”。只有 Optional（随机墙）把 Core 原本可走的区域隔断时才回收（拆 Optional 桥，拆不动则本轮 Optional 全丢），Core 不拆、不整图回退。1 格缺口按格连通可通过。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] body-safe 用 16px clearance，不是 8 邻域；整图回退是误判
+- Evidence / 证据: `script/enemy_nav_field.gd:107,316`（AI 侧 clearance 主判据）；旧壁垒曾用 8 邻域近似。
+- Notes / 说明: 这是 AI 侧 body-safe 的判据（一格宽通道约 32px，窄缝 <16px 挡住）。**模板连通判定已按用户裁定改为“可行走格 4 邻接连通”，不再使用该 clearance**；不要再把 AI body-safe 与模板可通行混为一谈。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-06
+- SUPERSEDED: 2026-11-06 模板判定不再使用 body-safe/clearance，见上条“可通行 = 可行走格 4 邻接连通”。
+
+### [Map/Barricade] Core 只作基线、Optional 才回收（RANDOM_ONLY）
+- Evidence / 证据: `scenes/field_mods/barricade_layout.gd`（`repair_optional_connectivity`：Core 基线只读，Optional 拆桥/本轮全丢）、`scenes/field_mods/barricade.gd`（RANDOM_ONLY 分支）。
+- Notes / 说明: 作者负责 Core 连通；运行时只保护 Core 基线下原本可达的**可行走格**（4 邻接）。Core 自身不可达只作信息，不拆、不整图回退。`connectivity_scope=ALL` 保留纯格连通的可拆 Core 兼容路径。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] Boss 中心保护延后到 Boss 出现；玩家起点 64
+- Evidence / 证据: `scenes/field_mods/barricade.gd:870`（boss 事件连接）、`barricade.gd:903`（`_clear_walls_in_radius`）、`barricade.gd:965`（`on_stop`）；`scenes/field_mods/barricade.tscn`（`avoid_player_start_radius=64`、`connectivity_scope=0`、`defer_boss_avoidance=true`）。
+- Notes / 说明: 建墙时只清玩家 64 / portal / 敌人 / 召唤物 / 预留格；中心 240 改为 `on_start` 扫描现有 `BOSS` + `boss_encounter_started` 计划位置 + `boss_joined` 实际位置再清。玩家碰撞半径约 12~16，最近的 ±y/斜墙格心 32~36px，64 足够清掉贴身墙；±x 的 64px 墙保留也有约 32px 余量。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-06
+
+### [Godot/Tween] 效果 stop 后立刻 queue_free，淡出必须挂父节点 ghost
+- Evidence / 证据: `scenes/manager/field_mod_manager.gd`（`_remove_entry` 调 `stop()` 后立刻 `effect.queue_free()`）、`scenes/field_mods/barricade.gd:941`（`_spawn_fade_ghost`）、`barricade.gd:965`（`on_stop` 捕获 cells/variants，`super.on_stop()` 前隐藏主层，ghost 挂 `get_parent()`）。
+- Notes / 说明: 直接在 `on_stop()` 里 `await` tween 会被效果的 `queue_free` 连带释放；用 `collision_enabled=false`、不挂 `BulletWall`/`NavObstacle` 的临时 `TileMapLayer` 挂到父节点（`FieldModRoot`，y-sort 正确）做视觉淡出。主层碰撞/导航立即更新，Boss 清墙不会被淡出延迟。
+- Source / 来源: code
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] 当前 6 个模板实测 Core 数量与新策略
+- Evidence / 证据: 真实 `main.tscn` + 6 个模板复算（player 64 / portal cells+96 / 中心延后 / 无敌人/召唤物/预留格）。
+- Notes / 说明: `dark_forest_1` 184→120；`dark_forest_2` 499→355（Core 自身不可达区域只作信息，不处理）；`dark_forest_3` 144→108；`dark_forest_4` 288→226；`dark_forest_5` 125→77；`room_1` 236→236。Optional 全保留时由 Optional 桥回收；运行时当前 `keep=0` 不生成。表中不含 Boss 登场后的 240 清除。
+- Source / 来源: test
+- Date / 日期: 2026-11-06
+
+### [Map/Barricade] EnemyNavField 菱形常量与 tileset 碰撞多边形差 8px（AI 侧，待确认）
+- Evidence / 证据: `script/enemy_nav_field.gd` 的本地菱形常量 `(0,0),(-32,-16),(0,-32),(32,-16)` 与 `scenes/field_mods/barricade_tileset.tres` 的 `(0,8),(-32,-8),(0,-24),(32,-8)`。
+- Notes / 说明: 这是 **AI 侧** body-safe 的遗留 8px 偏差；模板连通判定已改为纯格连通，不再引用它。是否把 AI 的 clearance 改成 tileset 实际多边形另做确认，不在此次擅自改手感。
+- Source / 来源: code
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] flow 可走 = 非 solid（2026-11-06 用户要求；后被实机极限环推翻）
+- Evidence / 证据: `script/enemy_nav_field.gd::_flow_passable()`（只排除 `_solid`）、`_diagonal_ok()`（对角只要求两侧非 solid）、`_build_body_ok()`/`_update_safe_cell()`（body_ok 仍给 safe/attack/刷怪锚点）；`ui/ai_debug_overlay.gd::_draw_priority()`（数字=场距离；`-`=free 但 flow 未到且 body-unsafe；`x`=free+body-safe 但未到）。
+- Notes / 说明: 曾试过把 flow 改成只避 solid，让 1 格宽/格心离墙 <16px 的 free 格也入流；验证：x=15 全列加 block、只留 y=27 的 1 格缺口，缺口 `body_safe=false`，右侧 136 个 free 格 `far_inf=0`。但实机在墙边 body-unsafe 带出现 7↔8 往复：避障为了身体宽度绕到 dist 更高的格，flow 又按自由格把敌人拉回低 dist 格。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+- SUPERSEDED: 2026-11-06 实机 7↔8 极限环，flow 恢复 body-safe（见下条）。
+
+### [Enemy/AI] 纯场模式（MoveMode.PURE_FIELD）在夹墙/三只 CHASE#0 场景更顺（用户实机反馈）
+- Evidence / 证据: `EnemyNavField.move_mode = MoveMode.PURE_FIELD`、`Enemy.ai_steer()` 直接返回 `EnemyAI._smooth_field_flow()`；实机 10/11 夹墙三只的往复明显改善；AI probe 182/39（比 body-safe 基线多 3 条，含“竖直方向上每一点都应朝向玩家 worst_dot=0.000”）。
+- Notes / 说明: 纯场跳过阵型切向、密度/队列、`wall_push` 和 `_ai_avoid_blocked_ahead()`；黄色 `wall_push` 仍计算但不参与转向。它解决的是“避障选高 dist 格、flow 拉回低 dist 格”的合成冲突，但纯按格场流缺少直线/竖直稳定。现在作为**对照/回退模式**保留；默认已是 `FIELD_STRATEGY`（见下条）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] FIELD_STRATEGY：场主方向 + 受约束横向（2026-11-06 用户拍板默认）
+- Evidence / 证据: `EnemyNavField.MoveMode`（`PURE_FIELD/FIELD_STRATEGY/LEGACY`）；`Enemy.ai_steer()`、`_ai_steer_field_strategy()`、`_steer_intent(..., project_strategy=true)`、`_project_perp()`、`_wall_safe_push()`、`_field_blend_direct()`、`_field_progress_worse()`、`_field_side_step()`；`_ai_dir_body_clear()` 整段采样。
+- Notes / 说明: 场负责绕墙/前进；阵型切向、密度、队列只投影到场垂直面并封顶；墙推去掉与场相反的分量；直线整段身体可过且场进度不变差时才补正上/正下/正左/正右；最终方向过 body-clear + 场进度校验，失败退回场方向或场相邻格侧步（180ms 滞后）。无 profile 单位保持旧行为；`PURE_FIELD`/`LEGACY` 保留。**路线模式默认关闭（2026-11-06 修正）**：`EnemyAI.local_route_mode=true` 会让 `solve_now()` 走 `_simple_follow()` 并绕过 `_assign_melee_slots/_assign_ranged_slots`，所有敌人保持默认 CHASE#0、无 rank/槽位（用户实机截图现象）；改成 false 后 AI probe 222/2，旧 36 条预存失败随 route mode 消失。剩余 2 条是“贴边槽位合法 3”（`_apply_slot` 平滑/attack anchor 边界）和“方位偏离横向修正”（测试用 toward 垂直面、代码用场垂直面）的边缘用例，未处理。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] flow 恢复 body-safe：body-unsafe 格会造成 7↔8 极限环
+- Evidence / 证据: `script/enemy_nav_field.gd::_flow_passable()`（`field.body_ok` / `_cell_body_safe_local` / `_cell_flow_blocked`）、`script/entity_ENEMY.gd::_ai_dir_body_clear()`/`_ai_avoid_blocked_ahead()`、实机截图（7/8 往复）、`tests/_tmp_flow_check`（body-unsafe 缺口 `far_inf>0`）。
+- Notes / 说明: **用户观察到的循环机制成立**：避障选 dist 更高的 body-unsafe 格，下一帧 flow 又拉回 dist 更低的格。只改避障会让敌人卡在低 dist 格（身体过不去），根因是 flow 把身体过不去的格当成可走。已恢复 flow 的 body-safe 过滤；模板/壁垒仍用可行走格 4 邻接 free 连通（那一层不受影响）。真正的 1 格宽 body-safe 通道（≈32px）仍会入流；墙边 body-unsafe 带显示 `-`（flow 未到）或 `x`（body-safe 但被断开），这是敌人身体宽度的真实信号。调试 overlay 新增品红色 `direction`（实际合成转向），黄色仍是 `wall_push`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 斜向墙/窄缝：BFS 场、视线与局部避障都必须 body-safe
+- Evidence / 证据: `script/enemy_nav_field.gd` 的 `_cell_flow_blocked()`/`_rebuild_field()`（BFS 跳过 `_near_solid`，seed 落墙边改取最近 body-safe 格）；`script/enemy_ai.gd::_has_line_of_sight()` 改用 `is_body_safe`、`_smooth_field_flow()` 的 lookahead 拒绝 body-blocked；`script/entity_ENEMY.gd::_ai_dir_body_clear()` 与 `_ai_avoid_blocked_ahead()` 的左右侧身体探针。
+- Notes / 说明: 斜向墙的墙块在角上相接，点可以从缝里穿过、身体（半径约 12）不能；只按 `_solid` 建 BFS/视线会把这种缝当通路，敌人堆在墙边。修法是让 **流场可走格 = 非 solid 且 8 邻域无 solid**，LOS 采样用同一 body-safe 判定，局部方向再查中心+两侧。注意：这是 **AI 移动**的 body-safe；模板可通行判定已改为纯格连通（2026-11-06 用户裁定），两者不要混用。**2026-11-06 曾试 flow 只避 solid，实机 7↔8 极限环，已恢复 body-safe；见上条。**
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 玩家贴墙时：goal 与 standable 必须分开
+- Evidence / 证据: `script/enemy_nav_field.gd::ensure_rebuilt()`（仅 solid/越界才换 seed，`_near_solid` 保留）、`_rebuild_field()`（start 可 body-blocked；flow 允许 `next_index == start` 作为 goal）、`script/enemy_ai.gd::_smooth_field_flow()`（lookahead 在目标格/攻击距离内允许）、`script/entity_ENEMY.gd::_ai_dir_body_clear()`（目标格/攻击距离内豁免 body-safe）。
+- Notes / 说明: 玩家站在墙边时，玩家格是 `_near_solid`（敌人身体不能站），但它是**寻路终点**。把 seed 换成“最近 body-safe 格”会让流场指向远处，敌人不靠近。正确做法：玩家/锚点格只作为 goal 保留在场上，BFS 从它出发、flow 指向它；敌人仍只站 body-safe 格。`dist(player)=0`、旁边安全格 flow 指向玩家；攻击距离内 `_ai_dir_body_clear` 放行，靠碰撞阻止真正穿墙。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 小角落/深 nook：goal_zone + 同 free 连通域安全起点
+- Evidence / 证据: `script/enemy_nav_field.gd` 的 `GOAL_ZONE_RADIUS_CELLS=3`、`GOAL_FALLBACK_MAX_CELLS=12`、`_build_goal_zone()`、`_nearest_body_safe_in_free_component()`、`_rebuild_flow()`、`Field.start_cell`；`script/enemy_ai.gd` 的 front/ring goal slot（`_fit_slot<0` 时 radius 0 + CHASE）。
+- Notes / 说明: 玩家在 1~3 格小角落时，玩家格和 4 邻格都可能 `_near_solid`，纯 body-safe BFS 会被隔离成“只有 seed 的零流场”。修法是把请求 seed 周围 3 格内的**非 solid 自由格**作为 goal_zone，仅允许流场穿越（不改变 `is_body_safe`/spawn/slot）；若 goal_zone 接不到任何 body-safe，沿**同一 free 连通域**找最近 body-safe（最多 12 步）作为有效 BFS 起点，不能取全局欧氏最近（会跨墙到另一侧）。深到 1 格窄走廊时敌人应停在走廊口/最近可达点，玩家在深处是安全的；不要为了靠近而穿墙。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 外围反复走：attack anchor + hold，不是继续扩大 goal 区
+- Evidence / 证据: `script/enemy_nav_field.gd` 的 `Field.attack_cell`、`get_attack_point()`、`_choose_attack_index(seed, from_pos)`（从敌人所在 body-safe 连通域取离玩家最近点）、`_nearest_cell_in_component()`；`script/enemy_ai.gd::solve_now()` 的 `from_pos=最近敌人`、`_assign_melee_slots(attack_anchor, body_unreachable)`、`_assign_ranged_slots(attack_anchor, target_pos, body_unreachable)`；`script/entity_ENEMY.gd` 的 `_ai_attack_unreachable`/`_ai_hold_pos` 与 `ai_steer()` 驻留。
+- Notes / 说明: 玩家在墙环/安全孤岛里时，field 的 seed/goal 仍是玩家，但敌人实际可站的是**敌人连通域内离玩家最近的点**。如果阵型锚点仍留在玩家，front/ring、goal slot、16 方向兜底会把敌人往墙里推；流场再拉回可达点，就形成外围反复走。修法：attack_cell 从敌人侧连通域算；近战/远程阵型围绕 attack_cell；attack_cell != 玩家锚点时 `body_unreachable=true`，到 attack 点/槽位后 `ai_steer` 返回 ZERO 驻留，不再追进墙。远程 LOS 仍以玩家为目标，不能隔墙开火。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 空旷地停住：不可达判定不能用世界距离
+- Evidence / 证据: `script/enemy_nav_field.gd::is_target_reachable_from(target, from_pos)`（玩家与最近敌人是否在同一 body-safe 连通域）；`script/enemy_ai.gd::solve_now()` 的 `body_unreachable := not is_target_reachable_from(...)`。
+- Notes / 说明: 上一版用 `attack_anchor.distance_squared_to(anchor) > 1.0` 判定不可达；attack 是格心，anchor 是玩家/预判世界坐标，空旷地也常差 >1 格，导致所有敌人被标 `_ai_attack_unreachable`，到玩家附近就 `ai_steer → ZERO` 停住。正确判定是**玩家格与最近敌人格是否同一 body-safe 连通域**：同域=可达（正常追/攻击），异域或玩家格 body-blocked=不可达（到 attack 点驻留）。墙环宽开口同域应正常进环；窄开口/身体不可达 nook 停在 attack 点是预期，不是丢寻路。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 目标点取撞墙碰撞箱中心，不是脚下/精灵中心/第一个 CollisionShape2D
+- Evidence / 证据: `script/enemy_nav_field.gd::target_anchor()`/`_find_wall_body()`/`_wall_body_shapes()`；玩家 `scenes/player/momoi/momoi.tscn:264-276` 根 `CharacterBody2D` 在脚下、根 `CollisionShape2D=(0,-6)`、`HurtboxShape=(0,-8)`、`PickBox CollisionShape2D=(0,-11)`、`AnimatedSprite2D=(0,-17)`；敌人 `scenes/enemies/sweeper.tscn:161-192` 根 `collision_mask=256`、身体 `(0,-11)`。
+- Notes / 说明: 只取 `collision_mask & WALL_LAYER(256)` 的 `PhysicsBody2D`，并且只取它的**直接** `CollisionShape2D`/`CollisionPolygon2D`；`HurtBox`/`PickBox`/武器等 `Area2D` 或非直接子树全部排除。多个身体碰撞箱取中心均值，再 `MapBounds.nearest_inside` 夹回可走边界。玩家贴墙时脚下可能已经在墙内约 1.63px，裸 `global_position` 会把 field seed/reachability 带到墙格；用身体中心后目标格回到可走区。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 组 field 不能只用最近敌人：优先“能到达玩家”的敌人
+- Evidence / 证据: `script/enemy_ai.gd::_nearest_reachable_group_enemy_position()`；`solve_now()` 在 `_nearest_reachable...` 为空时才回退 `_nearest_group_enemy_position()`；`EnemyNavField.is_target_reachable_from()` 用玩家与敌人的 body-safe 连通域。
+- Notes / 说明: 最近敌人可能在墙的另一侧/另一个 body-safe 连通域；若只用它算 `from_pos`，`Field.attack_cell`/`is_target_reachable_from`/`body_unreachable` 会把**整组**判成不可达，实际可达的敌人也一起 hold。正确顺序：组内先找任意能到达玩家的敌人作为 `from_pos`；全都不可达才用最近敌人 + hold。无人机 `ShirokoDrone` 是 `CharacterBody2D` 默认 layer 1/mask 1，敌人 layer 8/mask 256，不会物理挡路，也不在 Player/RemotePlayer/Converted/Summoned 组，不是目标。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] RING 视觉“卡住”：hold 半径覆盖槽位 + 环带无上限
+- Evidence / 证据: `script/entity_ENEMY.gd::ai_steer()` 的 hold 条件；`script/enemy_ai.gd::_assign_melee_slots()` 的 `MAX_MELEE_RINGS=3`、环带循环、溢出内圈；`ui/ai_debug_overlay.gd` 的 `_ai_attack_unreachable/_ai_hold_pos/_ai_ring_index`。
+- Notes / 说明: 旧 hold 用 `max(AI_HOLD_RADIUS, _ai_target_radius+6)`；RING 敌人到槽位时距离≈target_radius，必在 hold 半径内 → 整圈 RING 被提前 ZERO。改为只对 `_ai_attack_slot` / CHASE / CUTOFF / RUSH 且在 attack 点 `AI_ATTACK_REACH+8` 内生效；RING/queue 不触发。RING 环带最多 3 圈；溢出优先复用 `ring_base` 压缩角度，站不下才退第二圈，不再铺第 4 圈。实机 7 敌人验证：RING(r=120) `unreachable=true` 但 `_ai_ring_index=0`、不再被 hold；前排 CHASE(r=13) 仍驻留。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 障碍聚集先用 simple follow 隔离“阵型 vs field”
+- Evidence / 证据: `script/enemy_ai.gd::simple_follow_debug`、`_simple_follow()`、`last_melee_debug`；`ui/cheat_menu.gd` 的 SimpleFollow 按钮；`ui/ai_debug_overlay.gd` 的 SIMPLE FOLLOW/melee 计数。
+- Notes / 说明: 可视化出现 CHASE=0、RING/NONE 大量时，先别盲改 field。开关打开后跳过 density/melee/ranged/queue 阵型，所有 candidate 强制 `INTENT_CHASE`、anchor=target_anchor、radius 0、slot_valid/attack_slot=true、unreachable=false、hold ZERO、flow_direct=false，仍用 EnemyNavField 绕障。实机 4 敌人：全部 intent=1 CHASE、ring=-4、unreachable=false、hold=ZERO。若 simple follow 能靠近而原策略不能，问题在阵型/槽位/hold；若仍聚集，再查 field/目标点/墙簇连通域。`last_melee_debug` 输出 melee/press/front/cutoff/attack_count，用于解释 CHASE=0。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 寻路场 flow 根必须是玩家/seed；attack_cell 只是阵型锚点
+- Evidence / 证据: `script/enemy_nav_field.gd::_rebuild_field()` 的 `start` 现在从 `seed` 取，`attack` 只写 `field.attack_cell`；`debug_field()`/`debug_cell()`/`debug_field_cells()`；`ui/ai_debug_overlay.gd` 的 per-cell nav flow + seed/start/attack/target markers。
+- Notes / 说明: 旧版 `start = attack`，BFS/flow 指向 attack 点而不是玩家；玩家体旁的敌人会沿流场往外走（尤其墙簇 attack 在环外时）。改为 start=seed/玩家（body-blocked 时靠 goal_zone 接 body-safe），attack 仅用于 AI 阵型/攻击锚点。实机：seed=start=target=(11,32)，probe 格 flow 点积 0.979 指向玩家。Nav overlay 打开时默认显示每 2 格 flow 箭头 + seed(黄)/start(绿)/attack(红)/target(蓝) 标记。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 玩家 target 贴墙会归到墙格：target_anchor 需同 free 连通域 body-safe snap
+- Evidence / 证据: `script/enemy_nav_field.gd::target_anchor()` 的 snap；`debug_field()` 的 `target_safe/target_solid/target_body_safe`；`_choose_attack_index()` 的玩家侧优先；`EnemyAI.solve_now()` field seed 用 `target_anchor`。
+- Notes / 说明: `MapBounds.nearest_inside` 只夹地图外边界，不避开 barricade/ObstacleWall；玩家贴墙时身体中心格可能 solid/body-blocked，target_cell/field seed 会落在墙上。target_anchor 现在：身体中心 → MapBounds → 若 cell 非 body-safe，则在同一 free 连通域找最近安全格（cell 不可通行时退到脚下格），找到则返回安全格世界点。实机 target_solid=false、target_safe=true；但安全格是**格子中心**，贴墙时 target 会比玩家身体远约一格，这是为了不把目标放进墙里。attack 玩家侧优先、field seed=target 已同步。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] target 只取局部安全格：U 形地形不能用全局最近安全点
+- Evidence / 证据: `script/enemy_nav_field.gd::target_anchor()`（不再 snap）、`target_safe_anchor()`（`TARGET_SAFE_RADIUS=3`，free BFS 同连通域）、`target_safe_cell()`；`debug_field()` 的 `target_safe_cell/target_safe/target_solid`；overlay 的 `safe` 标记。
+- Notes / 说明: target 只取 body-safe 格是对的，但“全局最近安全格”会在 U 形地形从开口跑到外面，导致 flow/target 整体外移。`target_anchor` 保留玩家身体点；`target_safe_anchor` 只在玩家附近 3 格、同一 free 连通域内找最近 body-safe 格，找不到才用现有 fallback。field seed=target_safe；ranged LOS target 仍用实际 target_anchor；刷怪/槽位用 target_safe。实机空地：target_anchor=safe=身体中心，seed/start/attack 同格。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] target 用玩家脚下 + 8 邻域 flow
+- Evidence / 证据: `script/enemy_nav_field.gd::target_anchor()`（`target.global_position` + MapBounds）、`target_safe_anchor()`（局部 3 格同 free 连通域）、`_rebuild_flow()` 的 `NEIGHBORS8`/`DIAGONAL_COST`/小顶堆；`EnemyAI.solve_now()` field seed=target_anchor。
+- Notes / 说明: body-center/collision-center target 会带来额外偏移；target 改回玩家脚下 `global_position`，只做 MapBounds 夹回。field seed 用脚下 target；attack/reachability/spawn 用 `target_safe_anchor`（局部安全格）。flow 从 4 邻域改 8 邻域，直线 1.0、对角 √2，Dijkstra 小顶堆；对角步要求两侧正交格都可通行，避免穿墙角。headless 项目加载无脚本错误；编辑器内旧 `diagonal` parse error 是脚本缓存未刷新，plugin reload 后编辑器连接断开，需要重新打开/连接 Godot 编辑器。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] target 脚下 solid 只做局部非 solid snap；safe/attack 跟 field.dist
+- Evidence / 证据: `script/enemy_nav_field.gd::target_anchor()` 的 `_nearest_free_cell_local(TARGET_SOLID_SNAP_RADIUS=3)`；`target_safe_anchor()` 先取 `field.dist` 最小 body-safe；`ensure_rebuilt()` 在 `_rebuild_field` 后用 `target_safe_cell` 覆盖 `field.attack_cell`。
+- Notes / 说明: 玩家贴 U 形左夹角时脚下点可能 solid；只做局部 3 格“非 solid” snap，不要求 body-safe、不取全局最近。safe/attack 不再用 12 步自由 BFS 的几何最近，而是取 field.dist 最小的 body-safe（与 flow 同侧），并在 ensure 后用 target_safe 覆盖 field.attack_cell，保证 attack=safe。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 简化：一张按玩家的场 + 近似路线参考 + 局部避障
+- Evidence / 证据: `script/enemy_ai.gd::local_route_mode`、`_route_points`、`ensure_route()`、`route_direction()`；`script/enemy_nav_field.gd::route_points()`/`_route_next()`；`script/entity_ENEMY.gd::ai_steer()` 的 route 分支。
+- Notes / 说明: per-target 729 格 Dijkstra + `target_safe` 729 遍历 + debug nav 729/帧在 48+ 敌人下过重且 safe/attack 仍偏。改为 `local_route_mode`：只按玩家建一张 field（低频），从敌人侧沿 field.dist 抽 10~20 个 waypoint 的近似路线；敌人取最近 segment 切线做参考，最终仍用 `_ai_dir_body_clear`/`_ai_avoid_blocked_ahead`/wall push/unstuck 局部避障。route 模式跳过 `_nearest_reachable` 的 target_safe 遍历，减少每敌开销。headless 项目加载无脚本错误；编辑器插件断开需重开。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 极简模式：flow 只指向玩家，去 safe/attack/local 避障
+- Evidence / 证据: `script/enemy_nav_field.gd::simple_field_mode`、`_flow_passable`（not solid）、`_rebuild_field` simple 分支（start=player/nearest free，attack=start）；`script/enemy_ai.gd::solve_now` simple 分支；`script/entity_ENEMY.gd::ai_steer` simple 分支（`sample` 直接返回）。
+- Notes / 说明: 之前 safe/attack + body-safe/near-solid + 局部避障叠加，既会偏移又卡顿。极简模式只做：field 从玩家脚下出发，`_flow_passable` 只排除 solid；敌人直接 `EnemyNavField.sample` 的 flow，不做 `_ai_dir_body_clear`/`_ai_avoid_blocked_ahead`/wall push/hold/RING/queue；窄缝/墙角交给物理碰撞。headless 项目加载无脚本错误；编辑器插件断开需重开。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 一格宽通道用墙面 clearance，不用 8 邻域 near-solid
+- Evidence / 证据: `script/enemy_nav_field.gd::_wall_clearance`/`BODY_CLEARANCE`/`_rebuild_wall_clearance()`/`_measure_wall_clearance()`；`is_cell_body_safe()`/`_cell_flow_blocked()` 改用 clearance；`_local_wall_component()`/`_cell_body_safe_local()`；`Field.local_walls` 传入 `_flow_passable`/`_rebuild_flow`/`route_points`。
+- Notes / 说明: 8 邻域 near-solid 会把一格宽长通道整条判死（每格 8 邻域都有墙），但 64px 通道远宽于敌身直径约 24px。改为格心到 solid 格 diamond 边缘的 clearance（阈值 16px）；1 格通道中心约 32px 可通过，真正窄缝仍挡。玩家脚下格相邻的 solid 连通块记 `local_walls`，这组墙的 clearance 不计入，避免 target/safe 被推远；其它墙仍挡。`simple_field_mode` 默认改为 false，保留开关对比。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 玩家场 body_ok/safe 预计算 + 玩家相连 free 口袋
+- Evidence / 证据: `script/enemy_nav_field.gd::Field.body_ok`/`player_pocket`/`safe_cell`；`_player_pocket_cells()`（4 邻接、限 16 格）；`_build_body_ok()`；`_update_safe_cell()`；`_field_reusable()`（seed≤1、300ms）；`_flow_passable()` 读 body_ok；`target_safe_anchor()` 读 safe_cell。
+- Notes / 说明: 原来每次查询都跑 `_cell_body_safe_local`→`_wall_clearance_excluding`，且玩家沿墙每格重建 field，导致墙边卡。改为一张玩家场：重建时一次算 `player_pocket`/`body_ok`（clearance 通过或属于玩家口袋）/`safe_cell`，查询 O(1)；field 在 seed≤1 且 <300ms 时复用。玩家相连 free 口袋（限 16 格）额外放行，保留原墙面判断给其它格；1 格宽通道仍按 clearance 通过。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 路线 lookahead + 平滑 + 末端锁定玩家
+- Evidence / 证据: `script/enemy_ai.gd::route_direction()` 沿 route 推进 `ROUTE_LOOKAHEAD=32`；`ROUTE_SMOOTH_RATE=10`；`PLAYER_LOCK_RANGE=96`/`PLAYER_UNLOCK_RANGE=112`；`script/entity_ENEMY.gd::_update_route_lock()` 与 `ai_steer()` 的 route 分支（`_ai_route_smooth` lerp）。
+- Notes / 说明: 之前 route 模式直接返回最近 segment 切线，segment 边界会“被场推”一样顿；改成 lookahead 方向 + 每敌 `_ai_route_smooth` 指数平滑，减少抖动。进入 96px 或身体直线可走时锁定玩家，`desired=toward` 直接朝玩家；超过 112px 或隔墙才退出，做滞回。field 只生成 route，不参与每帧推力。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 多 lane 优先级选路：场只给距离，敌人按优先级分散
+- Evidence / 证据: `script/enemy_nav_field.gd::route_lanes()`（玩家口袋边界入口，3~5 条 lane）；`script/enemy_ai.gd::ensure_lanes()`/`lane_direction()`/`assign_lane()`（`LANE_CAPACITY=8`，拥挤/绕路/换道评分）；`script/entity_ENEMY.gd::_ai_route_lane`（每 300ms 重选）。
+- Notes / 说明: 单 route 在 48+ 敌人时会堆在同一侧。改为多 lane：场只给 field.dist/口袋边界，lane 从入口沿 dist 到玩家；敌人按 `到入口距离 + 拥挤*80 + length*0.02 + 换道 60 + 超容量 1000` 选 lane，容量 8。route 方向仍用 lookahead 32 + `_ai_route_smooth` 10，末端 96/112 锁定玩家。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 玩家场改为格子距离优先级，敌人跟 dist 梯度
+- Evidence / 证据: `script/enemy_nav_field.gd::sample()` 返回朝低 dist 邻居的方向；`script/entity_ENEMY.gd::ai_steer()` route 分支直接 `EnemyNavField.sample(position, target)`；`script/enemy_ai.gd::solve_now()` route 分支只 `ensure_rebuilt`；`ui/ai_debug_overlay.gd::show_priority`/`_draw_priority()`。
+- Notes / 说明: 不再抽 lane/route/safe/attack 做移动；`field.dist` 就是优先级（玩家 0，越远越大），敌人采样梯度自然绕墙。保留末端锁定（96/112）和 `_ai_route_smooth` 平滑。overlay 默认 `show_priority=true`、`show_nav_flow=false`，只画优先级热力/数字，隐藏箭头/seed/start/attack/target/safe。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 移动恢复 route lookahead/平滑 + 末端锁定；优先级仅显示
+- Evidence / 证据: `script/entity_ENEMY.gd::ai_steer()` route 分支恢复 `EnemyAI.route_direction()`；`script/enemy_ai.gd::solve_now()` route 分支恢复 `ensure_route()`；`ui/ai_debug_overlay.gd::show_priority` 保持不变。
+- Notes / 说明: 直接跟 `sample()` 的 cell flow 会有“被场推”的顿挫；恢复单 route 的 lookahead(32) + `_ai_route_smooth`(10) + 末端锁定(96/112)。优先级 dist 仍用于显示/兜底，不再直接作为移动方向。lane 代码保留但休眠，不参与当前移动。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 凹口 3↔2 徘徊：距离场 3→2 正常；修 route 稀/身后段/无死区
+- Evidence / 证据: `script/enemy_nav_field.gd::route_points()` 默认 `step_cells=1`；`script/enemy_ai.gd::_direction_from_points()` 投影 t>0.9 时推进到下一段；`ROUTE_DEADBAND_DEG=18`；`PLAYER_UNLOCK_RANGE=128`；`script/entity_ENEMY.gd::ai_steer()` 死区保持上一帧方向。
+- Notes / 说明: 距离场相邻步最多 1（对角 √2），3→2 是正确梯度，3→1 是跳过一格。凹口徘徊来自 waypoint 太稀、最近 segment 可能选到身后、lookahead 32 太短、无方向死区。改为 step=1、只选前方段、18° 死区内保持旧方向、锁定退出 112→128。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 斜向格近距离：统一 8 邻域 corner-cut（_diagonal_ok）
+- Evidence / 证据: `script/enemy_nav_field.gd::_diagonal_ok()`；`_rebuild_flow()` 的 Dijkstra 与 flow 循环用它；`_route_next()` 也加同一检查。
+- Notes / 说明: 8 邻域 Dijkstra 允许从两个墙块夹角斜穿时，格本身非 solid、clearance 够，dist 会被算低；物理碰撞又走不过去。把“对角步必须两侧正交格都可通行”抽成 `_diagonal_ok`，flow 与 route 共用；斜穿路径不再产生低 dist。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 性能：overlay 10Hz/隔格数字、route 方向缓存、body_ok nearest-wall 剪枝
+- Evidence / 证据: `ui/ai_debug_overlay.gd::REFRESH_INTERVAL=1/10`、`_draw_priority()` 数字每 2 格；`script/enemy_ai.gd::route_epoch`（ensure_route 重建 +1）；`script/entity_ENEMY.gd::_ai_route_dir_epoch/_cell/_vec`；`script/enemy_nav_field.gd::_wall_nearest`/`_wall_probe_nearest`，`_cell_body_safe_local()` 最近墙非 local 直接 false；`_field_reusable()` 300→400ms。
+- Notes / 说明: 掉帧主因是 15Hz 画 729 格 + 365 个字符串、每敌每帧遍历整条 route、body_ok 逐格全扫 solid。改为 10Hz/数字隔格、route 方向按 route_epoch+格缓存、body_ok 先看最近墙（非 local 直接 false）、field 复用 400ms。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 调试优先级每格都标数字（solid=#，INF=-）
+- Evidence / 证据: `ui/ai_debug_overlay.gd::_draw_priority()` 去掉 `i % 2`，每格 `draw_string`；`solid` 显示 `#`，`dist>=INF` 显示 `-`，可达显示 `dist`；字号 6，10Hz。
+- Notes / 说明: 之前只画 `i % 2 == 0` 且跳过 INF/solid，看起来像中间空了一块。现在每格都有标签；solid 暗红 `#`、INF 深灰 `-`、body_safe=false 数字变暗。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [Enemy/AI] 3→4 而非 2：共享 route 覆盖本地 field 梯度，45° 兜底
+- Evidence / 证据: `script/entity_ENEMY.gd::ai_steer()` route 分支新增 `field_dir = EnemyNavField.sample()`；`ROUTE_FIELD_GUARD_DEG=45`，route 与 field 夹角超过时用 field。
+- Notes / 说明: route 从一个 `_nearest_group_enemy_position()` 出发，站在 3 的其他敌人可能不在 route 起点附近，route lookahead 会指向 4 侧，覆盖 field 的 3→2。加本地梯度兜底后，route 只做平滑，明显冲突时用 field。headless 项目加载无脚本错误。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+- SUPERSEDED: 2026-11-06 实测无明显区别，已回退 route-only。
+
+### [Coop] buff `value` 数组在联机消毒里只保留 3 项 → 条目标记改走 `source_id`
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_sanitize_buff_value`（`mini(value.size(), 3)`）；`scenes/manager/buff_manager_base.gd:apply_buff`（`entry["source_id"] = source_id`）；`scenes/manager/enemy_buff_manager.gd:_refresh_dot_crit_source`。
+- Notes / 说明: 想给 buff 条目带标记（如「该来源的异常 DOT 可暴击」）时**不要**塞 `value[3+]`：客机 `apply_buff` 会被 `enemy_buff_apply_gate` 转发到 host，而 host 侧 `_sanitize_buff_value` 只保留前 3 项 → 单机正常、联机静默失效。`source_id` 不在消毒范围内（恶寒按来源计层本就依赖它），故标记放在 `entry["source_id"]` 上。`entry["can_crit"]` 采用粘滞语义（被白名单来源施加过即保持到条目销毁），避免被其它道具的后续施加覆盖成时有时无。headless 探针 `tests/maki_passive_probe.gd` 覆盖（maki_ps 可暴击 / 其它来源不可）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-06
+- SUPERSEDED: 2026-11-07 机制已改为「HealthComponent 统一异常暴击口 + 本机玩家被动 meta」（见下文「异常伤害暴击统一到结算口」）；`entry["source_id"]` / `entry["can_crit"]` 已移除，不再需要 per-entry 白名单。
+
+### [Coop] 镜像玩家 PS 的 `_ready` 早于 mod 断开全局信号 → 新 PS 必须自带本地守卫
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:spawn_remote_player`（先 `remove_from_group("Player")` 再 `add_child`，随后 `_attach_player_proxy` → `setup` → `_disconnect_remote_global_signals`）；`scenes/player/maki/maki_ps.gd:_is_local_player`。
+- Notes / 说明: 远端玩家镜像会实例化**整个**玩家场景（含 PS），其 `_ready` 在 `add_child` 期间就执行并订阅 `GameEvents`；mod 只是事后按节点断开连接。若 PS 有全局副作用（开火掷概率、命中施加 buff、改 `PlayerData` 乘区），必须在 `_ready` 首行判「本机玩家」（组 `Player` + 无 `network_remote_player` meta），镜像直接不订阅、不注册；否则镜像 PS 会重复结算。探针验证镜像 `_local=false` 且未订阅 `player_shot_position`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-06
+
+### [Buff] 恶寒按来源独立叠层：上限取来源自己的 value[0]，不要动全局上限
+- Evidence / 证据: `scenes/manager/enemy_buff_manager.gd:_uses_source_caps`（`chill_dot` 恒真）/`_add_source_layer`/`_source_cap_total`；`scenes/bullet/chill_ring.gd`（`chill_layer_cap=5`、`source_id`）；`scenes/update_item/nagusa_doll.gd:42-43`（cap=5+quantity、`source_id=item_id`）；`scenes/player/maki/maki_ps.gd:_element_value`（CHILL `[cap, 0, 3]`）。
+- Notes / 说明: 恶寒 `entry["layer"]` 是各来源层数之和、`max_layer` 是各来源上限之和；**一次 `apply_buff` 只加 1 层**（`value[0]` 只是该来源的上限）。给角色/道具新增恶寒来源时，只设自己的 `value[0]` 上限并传独立 `source_id`（Maki 用 `max(1, round(5 × stats.chill_layer_mult))`），不要改全局上限、也不要复用别人的 `source_id`，否则会互相侵占。另：`chill_dot.tres` 未设 `remove_by_layer`，整条 buff 到期时所有来源一起清空（既有行为，本次不改）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-06
+
+### [FX] 多元素配色的粒子：每个颜色一个 GPUParticles2D（floor_paint 范式）
+- Evidence / 证据: `script/floor_paint.tscn`（Pink/Blue/Yellow 三个 GPUParticles2D，各自独立 `ParticleProcessMaterial`）；`scenes/effects/anomaly_paint.tscn`（Fire/Poison/Chill 同构，颜色取 `DamageData.TYPE_COLORS`）；`scenes/effects/goliath_cannon_particles.tscn`（需要运行期改参时才用 `resource_local_to_scene=true`）。
+- Notes / 说明: `.tscn` 里的 `ParticleProcessMaterial`/`Gradient` 是**场景内共享子资源**；同一场景被池化复用多个实例时，运行期改 `process_material.color`/`color_initial_ramp` 会串到所有实例（包括正在播放的旧实例）。固定几种颜色就用「一色一个发射器 + 按需 `restart()`」（floor_paint / anomaly_paint），只有确实要按实例调参时才 `resource_local_to_scene=true`（Goliath 粒子即此）。另：2D 粒子最终颜色按线性空间呈现，场景里填的 sRGB 常量看起来会比色卡更暗/更饱和；与伤害数字同源（`DamageData.TYPE_COLORS`）即可保持一致观感。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+
+### [Coop/Field] 壁垒联机的首帧不能只读 `field_mod_started` 时的 `_cells`
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:_attach_barricade_effect`；`scenes/field_mods/barricade.gd:on_start`（`FieldModEffect.start()` 内 await `MapBounds`）与 `walls_built`（`_build_overlay`/`_clear_walls_in_radius`）。
+- Notes / 说明: `FieldModManager._start_chip()` 调 `effect.call("start")` 后立刻 emit `field_mod_started`，而 `FieldModEffect.start()` 是 async，`on_start()` 可能还没跑；此时 `_cells` 为空。Host 必须连接 `walls_built` 并全量转发，同时用 `get_wall_data()` 补一次当前快照；客机 `apply_network_walls()` 只重建 tilemap/碰撞/NavObstacle，不跑模板/随机/避让/连通。客机 `field_mod_spawn_gate` 拦本地 `barricade.tscn`，否则 host 镜像 + 本地随机墙两套。单进程镜像测试 `[BARRICADE_NET_CHECK] ok=1`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+
+### [Coop/Field] 壁垒重连：handshake 早于场景 ready，且空快照必须显式 stop
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd` 的 `_client_hello`（`_migrate_peer_state` → `_accept_peer`）、`_accept_peer`（`_send_barricade_state_to_peer`）、`_client_scene_ready`（battle 分支末尾补发）、`_finish_reconnect`（`_clear_barricade_mirror`）、`_send_barricade_state_to_peer`（cache/现场为空 → `_remote_barricade_stop`）。
+- Notes / 说明: 重连握手在客机 `_hello_accept`/`_finish_reconnect` 之前完成，且客机可能仍停在旧场景；只在 `_accept_peer` 发壁垒快照会落到旧场景或与旧 mirror 竞争，所以 `_client_scene_ready` 必须再补一次。客机断线期间壁垒结束/清墙时 host 的 `_barricade_walls_cache` 为空；旧实现直接 `return`，客机会一直保留旧墙，因此空数据必须显式发 `_remote_barricade_stop`。客机 `_finish_reconnect` 先清 mirror，随后由 host 的 `_remote_barricade_walls` 全量重建或 `_remote_barricade_stop` 保持清空；两条路径都幂等，不需要迁移 per-peer 壁垒状态。实测：双进程 dev battle（host `--coop-devbarricade`、client `--coop-devbarricade --coop-devdrop=2`）host `cells=324`，客机重连后再打印 `cells=324`；`run_coop_recovery_checks.py --cases rejoin3` 为 PASS。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+
+### [Field/Item] 医疗包随机 tile 可能是壁垒格；`MapBounds.nearest_inside()` 只管外边界
+- Evidence / 证据: `scenes/manager/pick_item_manager.gd:51-70`（旧随机 `tilemap.get_used_cells(0)` 无墙检查，`randi_range(0, cells.size()) - 1` 还会取到 `-1`）；`script/enemy_nav_field.gd:1450-1479`（`is_solid`/`nearest_body_safe_point`）；`scenes/field_mods/barricade.gd:714-730`（客机镜像只重建 overlay）。
+- Notes / 说明: 医疗包刷新取的是 `SpawnMap` 地面格，壁垒/地形词条可以在同一格放墙；`MapBounds.nearest_inside()` 只按外边界内缩，不能把内部墙格拉出来。修法：`EnemyNavField.safe_pickup_point()` 用 `is_solid()` 判墙并回退 `nearest_body_safe_point()`；`PickItemManager` 随机/玩家脚下、联机 host `_spawn_medkit_networked()` 都走它，找不到安全点就跳过生成。另加 `MapBounds` 1s 卡墙兜底：`HealthItem`/玩家/敌人/召唤物/Boss 中心格 solid 时复用 `_pull_lock` 拉到最近 body-safe 点；只认 `is_solid`，贴墙不误拉。客户端镜像 `apply_network_walls()` 后必须 `EnemyNavField.invalidate()`，否则仍用旧阻挡集。实测 `[MEDKIT_WALL_CHECK] ok=1 fail=0`（墙格生成被挪出、假 `HealthItem` 一次拉出、第二次不回弹）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+
+### [Tooling] `res://` 下的第三方参考源码必须带 `.gdignore`，否则会被导入
+- Evidence / 证据: `third_party/.gdignore`（空文件）；同惯例 `mod_sdk/.gdignore`、`android/build/.gdignore`；`third_party/pixelfx-godot/godot/addons/pixelfx` 含 581 个脚本。
+- Notes / 说明: Godot 扫描 `res://` 下所有目录，第三方源码会被导入并注册其 `class_name`（如 `PixelFx2D`/`PixelFxAct2D`），与本体命名空间冲突且拖慢首启。空文件 `.gdignore` 要放在**目标目录本身**（不是子目录）才能整棵跳过；校验方式是编辑器里搜 `res://third_party` 应返回空。被跳过的目录也不进导包。
+- Source / 来源: code
+- Date / 日期: 2026-11-07
+
+### [Tooling] pixelfx 按 id 播放时路径硬编码为 `res://addons/pixelfx/...`
+- Evidence / 证据: `third_party/pixelfx-godot/godot/addons/pixelfx/nodes/pixel_fx_2d.gd:25,148-156`（`REGISTRY_PATH`、`_resolve()`）；`pixel_fx_act_2d.gd:16,58-59,81`。
+- Notes / 说明: 放在别的目录不报错，只会静默不播（`_mod == null` 直接返回），排查很费时。要么保持 `addons/pixelfx` 目录名，要么用 `effect_script`（脚本优先于 id），要么只拷 `core`/`nodes`/`bake` 自建。详见 `docs/REFERENCE_PIXELFX.md` §9。
+- Source / 来源: code
+- Date / 日期: 2026-11-07
+
+### [FX] pixelfx 的美术基准是 24×38 角色，ENN 是 64×64，照抄像素会偏小偏密
+- Evidence / 证据: `third_party/pixelfx-godot/godot/docs/AUTHORING.md:76`（"The stock character is 24 x 38 px"）；`scenes/player/kotori/kotori.tscn` 帧 `region = Rect2(x,y,64,64)`；`sprites/tile_map/tile_map.png` 64×64；`sprites/enemies/droid_helmet.png` 512×192 + `hframes = 8`（Camera2D 无 zoom，640×360 下世界像素 = 屏幕像素）。
+- Notes / 说明: 库里为 1px 细节、24×38 角色画的配方，贴到 64px 角色旁会读成噪点。复用时应按其相位/光逻辑**按 ENN 尺度重画**（线宽、光半径约 2–3 px）；要整包套用只能整数缩放 `PixelFx2D.scale = 2`（角色约 48×76，仍略小），非整数缩放会破坏像素锐利。全屏类（`transitions`/`weather`，320×180）在 640×360 下是半屏。
+- Source / 来源: code
+- Date / 日期: 2026-11-07
+
+### [FX] pixelfx BAKED 帧缓存吃内存，单个大特效可达数十 MB
+- Evidence / 证据: `third_party/pixelfx-godot/godot/addons/pixelfx/bake/baker.gd`（`Track.frames` 每帧 3 张 `Image`，`Track.textures` 每帧最多 3 张 `ImageTexture`）；`nodes/pixel_fx_2d.gd` 的 `static var _cache`（仅 `tree_exiting` 时清空）。
+- Notes / 说明: 288×192 画布 ≈ 221 KB/张 → 约 1.3 MB/帧，`ice/frost-nova`（103 帧）跑一轮 ≈ 66 MB，且不会自动回收。移动端优先烘焙成 `SpriteFrames`（落磁盘），或在切场景/回合结束时调 `PixelFx2D.clear_cache()`；LIVE 则是每帧 CPU 成本（README 口径 0.2–20 ms，需 `pfx bench` 实测）。
+- Source / 来源: code
+- Date / 日期: 2026-11-07
+
+### [FX] 范围提示的三条硬约束：半径=判定、形状=判定、层级在地面
+- Evidence / 证据: `scenes/update_item/cathedral_candle.tscn`（`Area2D` + `CircleShape2D.radius = 85`）与 `scenes/effects/cathedral_candle_aura.tscn`（`z_index = 1`、shader `radius_px = 85.0`）；Y 排序见 `scenes/main/main.tscn:241-247`（`FloorLayer`/`YSort` 同级、`PlayerRoot` 在 `YSort` 下），玩家精灵 `z_index = 20`（`scenes/player/kotori/kotori.tscn:449`），子弹 `z_index = 2/3`。
+- Notes / 说明: ①**半径要对齐**：旧蜡烛的可视光斑只有 ~32px 与 103px 两个，和 85 的判定半径都不一致，玩家读不出"近身"边界；②**形状要对齐**：判定是 `CircleShape2D`，视觉必须各向同性正圆，用像素空间 `length()` 而不是侧视库的 `SY` 椭圆压扁；③**层级要在地面**：`z_index = -1` 会被 `FloorLayer`（z 0）盖住而完全看不见，应该取 1——高于地面、低于玩家(20)与子弹(2,3)。判定与视觉的半径/形状/层级三者任一错位，"范围提示"就失效。
+- Source / 来源: code
+- Date / 日期: 2026-11-07
+
+- Follow-up / 后续（2026-11-07，来源：code）：观感最终按原版 `holy/heal-aoe` 重做，但**没有引入 pixelfx 运行时**——环走 shader（`shaders/cathedral_candle_aura.gdshader`：颗粒环 + 光刃 + 8 向光晕 + 呼吸，几何仍是 `length()` 正圆），"+" 用预渲染 glyph + 加法材质的 `_draw`（`scenes/effects/cathedral_candle_aura.gd`）。原版的中心光柱与"种子→滚出"一次性相位按要求去掉，环改为常驻呼吸，符号分「常态 5px 小号 / 治疗 5·7·9px 成簇」两档。原因：`core/` 是逐像素 CPU 绘制，常驻光环跑 LIVE 太重、BAKED 又要 ~36MB 帧缓存。对照工程在 `third_party/_heal_aoe_demo`（独立项目，ENN 不扫描）。
+- SUPERSEDED: 2026-11-07 上面这条"不引入 pixelfx 运行时"的决定已被推翻——按用户要求直接搬原版。最终形态：`addons/pixelfx/{core,nodes,bake,fx/holy/_lib.gd}` 进项目，`scenes/effects/pixelfx_heal_ring.gd` 是 `holy/heal-aoe` 的 fork（只改 ①`SY 0.2→1.0` ②画布 256×264/origin[128,128] ③删中心光柱）。实测 LIVE `update+draw` = **58.6ms/帧**（256×264 逐像素 wash），常驻光环不可用，于是**烘焙成 SpriteFrames**：`scenes/effects/heal_ring_frames.res`（88 帧 / 30fps / 1.1MB，`combined` 模式，光烘进 alpha），运行时由 `AnimatedSprite2D` 播放（`pixel_fx_sheet.gd`，0.4s 后循环、回血时 `play()` 重播），CPU 成本≈0。**注意**：`light` 缓冲单独成图集没有意义（实测 alpha≈84/255 而 rgb≈6/255，加法混合几乎不可见），只能用 `combined`；代价是辉光比 LIVE 略柔。旧 shader 版 `cathedral_candle_aura.*` 当时保留未删；2026-11-07 清理时已确认无引用并删除（历史见本节与 git）。来源：code。
+- Follow-up / 后续（2026-11-07，来源：code）：按观感反馈又改一版——**环与"+"拆成两套烘焙**：`pixelfx_heal_ring.gd`（只画环，GOLD 调色，208×208，2.0s@45fps=90 帧（loop=true））与 `pixelfx_heal_plus.gd`（单符号 0.6s@45fps=28 帧）。环用**两个** `AnimatedSprite2D` 错相 1.0s 循环（恒有 2 环交叠，第二个环在第一个淡完前滚出）；"+" 由 `heal_plus_spawner.gd` 在**世界坐标**生成（`top_level = true`），常态只冒小号、回血 `burst()` 才冒大号——因此符号不再跟随玩家。显存：90×208×208×4 ≈ **15.6MB**（此前的 30fps/256×264 是 23.8MB）。实测 LIVE `update+draw` 仍是 58.6ms/帧，所以运行时只播帧、不跑效果代码。后续清理：删掉旧 shader 版与未使用的 `addons/pixelfx/nodes/`；符号改**对象池**（预热 18 个，播完归还、正常流程零分配零释放）；烘焙脚本入库为 `script/bake_pixelfx_fx.gd`（后续又扩成通用入口）；环的循环标志改由 `meta.loop=true` 落进 `.res`，运行时不再改资源。
+- Follow-up / 后续（2026-11-07，来源：code）：按"中毒"的观感补**腐化**视觉。①敌人：`scenes/effects/pixelfx_corruption_aura.gd` 只取 `status/poisoned` 的毒汗/气泡/光晕（去掉 0.8s 地面脉冲环，也不重绘身体——身体已有 tint），45fps/72 帧，由 `scenes/debuff/corruption_aura.tscn` 跟随目标播放，`corruption_field_component.gd` 在 `_apply_tint()` 后生成、`deactivate()/_on_dead()` 释放（远端镜像 `_remote_visual_only` 跳过）。②残留地坑：新增 `pixelfx_corruption_bubbles.gd`（45fps/108 帧/116×116），每个泡泡在自己的循环开始时按**圆盘均匀采样**取点（`r = min(R_MAX*sqrt(rand), R_MAX-rmax-2)`，R_MAX=36），替换原来那路 GPU `Bubbles` 粒子；烘焙脚本对两份资源做**逐帧不透明包围盒断言**（aura ≤70、bubbles ≤112），保证不裁切。显存 +≈7.3MB，运行时仍零 CPU。
+- Follow-up / 后续（2026-11-07，来源：user + code）：实机发现光环整体沉在敌人脚下——ENN 的敌人 body 原点**就是脚底**（如 `droid_helmet_smg.tscn`：sprite 在 `(0,-24)`、capsule 在 `(0,-27)`），而代码里写了固定的 `FEET_OFFSET (0,20)`。修法：改用 `HurtBoxMeasure.measure(body, 48)` 取 hurtbox 的本地 `center/size`，脚底 = `center + (0, size.y/2)`，`global_position = body.to_global(feet)`；缩放 = `clamp(size.y/36, 0.9, 1.8)`（36 是效果虚拟身体高）。同时把躯干那层不透明 `glow` 去掉，只留脚边地面光晕，避免烘焙后的 combined alpha 盖住敌人贴图。地坑气泡按用户要求：半径 6–8 → 3–4、数量 8 → 14、整体 `modulate.a = 0.65`。 另外发现多池叠加时后画的池面会盖住先前池的气泡：把 `corruption_field.tscn` 根节点 z 从 -1 改为 0（参与 Y 排序），`PaintBase` 单独设 -1（池面观感不变），`Bubbles` 为 0 —— 所有气泡统一在池面之上、按池的 y 与敌人排序，多池时气泡自然累积。
+
+### [PS] 一次性 proc 的子弹：先校验后记账 + meta 字典按目标去重（Maki 异常附带次数）
+- Evidence / 证据: `scenes/player/maki/maki_ps.gd`（`_on_player_shot` 的 `_clear_anomaly_marks` 与 `maki_anomaly_limit`；`_on_bullet_hit_enemy` 的校验顺序、`maki_anomaly_hits` 字典、`ANOMALY_TRIGGERS = [1,4,7,10]`）；`script/player_bullet.gd:83-101`（`player_bullet_hit_enemy` 由 `on_damage_dealt` 发射，自管理命中按 0.1s 重击）。
+- Notes / 说明: 一次性 proc（子弹附带元素/印记）**不要在回调入口就消费标记**：`on_damage_dealt` 在扣血之后回调，`victim` 可能已被子弹自身打死、或不在 `Enemy` 组、或缺 `enemy_buff_manager`/`health_component`，先消费会把这一发的 proc 白白吞掉（后续穿透目标也拿不到）；应「先校验、全部通过后记账并结算」。同一发子弹想对多个目标各生效一次时，不能只看「有没有标记」——`HitBox.rehit_interval_seconds=0.1` 会对同一目标反复回调，必须用 `instance_id` 字典去重；次数上限在**开火时**按等级快照写进 meta（升级只影响之后发射的子弹），无效目标不消耗次数、同一敌人不重复消耗。探针 `tests/maki_passive_probe.gd` 覆盖：上限 3 时 3 个不同沙袋各触发一次、第 4 个不触发、同一目标重复命中不重复结算、无效目标不消耗次数。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+
+### [Tooling] MCP `filesystem_manage(reimport)` 对 CSV 本地化可能不生效，要再 `scan`
+- Evidence / 证据: 改 `ETN_player_localization.csv` 后 `filesystem_manage(op="reimport", paths=["res://ETN_player_localization.csv"])` 回包 `reimported`，但 `ETN_player_localization.*.translation` 与 `.godot/imported/ETN_player_localization.csv-*.md5` 的 mtime/体积均未变化（游戏内 `tr()` 仍是旧文案）；补一次 `filesystem_manage(op="scan")` 后 4 个 `.translation` 立即按新 CSV 重新生成（mtime 更新、体积变大）。
+- Notes / 说明: 改本地化 CSV 后判定「真的生效」要看两处时间戳/体积：`ETN_*localization.<locale>.translation` 与 `.godot/imported/<csv>-<hash>.md5`；只看 MCP 的 reimport 回包会误判。稳妥流程：`reimport` → `scan` → 核对 `.translation` 已更新 → 需要时 headless 起一次游戏用 `tr()` 抽查。`tests/check_localization.py` 只校验源 CSV 格式（BOM/CRLF/列宽/key 唯一），**不检查是否已重新导入**。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-07
+- Follow-up / 后续（2026-11-07，来源：user + code）：狂怒词条（`chip_frenzy`）的敌人特效从"地面光环 shader + 两路 GPU 粒子"换成参考库 `status/rage` 的身体特效：怒气符号（7/9px 两档随心跳切换）、头部蒸汽、拍点应力线、常驻余烬、头部红光；按需求**去掉**地面热光与裂纹，也不重绘身体（无 actor）。图集 1.2s/45fps/80×80 单层烘焙（`frenzy_aura_frames.res`），运行时 `AnimatedSprite2D` 循环播放。锚点沿用 `HurtBoxMeasure`：脚底 = center + size.y/2，缩放 = size.y/36（夹 0.8–2.0）。烘焙脚本新增**空白帧断言**（每帧必须有像素）。`BurnBar` 与濒死延迟接口（`fit_to_enemy/begin_burn/set_burn_progress/flash_blocked/finish_burn`）未改。
+
+### [Combat] 异常伤害暴击统一到 `HealthComponent._resolve_damage`（被动 meta 门控 + 排除复合标签）
+- Evidence / 证据: `script/anomaly_damage.gd`（`META_PASSIVE`/`is_anomaly_damage`/`can_roll`/`roll_crit`）；`script/health_component.gd::_resolve_damage` 末尾调用 `_apply_anomaly_crit`；`scenes/player/maki/maki_ps.gd:_ready`（本地写 meta）与 `_on_bullet_hit_enemy`（不再自行掷暴击）；`script/fire_field_base.gd`、`script/fire_damage.gd`、`scenes/update_item/kikyou_doll.gd` 的纯元素伤害均走同一结算口。
+- Notes / 说明: 「所有异常类伤害可暴击」逐个来源改会漏掉火场/火伤圈/毒环，且共享 `DamageData` 的复位要各写一遍；集中到 `_resolve_damage` 的最终数值口一处即可。关键点：① 用「排除 BULLET/MELEE/EXPLOSION/CRIT 复合标签」判定纯异常，避免子弹/近战/爆炸/策反（它们会带元素标签且已各自掷骰）被二次掷骰；② 门控用「本机玩家节点 meta」而不是 buff 白名单，才能覆盖所有来源、天然不跨端/不误伤其它角色（MakiPS 在本地 `_ready` 置位，镜像 PS 被本地守卫挡住）；③ 火场/毒环的 `hit_box.damage_data` 会跨目标、跨 tick 复用，`is_crit` 会残留——每次结算先复位再掷，否则会出现「显示暴击色但没乘倍率」或一次暴击后整场都暴击；④ 真伤（火场 `TRUE_DAMAGE`）同样经过该口，暴击乘在最终 result 上；⑤ 被动关（其它角色/镜像）时 `can_roll` 直接 false，零行为变化。联机：客机预测在本地掷、host 收 `resolved_damage` 不重复掷；host 为客机 Maki 结算 DOT 时用 host 本机玩家数据（已知限制）。探针 `tests/maki_passive_probe.gd` 覆盖：非 `maki_ps` 来源 DOT 可暴击、移除 meta 后不暴击、纯火直伤可暴击、子弹复合伤害不重复掷、恶寒反击可暴击。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-07
+- 2026-11-07（来源：code）：把 pixelfx 制作管线沉淀成 3 个 DSH skill，放在工作区 `.agents/skills/`（DSH 会扫 `<cwd>/.agents/skills` 与全局 `~/.agents/skills`，加完即时出现在 skill 目录，无需改 `skills-lock.json`——那个只登记 GitHub 来源）。分工：`pixelfx-effect-authoring` = 怎么干（fork→适配→烘焙→接入→验证 + 坑表 + 5 个配方），`pixelfx-catalog` = 挑蓝本（244 效果分类/标签/27 调色板/许可/质量条），`godot-baked-vfx` = 运行时通用（SpriteFrames 契约、池化、跟随、`HurtBoxMeasure` 锚点、z 分层、显存预算）。原则：`docs/` 讲"是什么/为什么"，skill 讲"怎么干"，改管线时两边同步；244 个效果不拆成一效一 skill（描述常驻上下文，会污染选型）。
+### [FX] 烘焙特效实测：50 敌人双光环 < 0.2ms，瓶颈不在特效本身
+- Evidence / 证据: 临时探针 `tests/_tmp_perf_probe.gd`（不进库）在 640×360、vsync 关闭、`Engine.max_fps=0` 下采样 2s：空场景基线 2673–2805fps（≈0.36ms/帧）。`corruption_aura` 50 个 → 2612fps（0.383ms，增量≈0.005ms）；`frenzy_effect` 50 个，改前 1315fps（0.760ms，增量 0.403ms）→ 改成"每帧只跟随位置、0.25s 或缩放变化才 measure"后 2245fps（0.445ms，增量 0.088ms，−78%）；`corruption_field` 50 个 → 1718fps（+0.206ms，含旧 `PaintBase` 粒子）；治疗环 40 个 `AnimatedSprite2D`（20 组）→ 2460fps（+0.048ms）。锚点缓存与现场 `HurtBoxMeasure` 结果完全一致（`pos`/`scale` 全等）。
+- Notes / 说明: 烘焙特效运行时是纯播帧，成本 = draw call + 填充率，不是脚本；`frenzy_effect` 原来每帧每敌人一次 measure + 两次 `set_shader_parameter`（`bar_size_px` 每帧写）是纯浪费，现已缓存，`_sync_bar_shader_size` 只在 `resized` 信号里调。`Performance.RENDER_VIDEO_MEM_USED` 对 `PortableCompressedTexture2D` 不精确（加载五个资源只 +4MB），VRAM 以 RGBA8 上界估：治疗环 90×208²×4≈15.6MB、腐化冒泡 108×116²×4≈5.8MB、其余 ≈3MB，合计 ≈24.9MB（共享资源，一次占用）。60fps（16.7ms）预算下最坏场景（50 敌人双光环 + 10 池 + 2 环）合计 <0.3ms，**结论：当前不需要为特效做额外优化**。尚未做的可选项：治疗环画布 208→196（省约 1MB，同时要改 `pixel_fx_sheet.gd` 的 `RING_ORIGIN`）、>60 敌人时再考虑把帧打包成图集合批。旧 `PaintBase` 池面（每池 12 粒子 × 最大 3.5² 缩放）是填充率最大项，属既有实现，未在本次范围。
+- Source / 来源: test
+- Date / 日期: 2026-11-07
+
+### [Chip/Perf] 「亚子策反敌人进腐化池卡顿」：不是状态冲突死循环，成本在池数量×填充率与逐感染节点
+- Evidence / 证据: 引擎内实测（Godot 4.7 + `test_room` + `game_eval`，桌面）：池子单 tick 3–5µs；一次 tick 感染 30 个敌人 506µs（节点每感染约 +7：buff 卡 + 光环）；**策反单位站进活跃池 `infected.size()==0`、`converted_infected==0`**（`scenes/debuff/corruption_field.gd:_infect_enemies()` 的 `Faction.of_entity != ENEMY_SIDE` 过滤生效）；单次策反约 516µs；30 个感染光环 + 61 个活跃池 + 30 敌人仍 60fps / 16.4ms（draw call 213→340）。回合清场走 `scenes/main/main.gd:enemy_clear_unit()` 的 `queue_free()`，不触发组件 `deactivate()`。
+- Notes / 说明: **结论**：不存在「策反 × 腐化池」的逻辑级热点或死循环，池子连 Buff 都不会给策反单位，所以玩家侧「状态冲突」的直觉在逻辑层不成立；真正会随「腐化残留 + 亚子」放大的是 ①池子数量（感染→死亡→再留池，旧上限 100，同一点可叠十几个重叠池）、②单池填充率（`PaintBase` 12 粒子 × 最大 3.5² 缩放，文档已记为最大填充率项）、③每次感染的节点/材质开销。桌面有富余，风险面在中低端 Android/iOS，所以修复方向是**削峰**而不是找循环。本次落地：池并发上限 100→24；同点 24px 内只 `refresh_field()` 续命（不新开池、不重播整池）；感染窗口 10→12 tick 且**每 tick 最多新感染 6 个**（把 32 连击的 ~12ms 尖峰摊到多帧）；生命末 15 tick 淡出；`_infect_enemies()` 每 tick 剪掉失效节点并把**策反中的目标从 `infected` 剔除**（旧实现会让「已感染」永久留在表里，解除策反后再也不上 Buff——这是真实的跨状态不同步）；组件 `_exit_tree()` 兜底释放光环、光环发现 `target` 失效即 `queue_free()`（旧实现只隐藏，孤儿节点跨回合累积）；染色材质 `duplicate(true)`→`duplicate(false)`（深拷贝会连 `Shader` 一起复制）；`_clear_tint()` 先复位 `corruption_tint/corruption_amount` 再换回原材质（策反描边写同一材质，旧顺序会把残留染色压在描边上）。**故意外光环跟随仍按物理帧、不做 10Hz 节流**：敌人 60fps 移动，10Hz 跟随会肉眼脱节；改为「位置每帧写、scale 仅变化时写」即可。验证用本地探针 `tests/_tmp_corruption_pool_check.gd`（不入库，14 项全 PASS，含单 tick 感染=6、24 池上限、合并续命、淡出复位、策反剔除/解除后重感染、光环随 queue_free 释放）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-07
+- 2026-11-08（来源：user + code）：Serina EX 视觉重做（`serina_as.tscn`）：弃用 `shock_wave_2` 双环 + 粉色粒子 + AnimationPlayer，改成 5 张烘焙图集（小光环 90 帧/爆发 42/光尘 32/入场光柱 26/退场光柱 21）由 `scenes/effects/serina_aura.gd` 编排。坐标约定：光环跟玩家（`Aura.top_level` + 每帧 `global_position`）；光尘/“+”/入退场光柱**世界坐标**（`top_level` 精灵或池），播完留原地；`heal_tick()` 每次回血发一个上浮“+”。踩坑：① `Painter.put/dot` 在 alpha<1 时走 4×4 Bayer 抖动，**1px 光柱/细环用 dot 会碎成网点/棋盘**——改为 `p.px` + 调色板降级（`C[6]→C[4]→C[2]`）表达明暗，只有辉光用 `p.glow`；② 环形采样必须 `int(ceil(TAU*r))*2`（间距 ≤0.5px），否则虚线；③ 一次性效果的烘焙断言放宽为"首尾可空、中间不许断片"（`bake_pixelfx_fx.gd` 的 `ONESHOT` 集合）。
+- 2026-11-08（来源：user）：Serina EX 二次调整——① 回血符号从“+”换成 `holy/heal` 的「光点螺旋上升 → 顶端绽成小心形」，3× 位图（15×12）才在 64px 角色旁读得出来，心形/光点必须用 `p.px`（alpha 抖动会碎）；② 入/退场光束改用 `holy/heal-aoe` 的 `p.beam()` 写法，向上 190px（原 140），粉色；③ `serina_burst` 画布 `96×96` 的 origin 从 `(48,72)` 改 **`(48,48)`**——原来下方只有 24px，环扩到 r=40 时底部被裁，居中后完整；环体同时加粗到 2px（`r` 与 `r-0.8` 各画一像素）。
+- 2026-11-08（来源：user）：Serina EX 三改——① 去掉退场光束（`BeamOut` 连同图集/脚本/烘焙项一并删除），改为**结束倒放 burst 环**；注意 burst 末尾 10 帧是淡出空帧，`play_backwards` 必须先从最后有内容的帧（第 31 帧）`set_frame` 再播，否则前 0.2s 什么也看不到。② 回血特效改为 `holy/heal` 的 `riders` 光点螺旋（7 点拖尾 + 轨道），按用户要求**去掉光瓣/光圈/心形**，只留螺旋；`pixelfx_serina_heal.gd` 80×104 / 1.6s / 73 帧。③ 回血特效不再世界坐标，`heal_spawner.spawn()` 直接 `reparent` 到 `group("Player")` 的玩家节点下（`top_level=false`），随玩家移动；池 3，`stop()` 清空。
+- 2026-11-08（来源：user）：① 结束倒放的环“不在脚下”：`Burst` 是 `top_level` 世界坐标精灵，位置只在激活时设过一次；8 秒里玩家会走开，`stop()` 必须先 `_burst.global_position = global_position`（Aura 每帧跟随玩家）再倒放。② 脚下光环加“扩散收缩呼吸”：半径 `roundf(15 + 2*sin(t/D*TAU))` → 在 13↔17 之间**按整数像素跳变**（不缩放、不插值），另加半径 `rr-3` 的内环与扩张段的 `rr+2` 稀疏回声环；这比节点缩放更有像素感。
+- 2026-11-08（来源：code）：Serina EX 显存/结构优化。① 画布按内容 bbox 收紧：halo 64²→56²、dust 40²→32²、beam 56×260→44×240、heal 80×104→48×72；烘焙新增 `_trim_tail()` 裁掉一次性效果末尾全空帧（burst 42→32、beam 26→25、heal 73→62、dust 不变）。5 张图集合计 7.16MB → **4.35MB（−39%）**，45fps 不变；`BBOX_LIMIT` 与场景/生成器 offset 同步，bbox 断言全过。② 结构：新增共用池 `scenes/effects/pooled_sprite_spawner.gd`（`frames/origin/scale/pool_cap/attach_to_target` + `spawn/clear/set_target`），`mote_spawner`/`heal_spawner` 变薄；`heal` 的整池在 `set_target()` 时一次性 `reparent` 到玩家（热路径不再做树操作）；`serina_aura` 去掉 `has_method` 鸭子调用与 `BURST_LAST_VISIBLE` 魔数（裁尾后倒放直接从头播）。
+
+### [Buff] `apply_buff` 只刷新时长、不更新已有条目的 `value` → 升级换每层值必须清标记重上
+- Evidence / 证据: `scenes/manager/buff_manager_base.gd:apply_buff`（已有条目：`entry["now_time"] = 0` 后若 `entry["layer"] >= entry["max_layer"]` 直接 return，不写 `entry["value"]`）；`scenes/player/maki/maki_ps.gd:_clear_paint_marks` 在 `ps_upgrade` 时对场上带标记敌人 `remove_buff`。
+- Notes / 说明: 标记类 buff 的每层数值随 PS 升级变化时（Maki 颜料标记 T1 10%/层 → T2 20%/层），**只靠再次 `apply_buff` 不会更新已存在条目的 `value`**，旧层会一直按旧值算；要么在升级时清掉重上（本项目选用，升级发生在轮间商店，清层可接受），要么直接改 `entry["value"]` 并手动补 `host` 属性差（不推荐，绕过 manager 封装）。
+- Source / 来源: code
+- Date / 日期: 2026-11-08
+
+### [Buff] `Buff.ability` 是宿主属性的直接字段名，不走 `BuffStatMap`
+- Evidence / 证据: `scenes/manager/buff_manager_base.gd:_apply_ability`（`host.set(resource.ability, host.get(resource.ability) + entry["value"] * layers)`）；`resources/buff/enemy_buff/maki_paint_mark.tres`（`ability = "anomaly_hurt_damage_mult"`）与 `script/EnemyStats.gd` 新字段；`_apply_modifiers` 才走 `BuffStatMap`。
+- Notes / 说明: 想给敌人加一个新的乘区（如「异常伤害易伤」），只要在 `EnemyStats` 加同名字段、buff 的 `ability` 填字段名即可，**不需要**改 `BuffStatMap`（那是 `modifiers` 的 key→字段映射）；读取点自行决定在 `update_body_ability`（折叠）还是结算时直接读（本项目异常易伤在 `HealthComponent._apply_anomaly_vulnerability` 直接读，避免影响真伤/护盾折叠）。
+- Source / 来源: code
+- Date / 日期: 2026-11-08
+
+### [PS] 充能统计挂 `enemy_damage_taken`：DOT 跳伤/火场/毒环都会计入
+- Evidence / 证据: `scenes/player/maki/maki_ps.gd:_on_enemy_damage_taken`（`AnomalyDamage.is_anomaly_damage(data)` + `Faction.of_source(source_type)==PLAYER_SIDE` → `_energy += 1`）；`script/health_component.gd:_resolve_damage` 的 `emit_enemy_damage_taken`。
+- Notes / 说明: Maki 彩弹按「每次玩家侧异常伤害 +1 能量」充能，因此燃烧/中毒 DOT 每跳、火场/毒环、自身异常直伤都会计入；若后续只想统计自身 proc，改过滤条件为 `source_type.has(GameTags.PS_DAMAGE)` 即可（一行）。**投掷不要放在该信号回调里**：它发生在 `take_damage` 结算内部，嵌套 `apply_buff` 容易在属性重算中途改敌人属性；本实现只累加能量，投掷统一放到 10Hz `global_time_count`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [Damage] 异常易伤在 `HealthComponent` 结算口读取，真伤也吃；常驻标记靠 `clear_all_buff` 回滚
+- Evidence / 证据: `script/health_component.gd:_apply_anomaly_vulnerability`（`AnomalyDamage.is_anomaly_damage` 才乘 `stats.anomaly_hurt_damage_mult`，位于 `_apply_anomaly_crit` 之前）；`script/entity_ENEMY.gd:idle_state`（`clear_all_buff()`）→ `BuffManagerBase._remove_ability` 回滚 `anomaly_hurt_damage_mult` / `global_hurt_damage_mult`。
+- Notes / 说明: 异常易伤乘区对 `TRUE_DAMAGE`（火场）也生效（因为不看 `is_true`），而 T3 的全局易伤走 `global_hurt_damage`，按既有语义**不作用于真伤**——两者语义不同，文档/卡面要写清。标记设计为常驻（`value[2]=9999.0`，每次投掷刷新）时，务必确认敌人回池走 `clear_all_buff()`，否则 999 层的属性会留在池化敌人身上泄漏到下一波。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-08
+
+### [Buff] 同 id 的多个 Buff 资源按 tier 切换：单一条目/单张卡承载两套效果
+- Evidence / 证据: `resources/buff/enemy_buff/maki_paint_mark.tres`（T1/T2，仅 `ability=anomaly_hurt_damage_mult`）与 `maki_paint_mark_t3.tres`（T3，**同 `id="maki_paint_mark"`**，额外 `modifiers=[{"key":"hurt_mult_mult","source":"const","amount":0.1}]`）；`scenes/player/maki/maki_ps.gd:_throw_paintball`（按 `_tier()` 选 `mark_res`）；`scenes/manager/buff_manager_base.gd:_apply_modifiers`（`source:"const"` → `amount × layers`，字段由 `BuffStatMap` 解析到 `global_hurt_damage_mult`）。
+- Notes / 说明: 想给同一个 debuff 在更高等级加「额外属性」又不想多一个 buff 图标时，可准备**同 id 的多个 Buff 资源**，由施加方按等级选择：`apply_buff` 用资源建条目、之后按 id 复用/移除，卡面与层数只有一份。三个前提：① `apply_buff` 在已有条目上**不会替换** `entry["resource"]`，升级时必须先清旧标记（`_clear_paint_marks`），否则会继续用旧档位资源；② `modifiers` 的 `source` 只有 `"value"` 取 `entry["value"]`，其余（如 `"const"`）按 `amount` 且会 `× layers`，正好表达「每层 X%」；③ 联机 `enemy_buff_apply_gate` 转发的是 `buff.resource_path`，host 会 `load` 到同档资源，变体不需要额外协议。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [FX] 飞行类烘焙特效：单发蓝本 + 运行时旋转/位移，颜色用多套 palette 分别烘焙
+- Evidence / 证据: `scenes/effects/pixelfx_maki_paintball_bolt.gd` / `pixelfx_maki_paintball_pop.gd`（参考 `third_party/pixelfx-godot/godot/addons/pixelfx/fx/arcane/arcane-missiles.gd` 的单发弹头/尾带/爆点，MIT）；`scenes/effects/maki_paintball_fx.gd`（`active_state(from,to,color)`：`rotation=(to-from).angle()`、`offset=-origin`、tween 位置，到达后换 pop 帧再回池）；`script/bake_pixelfx_fx.gd` 的 `MAKI_PAINT_RAMPS` 三色循环 bake。
+- Notes / 说明: ① 参考库的整段 1.75s 五连发/锁定括号/施法者身体不适合本作短途投掷——**只取单发弹体**（弹头 + 扭尾 + pop），飞行/朝向/落点交给运行时节点，烘焙产物小、可复用。② AnimatedSprite2D 用 `centered=false` + `offset = -meta.origin`，把 **origin 对齐到节点位置**，再旋转节点，弹头就不会绕圈；飞行段与 pop 段 origin 不同，切换时同时改 `offset` + `sprite_frames`。③ 随机颜色不要用 `modulate` 染单套烘焙帧（白核会被一起染色、失去亮度层次）；本项目改为**同结构 3 套 palette 分别烘焙**，运行时按颜色索引选帧资源，且索引与 `floor_paint` 的 0=Pink/1=Blue/2=Yellow 对齐，落地颜料同色。④ 细长尾带用 `p.px` 实心绘制而不是带 alpha 的 `p.dot`（后者 4×4 Bayer 抖动会把细带打碎成网点）；尾带按 u 渐变色、避免逐列亮芯造成“梯子”分段。⑤ 一次性帧用 `_trim_tail` 裁尾，画布留 8px 边距避免 `edge_fade` 方框。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [FX] 抛射弹道与发射音效：贝塞尔 + `tween_method` + `speed_scale`，PS 内挂 `AudioStreamPlayer2D`
+- Evidence / 证据: `scenes/effects/maki_paintball_fx.gd`（`active_state` 里 `fly_seconds=clampf(dist/900,0.32,0.55)`、`arc_height=clampf(dist*0.16,16,40)`、`mid=(from+to)/2+(0,-arc)`、`tween_method(_set_arc_t,0,1,fly)`、`rotation=tangent.angle()`、`sprite.speed_scale=(帧数/45)/fly_seconds`）；`scenes/player/maki/maki_ps.gd:_play_paintball_sound` 与 `_spawn_paint_splat`（落地 `SoundManager.play_sfx("ExplosionSounds")`）；`scenes/player/maki/maki_ps.tscn` 的 `PaintballSound`（`sounds/magic3.wav`，`process_mode=3`/`volume_db=6`/`bus=SFX`）。
+- Notes / 说明: ① 抛物线直接对**节点 `global_position`** 用 `tween_method` 驱动二次贝塞尔，`rotation` 取切线角即可让弹头沿弧线抬头/俯冲；不要用 `tween_property(global_position)` 走直线。② 烘焙帧是固定 one-shot 时长的，慢速飞行不要重烘焙：用 `sprite.speed_scale = 动画时长 / fly_seconds` 把动画拉到整段飞行，到达时复位为 1 再播 pop。③ 时长/弧高按距离缩放（`clampf(dist/900,0.32,0.55)`、`clampf(dist*0.16,16,40)`），贴脸和远距离都自然；落地颜料/爆炸音都由 FX 的 `arrive_cb` 触发，PS 不再自己计时。④ 武器/技能音效直接给 PS 挂 `AudioStreamPlayer2D`（照抄对应 gun 的 `FireSounds` 设置：`process_mode=3`、音量、SFX 总线），投掷时 `pitch_scale=randf_range(0.9,1.1)` 再 `play()`；音效不受 `fx_allowed` 门控，关特效时仍会响。⑤ 复用全局爆炸音用 `SoundManager.play_sfx("ExplosionSounds")`（与 `explosion_damage.gd` 同一个播放器）：简单可靠，但会重启正在播的爆炸音；要“绝不打断”可改 `play_sfx_once`（代价是撞上其它爆炸时可能不响）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [FX] 烘焙拖尾太死板 → 运行时像素飘带（轨迹点 + 1×1 `draw_rect` + `top_level`）
+- Evidence / 证据: `scenes/effects/maki_paintball_trail.gd`（`_pos`/`_age` 平行 Packed 数组、`begin/push/finish/clear/point_count`、`_draw` 沿相邻点法线画 1px 像素带、`top_level`）；`scenes/effects/maki_paintball_fx.gd` 在 `_set_arc_t` 里 `trail.push(global_position)`、`_on_arrive` 里 `finish`、`idle_state` 里 `clear`；`scenes/effects/pixelfx_maki_paintball_bolt.gd` 已去掉尾带、只留弹头（`BBOX_LIMIT` 94→62）。
+- Notes / 说明: 烘焙尾带随弹体刚性旋转，弧线飞行时不会弯曲，观感死板 → 拖尾改为运行时按**真实飞行轨迹**绘制：记录世界坐标点 + 年龄，`top_level` 脱离弹体变换；宽度 `4.6*k+1.0` 随年龄渐细、`sin(age*30+i*0.6)` 做横向扭转、三套 ramp 用亮色（`ramp[0]` 深色在深背景上会消失，尾端只用最暗一阶会断成虚线）；1×1 `draw_rect` 保持像素风，所有矩形在同一个 CanvasItem 内合批（实测整场 draw call 只 +1）；无点时 `set_process(false)`，空闲零开销。性能兜底顺序：2px 块绘制 → 缩短 `MAX_AGE`（0.24→0.18）→ 隔帧重绘（30Hz）→ 改成 `draw_colored_polygon` 单条网格飘带。**发光（2026-11-08）**：需要“微光”时给 Trail 挂 `CanvasItemMaterial`（`blend_mode=1`，ADD），颜色改半透明亮色（alpha 即强度：主体 0.38 / 外沿 0.22 / 头芯 0.80 / 尾端 0.26）；ADD 只做加法、永远不会把地面压暗，深色 `ramp[0]` 在 ADD 下等于无效而不是发黑——这同时解决了亮蓝地面上的“黑边/黑点”。亮背景要降 alpha（0.38/0.22 起步），否则泛白；暗背景预览会掩盖该问题，需用接近实机地面色验证。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [Pool] Maki 特效链池化优化：prewarm + 固定环形缓冲 + 到达回调
+- Evidence / 证据: `scenes/manager/PoolManager.gd:prewarm`（`pool_total>0` 跳过、按 `layer_group` 挂载、`idle_state` 收尾）；`scenes/player/maki/maki_ps.gd:_ready` 三行预热（`maki_paintball` 2 / `anomaly_paint` 4 / `floor_paint` 2）；`scenes/effects/maki_paintball_trail.gd` 固定 `PackedVector2Array(64)`/`PackedFloat32Array(64)` + `_head/_count` 环形缓冲；`scenes/effects/maki_paintball_fx.gd:active_state(..., arrive_cb)` 与 `_on_arrive` 回调；`maki_ps._spawn_paintball_visual` 已删除延迟 Tween，改传 `_spawn_paint_splat.bind(center, color)`。
+- Notes / 说明: ① “有池”不等于“不卡”：首次 `instantiate()` + `_ready()` 仍在战斗中发生，用 `prewarm` 在玩家 `_ready` 提前垫 2/4/2，并做幂等（池里已有节点就跳过），避免换角色/重建时越垫越多。② 高频轨迹历史不要用 `append`/`remove_at(0)`（会扩容/搬移），改固定长度环形缓冲，`Packed*Array` 只 `resize` 一次。③ 跨系统计时收口到效果自身：FX 到达时回调铺地面颜料，比 PS 另建 Tween 少一次分配，也不会出现“弹体被池回收但颜料照铺”。④ 明确不池化：`DamageData`（`_pending_extra` 同帧引用，共享槽位有别名风险）、Tween（一次性对象）、飘带的 `draw_rect` 命令（不是节点）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+
+### [Shader] 竖向液体充能条：ColorRect + ShaderMaterial（方框 + 液面波动 + 三色循环）
+- Evidence / 证据: `shaders/maki_paint_charge_bar.gdshader`（`fill` / `size_px` / `border_px`、`paint_cycle(TIME)` 三色分段 `mix`、`wave_amp/freq/speed`）；`scenes/player/maki/maki_ps.tscn` 的 `PaintEnergy`（ColorRect 16×24 + `ShaderMaterial`，`resource_local_to_scene = true`）；`scenes/player/maki/maki_ps.gd:_update_energy_bar()`（写 `fill` uniform）；写法仿 `scenes/debuff/frenzy_effect.tscn` 的 `BurnBar`。
+- Notes / 说明: ① 竖向充能条不需要贴图：方框/内衬/液体全在 canvas_item shader 里按 `UV * size_px` 画，`fill` uniform 由脚本写；② 材质必须 `resource_local_to_scene = true`，否则联机镜像/多实例共享同一 ShaderMaterial，液面互相影响；③ 颜色周期用 `fract(TIME/period)*3` 分三段 `mix(a,b,c)`，`period` 做成 uniform；④ uniform 更新放在扣数值之后（`_tick_paintball` 先更新再扣会让条短暂停在满格）；⑤ **Godot shader 已内置 `TAU`**，不要再 `const float TAU = ...`，否则编译报 `Redefinition of 'TAU'`；⑥ 预览/截图是线性空间，颜色会比 sRGB 观感发暗，判断颜色时看渲染色相即可。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-08
+- 2026-11-08（来源：user + code）：恶寒（chill）buff 的 tick 视觉从 `chill_dot.tscn`（PooledFollowFx + 蓝色 GPUParticles2D）换成参考库 `ice/freeze` 的冰晶段：`pixelfx_chill_frost.gd`（48×64 / 0.65s / 30 帧，45fps）——6 根棱柱贴身体生长、扫光、2 条裂纹、降级淡出；按用户要求**去掉地面霜**（不用 `freeze.gd` 的 `floorFrost`），并按 `HurtBoxMeasure` 脚底锚定 + `size.y/36` 缩放适配体型（0.8–2.0，measure 0.25s 缓存）。跟随节点 `scenes/debuff/chill_freeze_fx.tscn/.gd` 保持 `PoolManager.spawn_fx` 的 `is_idle/follow_body/play_anim/idle_state` 契约与池 key `"chill"`；`enemy_buff_manager` 只换 preload 一行，1s tick/层数/伤害逻辑未动。旧 `chill_dot.tscn/.gd` 已删除（buff 资源 id `chill_dot` 不变）。
+- 2026-11-08（来源：user）：恶寒 tick 特效**重做 v2**——上一版用的是 `ice/freeze`（施法冰冻）做成了冰刺，与用户要的 `status/frozen`（状态冻结）完全不像。定稿方案：① 不画冰壳（bodyless 下任何实体壳都会盖住敌人贴图），改为在跟随节点里把敌人 `sprite_2d` 的 modulate 乘上 HDR `Color(1.9,2.15,2.6)` → 身体被“冻白/冻蓝”，`idle_state()` 时若 `enemy_buff_manager.current_buff` 里还有 `chill_dot` 就保留 tint（否则 1s tick 之间角色会闪回原色）；② 烘焙层只画**霜饰**：一圈向内爬的霜蕨（椭圆近似轮廓）、64 点稀疏霜斑、头顶积雪、下缘小冰锥（带滴水）、飘雪、1Hz 抖动，`56×80 / 0.95s / 43 帧`；③ 非等比缩放 `(size.x/24, size.y/36)` 适配宽体型。坑：`modulate` 是**乘算**，`<1` 的“冷色 tint”只会把贴图压暗（第一版就是这个问题），要提亮必须走 HDR `>1`；预览里的 mock 敌人需要真提供 `sprite_2d` 属性，否则 tint 静默不生效。
+- 2026-11-08（来源：user）：恶寒 tick v3（按“上面下雪 / 身上冰晶闪烁 / 粒子左右抖动下坠”收敛）：去掉霜蕨、霜斑、积雪、冰锥、实体冰壳，只保留 ① 落雪（14 片 1px + 柔光，y -46→+6，左右摆）② 身体 5 个固定点亮斑（最亮一瞬才出 4 向 1px 十字，`Px.sparkle` 尺寸别 >2px，否则像白花）③ 7 颗碎晶先 `sin(age*40)` 左右抖 0.12s 再 `g=320` 下坠淡出。身体冻白仍用跟随节点的 HDR `modulate`（`Color(1.55,1.7,1.95)`，`idle` 时按 `current_buff` 决定是否保留）。画布 56×80、43 帧、45fps。
+- 2026-11-08（来源：user）：恶寒 tick v4：① 左右抖落改成**一次向两侧爆开**再抛物线（`t0=0.14`、`vx=±(55..85)`、`g=300`），不再是持续 sin 抖；② 细雪向中间收窄（`x *= 1-0.55u`）；③ 底部另起一组垂直慢落粒子（`vy=25..45`，与左右爆开分开画）；④ 新增吐息白雾 `chill_mist`（48×48/0.8s/36 帧），由跟随节点放在 `top_level` 精灵上、播放瞬间定位到嘴部世界坐标 → **雾团留在世界坐标**，敌人走开不跟随。主效果画布加宽到 80×80 以容纳 ±38px 的侧向碎晶；身体冻白仍用 HDR modulate。
+- 2026-11-08（来源：user）：恶寒 v4.1：左右爆开的水平初速减半（`vx = ±(27..42)`，落点整体向身体收拢一半，bbox 78→52）；消散改为**像素化**——每颗 2×2 碎块在 0.22–0.42s 内按 `Px.rand(px_x*13+i, px_y*7+i, 71) < dissolve` 逐格剔除，同时颜色 `C[6]→C[5]→C[4]` 降级，拖尾与柔光在 `dissolve>0.6` 后一起消失。比整体 alpha 淡出更有像素碎屑感。
+- 2026-11-08（来源：user）：恶寒 v5 冗余清理。① 画布按内容 bbox 收紧：`chill_frozen` 80²→**64×72**（origin 40,68→32,64，bbox 52）、`chill_mist` 48²→**24×24**（origin 24,34→8,14，bbox 9），两套合计 1.43MB→**0.87MB（−39%）**；② 删掉 v4 我自行加的身体 tint（`ICE_TINT`/`_apply_tint`/`_chill_present` 等约 30 行）——不在需求内、且与腐化 `corruption_tint` 互斥；③ `chill_mist` 去掉与雾团重复的 2 条细丝；④ `chill_freeze_fx.tscn` 的 Mist offset 交给脚本统一设置；⑤ manager 常量 `CHILL_DOT`→`CHILL_FX`（只改名，`CHILL_DOT_ID` 仍指 buff id）。坑：收紧画布后必须同步 `meta.origin`、节点 `ORIGIN` 与场景 `offset` 三处，否则特效会整体偏移。
+- 2026-11-08（来源：user + code + test）：通用参数化视觉通道（颜料弹首个接入）。① `ExtensionHooks.on_visual_activated` 支持第二参数 `params: Dictionary`；节点实现 `network_apply_visual(params)` 后，mod 的 `_on_visual_activated` 会用 `network_apply_visual` 方法并带参广播（`_sanitize_visual_params` 白名单：≤8 键、键≤24 字符、值仅 Vector2/Vector2i/Color/int/float/bool/String、float 有限），接收端 `CoopVisualSync.spawn_visual_effect` 直接调 `network_apply_visual`（旧节点仍走 `set` 属性 + `active_state()`）。② 白名单补 `res://scenes/effects/` 与 `network_apply_visual`；`_maybe_broadcast_visual_node` 对实现该方法的节点**跳过 child_entered_tree 的无参广播**，否则首次激活会先发一个漏参克隆。③ 颜料弹 `network_apply_visual` 用 `{from,to,color,splat_at}` 重放，远端到达在本地铺同色 `floor_paint`（纯表现、不结算、不播本机音效）；本地投掷端仍走 PS 回调，避免双份。④ 两份 mod 副本（`mods/etn_coop` 与 `mod_sdk/coop_mod`）必须逐字节一致；单机/无 mod 时 hook 为空、`notify_named` no-op。⑤ 审查：子弹/爆炸走 `ProjectileSpawner`+`on_projectile_spawned` 已通用；一次性场景特效走 `on_visual_activated`（本次补参数）；持续视觉走 `network_get_visual_state`/`network_apply_visual_state`；轨道/场地/召唤/道具/敌人为专用；异常颜料/地面颜料/Serina 等仍本地-only，高频迁移需限流/合批。⑥ RPC 签名变更必须递增 `PROTOCOL_VERSION`（v7→v8）并同步 `MOD_VERSION`（0.1.16→0.1.17），两份副本一致。
+- 2026-11-08（来源：user + code + test）：异常颜料/地面颜料/Serina 回血同步。① `anomaly_paint.network_apply_visual({"element"})`，MakiPS 在 `_spawn_anomaly_paint` 后广播（节流 100ms）；`floor_paint.network_apply_visual({"color"})`，`ink_cartridge` 先选色再 `active_state(color)` 并广播（节流 120ms）；本地表现频率不变，彩弹落地颜料仍由颜料弹克隆本地铺、不二次广播。② Serina 远端支援光环克隆只剥根脚本（`inst.set_script(null)`），`Aura` 子脚本保留，所以逐秒回血可用 `ExtensionHooks.on_support_heal` + mod `_server_support_heal`/`_remote_support_heal` 调 `Aura.spawn_heal()`；host 转发、发送端不回显，EX 光环本身已由 `_apply_support_aura_visual` 同步。③ `floor_paint` 场景在 `script/` 下，视觉白名单要补精确路径 `res://script/floor_paint.tscn`。④ RPC 变更后协议 v8→v9、`MOD_VERSION` 0.1.17→0.1.18，两份副本逐字节一致；探针覆盖 `anomaly_paint`/`floor_paint` 的 `network_apply_visual`。
+- 2026-11-08（来源：user + code + test）：Serina 重做后 EX 视觉在联机的真正缺口。① 重做后的 `serina_as.tscn` 没有 AnimationPlayer，mod 的 `_apply_support_aura_visual` 仍找 `new_animation` → `ap == null`；克隆根脚本被 `set_script(null)`，`Aura.play()` 没人调 → 远端只有 `_ready` 的 `_hide_all()`，什么都看不到。② 修法：`serina_aura.play(target: Node = null)` 支持传目标（默认本机 Player），mod 在 serina 克隆 `add_child` 后 `Aura.play(镜像玩家)`；`play` 里 `_heal.set_target(target)`，上轮的 `spawn_heal` 才会挂到正确的人。③ 结束用 `Aura.stop()` + 0.35s 延迟释放，保留环倒放收拢；旧 AnimationPlayer 分支保留兼容。④ 教训：改本体重做特效后要回头审 mod 的远端克隆分支（可能仍在等旧节点/旧方法名），不能只看单机效果。⑤ 其余重做特效复核：恶寒/燃烧/中毒状态 FX 由各端 buff tick 本地 `spawn_fx`（镜像只抑制伤害不抑制 FX）已同步；腐蚀领域走专用 field RPC；Maki/异常/地面颜料已走通用视觉通道。
+
+### [Combat] 感电（shock_dot）用「单链跳转 + 链命中易伤」实现群体异常
+- Evidence / 证据: `script/shock_chain.gd`（`ShockChain.tick` / `_build_path`（候选表 + `{body, manager, entry}`）/ `_candidate_pool` / `SHOCK_RETRY_TICKS=2` / `GLOBAL_GAP_MS=90` / `HOP_DECAY=0.85` / `replay_remote` / `on_shock_chain` 通知）；`scenes/manager/enemy_buff_manager.gd`（`SHOCK_DOT_ID`、`shock_chain_hit`、`add_shock_vuln`、`network_set_shock_vuln`、`reset_shock_cd`、`_update_shock_timing`、`_rollback_shock_vuln`）；`script/Stats.gd:shock_layer`；`script/PlayerData.gd:base_shock_layer/shock_layer_add`；`scenes/player/maki/maki_ps.gd:Element.SHOCK`；`scenes/debuff/shock_chain_arc.tscn`；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_on_shock_chain` / `_remote_shock_chain` / `_remote_shock_vuln` / `PROTOCOL_VERSION=10`）；`script/extension_hooks.gd:on_shock_chain`；`tests/shock_chain_probe.gd`（本地，不入库）。
+- Notes / 说明: ① 形态是「一条链走到底」，不是两两独立连线：链头 = 谁先到 `shock_cd` 谁发起；每跳选最近的、未被本链访问过的感电目标，跳距 ≤ 当前节点层数的射程，节点数 ≤ `min(6, 1+链头层数)`。② 链走完**先重置整条链的 `shock_cd`、出表现，再按跳序结算伤害，最后给仍存活的节点叠易伤**；本次命中不吃自己这层 5%，下一次链才吃。顺序反了会让本次链的易伤提前生效（5 层单跳会从 32 涨到 34）。孤立目标（路径 <2）把 `shock_cd` 置 2 tick 重试，避免每 tick 全表扫描。③ **易伤只在链命中时叠**（Maki 的感电直伤不叠）：链只由 host 跑、客机回放同一链；直伤只有拥有者端跑。④ 易伤写 `EnemyStats.anomaly_hurt_damage_mult`（与颜料标记同一乘区、加法共存），靠 `_on_entry_removed` 按 `0.05×vuln_stacks` 回滚；`EnemyStats.update_body_ability()` 不重置该字段，所以不会被属性重算冲掉。⑤ 层上限走施加者的 `shock_layer`（燃烧同机制）、时长恒定 4s/层；客机转发 buff 时 mod 的 `_applier_stats` / `_sanitize_applier_stats` 必须带上 `shock_layer`，否则 host 侧静默退回默认 5。⑥ 占位电弧接口冻结为 `play(points, power)`；正式特效留待后续参考 pixelfx `lightning/chain-lightning`（它是固定路径 + 施法者动作，不能直接当动态链用）。⑦ 联机链路（2026-11-09）：原实现客机镜像也本地跑链（`_tick_shock_dot` 无 gate）并本地 `add_shock_vuln`，而客机的 `resolved_damage` 由自身镜像的 `anomaly_hurt_damage_mult` 算出、被 host 直接采信（`HealthComponent.take_damage(..., resolved_damage)` 在 `resolved_damage>=0` 时不再重算），两端链路径不同会让同一发伤害在两个玩家端数值不同。现改为：host 链走完通过 `ExtensionHooks.on_shock_chain` 广播 net_id 序列 + 每节点 `vuln_stacks`；客机 `ShockChain.replay_remote` 只回放 VFX + `network_set_shock_vuln`，镜像 `_tick_shock_dot` 跳过本地建链；`shock_dot` apply/刷新时 host 补发 `_remote_shock_vuln`，中途加入/重连从 host 当前层数起步。协议 9→10。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-09
+- SUPERSEDED: 2026-11-27（来源：user | test）伤害侧的全局单链门 `GLOBAL_GAP_MS=90` / `_last_chain_ms` 已删除——它实际等价「每 tick 全局只出 1 条链」，场上感电目标一多就被按 1/N 摊薄（见文末新条目）；现在伤害侧不限，上限只保留在电弧表现（`fx_allowed("shock_chain", 80ms)` + 池上限）。
+
+### [Combat] 玩家侧感电：固定 2% 最大生命 + 层=频率 + 免疫接口
+- Evidence / 证据: `resources/buff/player_buff/player_shock.tres`；`resources/buff/components/player_shock_component.gd`（`PLAYER_SHOCK_HP_RATIO=0.02`、`SHOCK_KNOCKBACK_FORCE=140`、`get_shock_entry`/`shock_chain_hit`/`_on_global_tick`）；`script/shock_chain.gd`（`is_immune`、`_candidate_pool` 的 `"ShockCarrier"` 组、`max_hp>0`/`can_hurt` 过滤、`chain_dir` 传给击退）；`scenes/enemies/enemy_fire_field.gd`（`only_hurtable`）；`scenes/enemies/enemy_shock_field.tscn`；`script/Stats.gd`/`SummonedStats.gd`/`EnemyStats.gd`（`shock_immune`）；`scenes/manager/enemy_buff_manager.gd`（`shock_chain_hit` 免疫检查 + 可选击退参数）；`scenes/summoned/mobu_trinity/mobu_trinity.tscn`（`max_hp=0`/`can_hurt=true`）、`scenes/player_support/kei/kei_summoned.tscn`/`scenes/update_item/utaha_turret_body.tscn`（`max_hp=0`/`can_hurt=false`）；`tests/_tmp_player_shock_probe.gd`（本地，不入库）。
+- Notes / 说明: ① 玩家/召唤侧单跳**固定 2% 最大生命**（`PLAYER_SHOCK_HP_RATIO`），不吃层数/易伤/跳数衰减；层数只影响触发频率（`interval_ticks_for`：12/10/8 tick），也沿用共享射程/跳数。② 与敌人 `shock_dot` 共用一条链：候选池 = 感电敌人 + `"ShockCarrier"` 组里的玩家/可受伤召唤物；每节点用自己的条目结算（敌人 Maki 公式，玩家/召唤 2%），玩家/召唤不叠易伤、不写 `anomaly_hurt_damage_mult`。③ 现有召唤物全是 0 血/不可受伤；`mobu_trinity` 是 `can_hurt=true`+`max_hp=0` 的**伤害转发型**，若不跳过会把感电转给玩家，因此三处过滤：候选池 `max_hp>0 && can_hurt`、场地 `only_hurtable`、组件 `activate` 守卫；`kei`/`utaha_turret` 是 `can_hurt=false`。未来 `max_hp>0 && can_hurt=true` 的召唤物才会进链/吃 2%。④ **免疫接口**：`Stats`/`SummonedStats`/`EnemyStats.shock_immune`，或目标实现 `is_shock_immune()`；`ShockChain.is_immune()` 统一判定。只免疫伤害，不阻止链节点/传导。⑤ 2% 先于玩家护甲/`hurt_mult`/召唤 `global_hurt_damage`，实际更低；玩家 3 层约 2.5%/s、1 层约 1.67%/s，比火 DOT（5/s）轻。⑥ 联机玩家侧链本轮 LAN 门控关闭；敌人侧 host 同步（`a55f719`）不变。⑦ 玩家侧命中沿链方向击退（2026-11-10）：`ShockChain.tick` 取 `(链尾 - 链头).normalized()` 作为 `chain_dir`，传给 `shock_chain_hit(decay, chain_dir)`；`player_shock` 组件设 `knockback_force=140` + 方向，链头/链尾同点（零向量）时 `Vector2.RIGHT.rotated(randf()*TAU)` 随机兜底；免疫时（`ShockChain.is_immune`）不击退。敌人侧 `shock_chain_hit` 只加可选参数并忽略，保持不击退；召唤物按 `knockback_on_hurt`。玩家 `apply_knockback` 直接写 velocity，`knockback_resis=20` 时 140→112，`MAX_SPEED=150`。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-10
+
+### [Coop] 玩家/召唤物侧感电链：host 建链、owner 结算、镜像只当链节点
+- Evidence / 证据: `script/shock_chain.gd`（`tick` 的 `on_shock_chain` 带 `chain_dir`、`replay_remote(bodies, power, stacks, dir, local_mask)`、`_manager_for` 走 `ShockCarrier` 组）；`resources/buff/components/player_shock_component.gd`（`_is_remote_mirror`、`replay_shock_hit`、`_apply_shock_hit`）；`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_on_shock_chain` 的 `_chain_node_ref`/`_live_summoned_net_id`、`_remote_shock_chain` 的 refs+local_mask、`_gate_player_buff_apply/remove` 的 `player_shock` 特例、`_send_summoned_buff`、`PROTOCOL_VERSION=11`、`MOD_VERSION="0.1.20"`）；`mods/etn_coop/net/coop_net.gd` 副本；`scenes/enemies/enemy_shock_field.tscn`。
+- Notes / 说明: ① 现状是联机只同步敌人链：`_on_shock_chain` 只映射 `_live_enemy_net_id`，玩家/召唤物节点被丢弃；客机 `replay_remote` 只解析敌人、不结算。② `_gate_player_buff_apply` 会把远端玩家镜像的 buff 转交本人并 return true 跳过镜像 → host 的 `ShockCarrier` 没有客户端玩家，host 的链选不到他；必须给 `player_shock` 开特例：镜像也 apply + 同时 `_send_player_buff` 转交本人，且不写 `_support_buffed_peers`（否则支援 EX 结束会误删 player_shock）。③ 玩家 HP 以本人状态为准（`_apply_player_state`），host 镜像挨打会被状态同步冲掉，所以 2%/击退必须在 owner 端结算。④ 方案：链 ref 带类型（敌人/玩家/召唤物）+ `chain_dir`；客机 replay 按 `local_mask` 只对本机玩家/召唤物调 `replay_shock_hit`（不依赖本地条目，容错 buff 转交晚到），host 镜像的 `shock_chain_hit` 由 `_is_remote_mirror` 直接 return；敌人仍走 `EnemyBuffManager` 的 vuln 同步；VFX 用全部 bodies。⑤ 召唤物复用 `summoned_by_net_id`/`summoned_owner_by_net_id`/`_send_summoned_buff`；现有 0 血/不可受伤召唤物仍被候选池过滤，未来可受伤召唤物才触发。⑥ 玩家自己的 LAN 起链继续关闭，敌人链头覆盖玩家节点，避免双链双份。⑦ 协议 10→11、`MOD_VERSION` 0.1.19→0.1.20，两份 mod 副本逐字节一致。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-10
+
+### [FX] 感电链：动态连线走运行时绘制，不套用 pixelfx 整画布烘焙
+- Evidence / 证据: `scenes/debuff/shock_chain_arc.gd`（`play(points, power)`、`_rebuild`、`_update_glow`、`zigzag/bowed` 移植、`_draw_paths` 两层描边（2026-11-10 由三层合并；原 5px 深靛外晕已删）、`_draw_node`、节点火花/短弧段走 `_mesh: MultiMesh` + `draw_multimesh`、`REDRAW=0.033`、`_sfx`）；`scenes/debuff/shock_chain_arc_glow.gd`（ADD 12/8/4px + 节点柔光）；`scenes/debuff/shock_chain_arc.tscn`（`Glow` 子节点 + `CanvasItemMaterial blend_mode=1`、`AudioStreamPlayer` `elliottklein__spark.wav`）；`script/shock_chain.gd:_spawn_arc`；`docs/REFERENCE_PIXELFX.md:163`（LIVE 58.6ms/帧）。
+- Notes / 说明: ① pixelfx 的 `lightning/chain-lightning` 是固定 248×104 画布 + 固定 HAND/HOPS + 施法者动作的一次性演出，**不能直接当任意长度/角度的链**；逐跳烘焙固定长度贴图再拉伸会拉宽像素、跳与跳之间出接缝，所以链本体走运行时 `draw_polyline`（只画几十条折线，远低于整画布 LIVE 的 58.6ms/帧）。② 视觉只借参考库的**形状与笔触**：`zigzag` 中点位移到 ~3px、`bowed` 中点法线偏移 `-L×0.05..0.15`、分叉 `forks=0.35`；描边为蓝紫外体(2.5px，分叉 1.5px)→浅紫亮芯(1px)（2026-11-10 由三层合并；原 5px 深靛光晕层、α0.72 已删），所有点 `roundf` 保像素锐利；背后另有 ADD `Glow` 子节点（12/8/4px 三层加色，alpha 见脚本常量，`CanvasItemMaterial blend_mode=1`、`show_behind_parent`）+ 节点柔光。`_rebuild` 缓存 `packed` 供 `draw`/`Glow` 共用，节点爬行电弧 `play` 时预计算，`_to_packed` 只在 `_rebuild` 调。③ 时序：`WIND=0.02` + 每跳 `LEAP=0.03` 的逐步 reveal（亮头 + `circular_1.png` 柔光），落地节点白核 + 扩散环 + 爬行电弧 + 火花；每 0.033s（30Hz）用 `play_id+跳号+redraw` 重播抖动，其余帧不 `queue_redraw`，淡出走 `modulate.a`。④ 调色与伤害数字同源：外体 `#754DFF` / 亮芯 `#F2EDFF` / 光晕 `#120D33` / 火花 `#B39EFF`，整体读作蓝紫，和恶寒蓝/腐化紫各拉开约 26°。⑤ 音效放 FX 内的 `AudioStreamPlayer`（`elliottklein__spark.wav` 0.28s，-10dB，pitch 1.05–1.30，90ms 静态节流）；wav 比链短、不会拖尾，pitch 抖动让每次链略有差异。⑥ 池契约不变（`is_idle/idle_state` + `shock_chain` 池/门控），`ShockChain` 结算零改动；抓帧时若用 `Engine.time_scale` 冻结会被 `GameEvents` 的慢放管理覆盖，正确做法是停掉自动循环、手动 `play` 后设 `_age` 再 `get_tree().paused = true`。⑦ **本项目 2D canvas 不参与 Environment glow**：实测 `WorldEnvironment`（`glow_enabled`、strength 0.3、levels 2/3/4 非零、阈值 1.0、screen 混合）配 HDR `Line2D(Color(3,3,3))` 与 `Line2D(Color(0.3,0.35,1.8))` **完全没有 bloom**，所以 HDR>1 不能当发光手段；发光必须用 `CanvasItemMaterial.BLEND_MODE_ADD` 手动叠层。`shock_chain_arc` 的 `Glow` 子节点（`show_behind_parent`）画 12/8/4px 三层加色（0.06/0.10/0.28）+ 节点 `circular_1.png` 柔光，根节点原用 5px 深靛外圈保证亮地面的轮廓（2026-11-10 已删，浅色背景下改由 ADD 光晕承担轮廓，见下方 2026-11-10 条目）；ADD 的 alpha 即发光强度，宽层别超过 ~0.08，否则糊成一条宽带。⑧ 成本模型（实测 10 目标×5 层、6 跳链，test_room，vsync 60）：`TIME_PROCESS` 8.34→9.55ms、`RENDER_TOTAL_DRAW_CALLS_IN_FRAME` 95→264；逻辑（10Hz tick/候选扫描/伤害结算）低于测量噪声，成本主要是每链约 85 条绘制命令（节点白核/扩散环/爬行电弧/火花 + 3 层描边 + ADD 光晕）。`packed` 缓存/电弧预计算只减少分配，不减少 draw calls；要再降成本应合并火花/电弧的 `draw_*` 或减少节点特效，而不是继续抠逻辑。
+- Follow-up / 后续（2026-11-10，来源：code + test）：感电链降本落地三条。① **池上限 24→12**（`PoolManager.gd:103` 注释里记了理由）：`_spawn_arc` 先过 `fx_allowed("shock_chain", 80)` 全局节流、单链寿命只有 `WIND 0.02 + LEAP×跳 + HOLD 0.10 + FADE 0.06 ≈ 0.25–0.35s`，**真实并发峰值 ≤5**，所以降 cap 只省驻留节点（72→36 个，其中 12 个 `AudioStreamPlayer`），**不省帧时间**；12 仍高于并发 5，不会触发 `get_pool` 满额强收活跃链（那条路径会把最旧的活链 `idle_state()` 截断）。② 描边 **三层→两层**：删 5px 深靛外晕，外体 `BODY` 加宽到 2.5px（分叉 1.5px）接住视觉重量，外扩辉光仍由 `Glow` 子节点负责。③ 每节点火花（`4+power` 个 2×2 方块）与两段短弧改走**一个 `MultiMesh` + 一次 `draw_multimesh`**（单位 quad 靠实例变换缩放/旋转，实例色自己乘 `modulate.a`，淡出期补 `queue_redraw()` 让烘进去的 alpha 跟着衰减）。实测（`tests/_tmp_shock_drawcalls.gd`，5 条 6 跳链、play 后 0.22s 全落地时采样 4 帧 × 6 轮）：`RENDER_TOTAL_DRAW_CALLS_IN_FRAME` **476.8 → 378.7（两层）→ 354.7（再叠 MultiMesh）**，即每条链 **95.4 → 70.9（−25.6%）**；拆开看两层贡献 −20.6%、MultiMesh 只有 −6.3%——`draw_rect`/`draw_line` 在同一个 canvas item 内已被引擎部分合批，但**每层 `draw_polyline` 各算一次、完全不合并**，折线条数才是链的主成本。浅色背景（`Color(0.72,0.68,0.58)`）抓帧确认删外晕后轮廓仍可读：对比度由 ADD 光晕承担，不是靠深靛外圈。要再降只能减 `draw_polyline` 条数（`draw_polygon` + UV 分带 shader 把 2 层并 1 次），**不要换 Line2D**：Line2D 不能分叉，每个 fork 一个节点会把驻留节点从 36 推到 60–180，且默认抗锯齿会破坏 1px 硬边。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-09
+
+### [FX] 大/小爆炸改烘焙帧：+6.5MB 显存换 −30 节点 / −10 draw call
+- Evidence / 证据: `scenes/effects/pixelfx_explosion_lib.gd`（`spawn_blast` / `scorch` / `draw_flashes` / `draw_rings` / `tick_timers`）、`pixelfx_explosion_small.gd`（`size [160,160]`、`origin [80,80]`、`duration 0.55`、`fps 30`）、`pixelfx_explosion_big.gd`（`[224,224]`、`[112,112]`、`0.85`、外加 `AFTERSHOCK_AT=0.17` 的二次环 + `SECOND_FLASH_AT=0.20` 的补闪）；产物 `scenes/effects/explosion_small_frames.res`（18 帧）、`explosion_big_frames.res`（27 帧），由 `script/bake_pixelfx_fx.gd` 烘焙并做 bbox/空白帧断言（limit 156 / 220，实测 worst 127 / 186）。运行时 `script/explosion.{gd,tscn}`、`script/small_explosion.{gd,tscn}` 改成「根 Node2D + 一个 AnimatedSprite2D」，`centered=false` + `offset=-origin`，`animation_finished → idle_state()`。探针 `tests/_tmp_explosion_drawcalls.gd`、`tests/_tmp_explosion_preview.gd` / `_tmp_explosion_baked_preview.gd`（都不入库）。
+- Notes / 说明: ① **库里的爆炸是 5.4s/7.2s 的"英雄级"演出**（162/216 帧，按 RGBA8 算 46–93MB），不能直接搬；本次是按参考库的**相位结构**（白闪→冲击环→火球→烟→火花碎屑→焦痕）在 ENN 的尺度/节奏上重写，不是逐行移植。② 俯视改编四处关键：地面环 `Px.band(..., sy=1.0)` 改正圆；焦痕从"地面线上的 3 行横条"改成 `hypot(x,y)/r` 的圆盘；`Y=-RAD*0.3`（火球抬离地面）改 `Y=0`；**删掉 blaze/抛物线弹道**（它们依赖侧视地平面，`Bits`/`GRIT` 会全部落在 y=0 一条线上）。③ 0.55–0.85s 内火球会"烧完就没了"（`P.FIRE` 的颜色只由年龄决定，`FIRE_RAMP` 8 档从白烧到棕），撑住中段靠两招：**第二波延迟补喷**（`fire_wave2`，`delay=dur*0.18..0.38`）+ 烟色传 `F[3]`（`P.SMOKE` 会按年龄把传入色混向烟色，形成"火冷却成烟"，传 0 则一上来就是深灰）。④ 冲击环别用 `p.ring`（平涂 + 低 alpha 变虚线），用 `Px.band` 才有外沿白热边；且 `r1` 只到 `1.35×RAD`——按参考库的 `1.75×` 在全屏俯视下像 UI 圆环。⑤ **最外层暖光半径必须 clamp 到 `canvas/2-14`**：`RAD*3.2` 在 208 画布上直接顶到边缘，`Baker.edge_fade` 只减光不缩几何，bbox 断言会以 `bbox 206 exceeds 204` 失败。⑥ 代价与收益（实测）：显存 **+≈6.9MB**（小 18×160²×4=1.76MB + 大 27×224²×4=5.17MB，随 `explosion_damage.gd` 常驻）；单颗大爆炸从「9 节点 + 6–9 个 `CharacterBody2D` 碎片（各带 2 Timer）」= **33–45 节点、10–13 draw call** 降到 **2 节点**；探针 10 颗同屏 `delta=1.0` draw call（10 个实例正好播同一帧，被 2D 合批；不同帧时上限 10）、`nodes_delta=20`。填充率从 1.3 屏降到 0.22 屏（224²）。⑦ 门控改动：原来 `fx_allowed(&"explosion", 50ms)` 只拦**碎片**，现在碎片并入帧内、没有"只拦碎片"的位置；改成 `PoolManager.effect_freq_off()`（只尊重"特效关"总开关）——**不要改回 `fx_allowed`**：50ms 全局间隔会把同一帧的大+小两颗爆炸吞掉一颗。`script/explosion_particles.{gd,tscn}`、`explosion_smoke_particles.tscn` 与 `IDLE_LIMITS` 里两条池上限一并删除（全仓已无引用）。
+- Follow-up / 后续（2026-11-10，来源：code）：两个实现坑。① `@onready var _sprite` 在 `_ready()` 里被置 `visible=false` 后，`active_state()` 只把**根节点** `visible=true` 不会让子精灵回来，表现是"爆炸完全不显示"——必须显式 `_sprite.visible = true/false`。② `p.shade` 的回调写的是 `Out.c`，最终写进 `PackedInt32Array`，**只能给 int 颜色**；传 `"#0d0a12"` 这类字符串会刷 `Invalid assignment of property or key '<n>' with value of type 'String' on a base object of type 'PackedInt32Array'`，要在回调外先 `Px.hex()` 转好。
+- Follow-up / 后续（2026-11-10，来源：user + code）：大爆炸补"炸出燃烧碎块"（参考 `explosions/barrel-explosion.gd` 的 `staves`）。落地形态：`spawn_blast` 生成 15 块 8–15px 的短石条（`chunk_sp 90–170` / `chunk_drag 1.8` ⇒ 最远 ≈94px，不越 224 画布；`chunk_life 0.62–0.80s`；`heat 0.55–0.95` 以 0.8/s 衰减），`Lib.draw_chunks()` 自绘、`Lib.tick_chunks()` 冷却并在跨过 0.35 时原地补 2 颗 `EMBER`。四条经验：① 碎块必须画在 `ps.draw(p,"front")` **之后**（同 barrel 把 staves 放在 drawPs 之后），否则会被晚期火团整片盖住；② 横截面要 4 行（描黑 / 背光暗 / 受光亮 / 拖尾热边），并且 `heat>0.72` 时**整块换成火色 `F[5]`**、`>0.5` 换 `F[4]`——只给边缘上色的话，在 640×360 下碎块会被读成"火花"；③ 调了 `draw_chunks` 就**不要再调 `Px.Bits.draw()`**，同一块会画两遍；④ 尺寸标定：`5–12px` 读作碎屑/火星，`8–15px` 才读作"碎块"，再大就像漂浮的砖。本条不改变开销（仍是 2 节点 / 1 draw call / 显存不动，bbox 186 限 220）。
+- Follow-up / 后续（2026-11-10，来源：user + code）：按"油桶的抛物线碎片 + 核爆的橙黄粒子、本体只比小爆炸大一圈"再改一版。① **假 Z 抛物线**：俯视没有真实重力方向，碎片用 `{x,y,z,vx,vy,vz}` 自己积分（`vz -= 900·dt`，绘制在 `y−z`，地面再补一个随高度变淡的影子点），`z<=0` 时 `vz<-70` 就弹一次（`vz=-vz*0.35`、平面速度×0.6）否则静止；**不再用 `Px.Bits`**——它没有 Z，且它的 `update/draw` 会把碎片绑死在平面运动上。② 空间配比是硬约束：`平飞 ≤ 画布半宽−10` 且 `平飞 + 抛高 ≤ 半宽−2`（224 画布 ⇒ 平飞 77 + 抛高 22 = 99 < 110），否则 bbox 断言直接失败。③ 本体缩小：`RAD 56 → 42`（小爆炸 34），环半径 57 vs 46 ≈ 1.24×，画布仍留 224 给碎片抛落用——**"本体缩小"不等于"画布缩小"**，缩画布会把抛物线顶到边缘。④ 橙黄粒子：火花从**火球外缘起飞**（`spark_r=0.55·RAD`，从中心起飞会被火球整片盖住）、速度降到 130–220 但寿命拉到 0.26–0.34s（快而短的话，等它飞出火球就已经死了——这一版第一稿就踩了：100ms 后全被火球吃掉，两版烘焙出来的帧**逐字节相同**），ramp 抬到 `[F[7],F[6],F[5],F[4]]`（白→奶黄→金→橙）才是"核爆"色，原来的 `[F[6],F[5],F[3],F[2]]` 会读成暗红拖尾。⑤ 碎片画在 `ps.draw(front)` 之后（同 barrel 的 staves 在 drawPs 之后），否则被火团盖住。开销仍不变：2 节点 / 1 draw call（10 颗同屏 `delta=1.0`、`nodes_delta=20`）、显存 6.9MB 不动、bbox 182 限 220。
+- Follow-up / 后续（2026-11-10，来源：code + test）：复审收尾（纯重构，画面逐字节不变）。① **两个运行时脚本合并**为 `script/baked_explosion_fx.gd`：`explosion.gd`(50 行) 与 `small_explosion.gd`(47 行) 差异只有注释 + `POOL_ID`/`FRAMES`/`ORIGIN` 三行，改成导出属性 `pool_id` / `frames` / `origin`，两个 `.tscn` 只填导出值。池 id 不变，联机按**场景路径**映射，不依赖脚本常量。② 删掉 `pixelfx_explosion_lib.gd` 里已死的 `const B := Px.B`（改用自积分抛物线后全文件无 `B.`）。③ `scorch`/`draw_chunks` 里每次调用都重算的 `Px.hex` ×5、`Px.ramp(STONE_RAMP)`、`offsets` 数组全部提到 `static var`/`const`（只有烘焙期受益，运行时本来就是 0，属洁净度）。④ `tick_chunks` 加"全部静止且凉透即 return"早退。⑤ **复审结论**：运行时已无可优化项（2 节点 / 1 draw call / 0 CPU 实测），剩下的只有显存，且三刀都要拿观感换：`A` 小画布 160→128（6.93→6.30MB，但要同时降 `spark_sp`，否则火花被裁）、`B` 大画布 224→192 + `chunk_vz 100–160`（→5.56MB，抛高 22→14px）、`C` 大时长 0.85→0.72（→5.98MB，砍碎片落地的尾巴）；全做 ≈4.9MB。**默认不做**。⑥ 验证时注意：`tests/_tmp_explosion_preview` 是 wall-clock 抓帧，同一个 450ms 在两次 run 之间会差一帧（同一份代码跑两次也一样），比对重构结果时不能把这种抖动当回归——判据用 100/250/800ms 三帧逐字节一致。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-10
+### [FX] 燃烧 / 中毒 DOT：从"每跳喷一口"改成常驻光环（俯视、无身体重绘、无地板）
+- 结论 / 现状：`fire_dot` / `poison_dot` 两个"每跳喷一口"的特效已删除，改为常驻循环光环：`scenes/debuff/burning_aura.tscn`（`burning_aura_frames.res`，36 帧 / 80×80 / 1.2s@30fps）与 `poison_aura.tscn`（48 帧 / 80×80 / 1.6s@30fps）。运行时由 `script/status_aura_fx.gd` 跟随敌人、按 hurtbox 高度缩放、循环播放；显存合计约 **2.05 MB**（0.88 + 1.17）。
+- 为什么改 / Reason：① 燃烧是 `FIRE_DOT_INTERVAL 20`（10Hz 计数 ⇒ **2s 一跳**），0.3s 的喷发后面有 1.7s 敌人身上什么都没有，"在燃烧"读不出来；② 中毒 `POISON_DOT_INTERVAL 3`（**0.3s 一跳**）+ `_fx_follow_allowed` 去重，实际本来就是"播 0.5s、停 0.1s"的准常驻，还白付每跳 spawn 与 O(池大小) 扫描；③ 参考库 `status/burning`、`status/poisoned` 本身就是 `"loop": true`。燃烧的填充率也从"16 × 160px 加法粒子 ≈0.9 屏/敌"降到 80×80 quad ≈0.04 屏/敌。
+- 无身体改造：两个效果原本都 `"actor": 2`（要读 silhouette 在身体上画火/焦痕/暗纹）。落地做法是**丢掉所有身体相关绘制**——`Lib.shape`/`Lib.colorAt`、身体闪白/闪橙、衣服焦痕、中毒的身体变色与摇摆、`actorAlpha`——把热点换成**固定虚拟身体坐标**（原点=身体中心，24×36，燃烧 6 点 / 中毒 3 处水泡 + 4 处毒汗），只保留火舌 `Lib.tongue`、火星 `Lib.ember`、薄烟 `Lib.smoke`、水泡鼓起→破裂、毒汗渗落。
+- 用户约定：**不做地板部分**（地环、地光、焦痕、影子全部不画），毒汗落到虚拟脚底 `FLOOR_Y` 就消散、不画地面。因为不贴地，锚点用 `HurtBoxMeasure` 的 **center（身体中心）** 而不是脚底（`corruption_aura.gd` 用的是脚底）。
+- 生命周期（三道保险，缺一会漏）：`enemy_buff_manager._on_buff_applied` → 建光环；`_on_layer_changed` → `set_strength(layer)`；`_on_entry_removed` → `_drop_dot_aura`；再加 `_exit_tree()` 兜底（回合清场走 `queue_free`，不会触发 `_on_entry_removed`），以及光环自身 `_physics_process` 里检测 `target.is_idle == 1`（敌人回池）后自灭。跳伤反馈用 `flare()`：0.14s 的 `_sprite.modulate` 提亮 Tween（依赖项目已开的 `hdr_2d`）。
+- 坑 / Pitfall：① **层数强度不要改 `speed_scale`**——那等于改帧率，会破坏烘焙的 30fps 节奏（`godot-baked-vfx` 的坑表明确列了这条），改用 `modulate` 提亮 + 不透明度；② 光环是"每个敌人一个、低频创建"，**不能走 `PoolManager.spawn_fx`**，会被 `_fx_follow_allowed` 限流；③ 复用节点 `play()` 前要 `set_frame(0)`；④ 前景光环 `z_index = 1`（子弹 2/3 仍在其上）。
+- 已验证 / Verified：`tests/_tmp_aura_runtime` 抓帧确认跟随/缩放/提亮/回池自灭；`tests/_tmp_dot_aura_integration` 在真实 `test_room` 里给 sandbag 挂 buff → 两个光环都创建、可见、缩放正常、移除后清空（4/4 CHK OK）；`--headless` 启动无 `SCRIPT ERROR`；烘焙断言 `burning 60/78`、`poison 55/78`，均无空帧。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-10
+- Follow-up / 后续（2026-11-10，来源：user + code）：中毒光环补"发光感"（对齐燃烧）。火的发光来自两处——每个热点一个 `p.glow(13→21, F[4], 0.26→0.64)`，以及火舌里的 `F[6]/F[7]` 高亮核；而毒的雾是 `Lib.smoke` 的纯漫反射、只有水泡上 4px/alpha0.3 的小 glow，所以看着"不发光"。落地做法：① 身体核心两层 `p.glow`（外 21→27 半径 alpha 0.16→0.30，内 10→13 半径 `P[7]` 0.20→0.38），随 tick 呼吸；② 雾团把 `Lib.smoke` 的 **`warm` 参数用起来**（`u<0.6` 时它会在雾里再画一层 `mix(c,warm,0.5)`，这是库自带、之前白白关掉的"透光内核"）；③ 新增 10 颗发光孢子（`P[7]/P[6]` 1px + `p.glow(3.0)` 向上飘），对应燃烧的火星；④ 水泡/破口 glow 半径 4→6.5、6→8，毒汗落点 3→4。另把 `flare()` 的提亮色改成 `@export flare_tint`（燃烧暖白 `(1.8,1.5,1.2)`、中毒绿白 `(1.2,1.9,1.35)`），否则毒跳伤会闪成暖白。bbox 55→56（限 78），帧数与显存不变。
+- Follow-up / 后续（2026-11-10，来源：user + code + test）：跳伤脉冲去掉 `Tween`。原来每次跳伤 `create_tween()` 一个 0.14s 的 `tween_property`；中毒 0.3s 一跳、30 个中毒敌人 ≈ **100 个 Tween/秒**（每个都带对象分配 + SceneTree 注册 + 每帧插值），而脉冲本身就是一条"1→0 的衰减"。改成：`_flare_t` 一个 float，`flare()` 只置 1.0 并立刻写一次 `_sprite.modulate`，衰减放在光环**已有的** `_physics_process`（`_tick_flare`，ease-out `k²`），归零后写一次白就停写。实测：30 个光环同时 `flare()` 后 `get_tree().get_processed_tweens()` = **0**（改前 30），衰减完毕 `_flare_t == 0` 且 modulate 回到 `Color.WHITE`，0.05s 间隔连打 3 轮也不累积。另外两个坑：① 脉冲**时长要按跳伤间隔配**——0.3s 一跳配 0.14s 等于 47% 时间在亮，是持续闪烁不是脉冲，所以做成 `@export flare_time`（燃烧 0.14 / 中毒 0.09）；② 脉冲色和层数强度必须分开写：`flare_tint` 写 `_sprite.modulate`、`set_strength` 写根节点 `modulate`，两者相乘互不覆盖；`idle_state()` 里要把 `_flare_t` 和 `_sprite.modulate` 一起复位，否则复用时会先亮一下。
+- Follow-up / 后续（2026-11-10，来源：user + code + test）：玩家/召唤物的燃烧视觉换成同一套烘焙光环。玩家侧燃烧**不走** `enemy_buff_manager`，而是 `resources/buff/player_buff/player_fire_dot.tres` → `player_fire_dot_component`（BuffComponent），原来是一个 `amount 16 / smoke.png / scale_max 2.5` 的加法粒子（≈0.9 屏/实例、红色）；现在删掉粒子，运行时创建 `AnimatedSprite2D` 播 `burning_aura_frames.res`（共享资源，**不新增显存**），填充降到 0.04 屏。三条关键结论：① **火场 `enemy_fire_field` 的 `collision_mask = 10240` = 玩家层 2048 + 召唤物层 8192**，所以召唤物也会中 `player_fire_dot`；召唤物走 `summoned_buff_manager`，但组件是同一个（`BuffManagerBase._apply_component` 里 `add_child` 到 manager）。② **玩家跳跃/滞空是移动 `sprite_2d.position.y` 做的假 Z**（`script/player.gd:375-381`，并伴随 `z_index 0→3`，`script/player.gd:456/467`），所以任何"挂在角色身上"的特效必须挂到 `sprite_2d` 下（靠父子关系跟随 + `z_index` 相对高 1），**不能**在 activate 时算一次固定坐标——否则玩家一跳火就留在地上；召唤物没有 `sprite_2d`，退到它的 `Graphics`。③ 玩家/召唤物的 hurtbox 是刻意做小的 2×2 胶囊，`HurtBoxMeasure` 拿不到有效尺寸，**不能**用它算光环缩放。另外组件现在会把光环挂到角色视觉节点下（不再随组件释放），所以 `deactivate()` 与 `_exit_tree()` 都要 `queue_free`，否则换角色/清场会残留。验证：`tests/_tmp_player_burn_probe` 10/10（含"跳跃后光环跟着上抬 183→160"与"挂在 Graphics 下"），敌人侧集成探针仍 6/6。
+- Follow-up / 后续（2026-11-10，来源：code + test）：旧代码清理。① `PoolManager.FX_BASE_MS` 里的 `&"explosion": 50` 随"爆炸视觉改用 `effect_freq_off()` 独占门控"一起下线——旧 `script/explosion.gd` 里有 `fx_allowed(&"explosion")`，重做后全仓 0 调用；以后若要给爆炸重新加节流，**必须同时加键与调用点**（`fx_allowed` 对未登记的类别 base=0，等于不节流，容易误以为生效）。② 删掉 4 个已被替代的零引用脚本：`scenes/summoned/summoned_hit_box.gd`（现役召唤物 HurtBox 用 `script/hurt_box.gd`）、`scenes/player/aris/aris.gd` 与 `test_hair.gd`（`aris.tscn` 挂的是 `script/player.gd`，`aris_armed` 才现役）、`scenes/weapon/BaseWeapon.gd`（`class_name BaseWeapon` 无人继承）。判定方法：`res://` 路径 + `.gd.uid` 的 uid **双重零引用**，且 `git status` 干净（已提交的旧文件）。③ 仍保留 7 个零引用文件（4 个 `BossSpawnCondition` 具体实现 + `menu_button_joypad`/`auto_text_box`/`Window`/`prop_interact`），它们更像"还没接上的功能"而非废弃物，未删。验证：`--headless` 无错，玩家燃烧探针 10/10、DOT 集成探针 6/6。
+
+### [Tooling] MCP `scene_save` 以编辑器内存为准：改 .tscn 前先核对当前树
+- Evidence / 证据: `scenes/player/chihiro/chihiro.tscn` 磁盘文件仍含 `MomoiPS` 节点，而编辑器内存里该节点已被手工删除；本次 `node_create`(ChihiroPS) + `scene_save` 后磁盘同步为 `ChihiroPS`、`MomoiPS` 消失。
+- Notes / 说明: 用 MCP 改场景前先 `scene_get_hierarchy` / `node_get_properties` 看编辑器**内存**状态；它可能与磁盘文件不同（用户手工改过但未保存）。`scene_save` 会用内存整体覆盖磁盘，所以不要先手改磁盘文本再让编辑器保存（会丢一侧改动）。保存后用 `read`/`grep` 复核磁盘结果，确认没有误丢节点。
+- Source / 来源: code
+- Date / 日期: 2026-11-10
+
+### [Localization] reimport CSV 会整体重写 4 个 `.translation`，工作区已有改动无法部分暂存
+- Evidence / 证据: `ETN_player_localization.csv` 末尾追加 `chihiro_ps_0..3` 后 `filesystem_manage(reimport)` 重生成 4 个 `.translation`；`git status` 显示它们是整文件二进制变化，而本次改动前工作区已有未提交的 translation 改动。
+- Notes / 说明: 新增本地化条目（`utf-8-sig` + CRLF，追加到文件末尾）后必须 reimport 并跑 `tests/check_localization.py`；若 `.translation` 工作区不干净，reimport 会把两边改动合并进同一文件，提交范围需用户确认（无法只暂存本次条目）。
+- Source / 来源: code
+- Date / 日期: 2026-11-10
+
+- Follow-up / 后续（2026-11-10，来源：user + code + test）：大爆炸粒子语汇照 `fx/explosions/big-explosion.gd` 重写（规模不变：224×224 / 0.85s / 27 帧 / 1 draw call）。**可移植清单**：`Lib.fireBall`（每个火团画成"边缘暗环 + 球体 + 左上高光 + 外辉光"的体积球，`Lib.drawPs` 会对所有 `P.FIRE` 自动套用，替掉原来的 `ps.draw`）、`Lib.rock` + `Lib.trail`（碎石带火星拖尾）、`Px.flare`（前 0.24s 英雄帧）、`Lib.fireRamp`/`heatRamp`/`stone` 色阶；**不可移植**：`Plume`/`Column`（蘑菇柱）、`dome`（半球贴地）、`pool`/`crater`（地面）——都是侧视专用。`addons/pixelfx/fx/explosions/_lib.gd` 从 `third_party` 整份落地（MIT / `port-of` 头注保留），与 `fx/status/_lib.gd` 的落地方式一致。四条实测经验：① 只换 `fireBall` 不补"亮核"会散成一地小火球——参考库靠 `dome`+`plume` 撑住中心，这里用一个高 `fire` 的 `Lib.lobe`（半径 `RAD*0.45+22t`、`fire=0.95(1−u^1.6)`、画到 `0.78·DUR`）顶上；② 参考库的石头色 `#4a3f69` 是紫灰，搬到本项目里小石块会读成"紫色气泡"（`rock()` 有描边，尺寸越小越像环），换成暖棕 `#5a4a38` 并把 `s` 乘 0.55；③ 深色烟团 `lobe` 要延后到 0.18–0.28s 再出现、alpha 0.45，否则抢火球亮度；④ 火团尺寸要按参考库放大（`fire_core_size = RAD*0.40–0.55`、`fire_out_size = RAD*0.22–0.46`）并把数量收到 14/26，堆多了反而糊。抖动提醒：预览探针是 wall-clock 抓帧，同一 250ms 两次 run 会落在不同动画帧，A/B 必须同时看 100/450 两个时间点。验证：bbox 182（限 220）、27 帧无空帧、draw call `delta=1.0`、`explosion_bonus` 11 passed、显存不变（同帧数同画布，`explosion_big_frames.res` 405KB）。
+
+### [Player] 场景 `Stats.shock_layer` 会被 `PlayerData` 重算覆盖；裸探针要先走进场快照
+- Evidence / 证据: `script/PlayerData.gd:318`（`base_shock_layer = player.stats.shock_layer`）、`:410`（`player.stats.shock_layer = max(1, base_shock_layer + shock_layer_add)`）；`tests/chihiro_full_probe.gd` 设置 `PlayerData.player` 后未调 `get_player_base_ability()` 时读到 `shock_layer=1`（`base_shock_layer` 仍 0），调后恢复场景值 8。
+- Notes / 说明: 角色场景里写 `Stats.shock_layer = 8` 只在进战斗 `PlayerData.get_player_base_ability()` 快照后生效；裸探针/临时场景直接实例化玩家时必须先调 `get_player_base_ability()`（再 `update_player_ability()`），否则 `shock_layer` 被重算为 1，Chihiro 无人机/静电释放的 8 层上限全部失效。同理其它 `base_* + *_add` 字段（如 `fire_dot_layer`）在裸探针里也要走进场快照。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-10
+
+
+### [Player] 无人机挂 EquipLayer 后：跟随要注入 player、装备销毁要显式清理
+- Evidence / 证据: `scenes/update_item/chihiro_drone.gd:_host_layer/_exit_tree`（EquipLayer → PlayerRoot → 玩家父节点回退；`_exit_tree` 对 `_drones` 逐个 `queue_free`）；`scenes/player/chihiro/chihiro_drone_body.gd`（`@export player`、`global_position` 指数平滑、`set_orbit`）。
+- Notes / 说明: 把角色专属伴生实体挂到世界层（EquipLayer，类似 Shiroko 无人机）后：① 它不再是玩家子节点，`PlayerRef.resolve(self)` 不可靠，需由装备在 `add_child` 前注入 `player`；② 装备销毁（换角色/清场）不会连带释放世界层实体，必须在 `_exit_tree` 里显式 `queue_free`；③ 测试/独立场景没有 EquipLayer/PlayerRoot 时要回退到玩家父节点，否则实体不生成、探针与 UI 预览全空；④ 平滑跟随用 `lerp(..., 1-exp(-k*dt))`，瞬移后需要几帧追上，探针断言要给容差。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-11
+
+
+### [TestRoom] `reset_clear_unit()` 会清空 `EquipLayer`；挂世界层的伴生实体必须轮询自愈
+- Evidence / 证据: `scenes/main/test_room.gd:79`（`for equip in EquipLayer.get_children(): equip.queue_free()`）；`scenes/update_item/chihiro_drone.gd:_process/_needs_sync`（每 0.2s 检查 `_drones` 有效数与台数，不符就 `_sync`）；`tests/chihiro_full_probe.gd` 有「清空组后自愈补台」断言。
+- Notes / 说明: 角色专属无人机挂 `EquipLayer` 后，测试房重置/换角色会把它们当普通 equip 清掉；若装备只在 `now_t` 变化时同步，T0 首台会消失到 T1 才补（表现为「T0 不出、T1 出两台」）。修复：装备 `_process` 每 0.2s 同时比较「有效引用数」与 `DRONE_COUNT[now_t]`，不符即重建；`_sync` 先剔除失效引用、`_host_layer()` 为空时下一轮重试。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-11
+
+
+### [Effects] 大范围 pixelfx 烘焙别按 1:1 画布；`lightning` 的 `_lib.gd` 不在项目 addons 里
+- Evidence / 证据: `scenes/effects/pixelfx_chihiro_static_burst_v2.gd`（320×180、REACH 156、运行时 `scale=320/156`）；`scenes/effects/pixelfx_lightning_lib.gd`（从 `third_party/pixelfx-godot/godot/addons/pixelfx/fx/lightning/_lib.gd` 复制，`preload("../../core/px.gd")` 改为 `res://addons/pixelfx/core/px.gd`）；`addons/pixelfx/fx` 只有 `explosions/holy/status`。
+- Notes / 说明: ① 480×270 + `Px.band(r≈240, th 16)` 的烘焙单效果跑 10 分钟以上；改 320×180（REACH 156，运行时 scale≈2.05）后 1–2 分钟、显存 8.3MB。② 项目 `addons/pixelfx` 是子集，没有 `lightning/_lib.gd`；fork `lightning/*` 前必须把 `_lib.gd` 复制进项目（放 `scenes/effects/` 最省扫描问题）并把相对 `preload` 改绝对路径。③ 直接覆盖 `.gd` 后编辑器/运行可能仍加载旧依赖（报旧 preload 路径）：用 `script_patch` 触发重载，或改文件名（本效果用 `_v2`）绕过缓存。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-11
+
+
+### [Effects] ADD 才有光感；大半径特效画布要留边；粒子感要保留原版 effect 类
+- Evidence / 证据: `scenes/effects/chihiro_static_burst.tscn`（`CanvasItemMaterial blend_mode=1` + `modulate.a=0.92`）；`scenes/effects/pixelfx_chihiro_static_burst_v3.gd`（352×208、REACH 160、`scale=2.0`、保留 `Px.Particles`/`Px.Lights`）；截图 `tests/_chihiro_burst_2.png`。
+- Notes / 说明: ① 烘焙 `combined` 的 light 层在普通 alpha 下只是半透明色，`AnimatedSprite2D` 必须挂 ADD 材质才发光（参考 `maki_paintball_trail.gd`）；过曝用 `modulate.a` 0.9 左右或降 `Px.band` 的 `k`。② 画布 320×180 + REACH 156 只剩 4px 余量，`p.glow(r+6)` 会直接裁边；改 352×208 + REACH 160 留 10px，环/光晕不再硬切（`edge_fade` 只衰减 light 层，color 层要靠几何余量）。③ static draw 手搓粒子不如原版 `Px.Particles`/`Px.Lights` 有粒子感；要粒子感就 fork 成 effect 类（create/update/draw），保留 sparks/smoke/grit/lights。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-11
+
+
+### [Coop] 客机本地伤害不会自动 host 权威；buff 有 gate、伤害没有
+- Evidence / 证据: `mods/etn_coop/net/coop_net.gd:_gate_enemy_buff_apply`（客机 apply 敌人 buff → `rpc_id(1, "_server_apply_enemy_buff")` 转发 host）；`scenes/player/chihiro/chihiro_drone_body.gd:_zap` 的 `request_extra_damage` 现走新增 `ExtensionHooks.on_chihiro_drone_damage`（host 结算 / 客机 `rpc_id(1, "_server_chihiro_drone_damage")`）。
+- Notes / 说明: 感电/异常 buff 有 `enemy_buff_apply_gate` 自动转发，但 `request_extra_damage` 没有；客机本地结算的伤害会被 host 敌人 hp 快照回滚。给角色技能补伤害同步时：新增拦截钩子（`ExtensionHooks.intercept_named`）→ `coop_net` 实现（host 直接结算、客机转发并校验 net_id；单机/无 net_id 回退本地）。视觉用 `on_visual_activated` 广播，音效/屏震保持本地（玩家自己的技能）。
+- Source / 来源: code
+- Date / 日期: 2026-11-11
+
+
+### [UI] Boss 血条可见性别靠场景默认值；CanvasLayer 不受父 Node2D `visible` 影响
+- Evidence / 证据: `scenes/enemies/boss/boss_hp.gd:16-23`（只监听 `GameEvents.ui_visible`）；`goliath.tscn` 的 `BossHP visible=false` vs `erosion_tower_group.tscn` 未写（CanvasLayer 默认 true）；`goliath.gd` / `erosion_tower_group.gd` 的 `boss_enter_anim`、`boss_death_anim`、`boss_intruder_escape`；`ui/boss_hp_group.gd:_refresh_visible`。
+- Notes / 说明: 乱入（BOSS RAID）刻意不发 `ui_visible`，所以「靠事件显示、场景默认隐藏」的血条在乱入时会永久缺失（Goliath）；反过来「场景默认可见」让乱入塔组血条靠巧合工作，且乱入死亡 `self.visible=false` 隐藏不了 CanvasLayer 血条（残留空血条到 `_coin_drops` 释放）。新增/修改 Boss 演出分支时，一律在该分支显式 `game_ui_visible(true/false)`；多 Boss `BossHPGroup` 用 `_hud_visible and 有槽位` 决定可见，勿再依赖 tscn 的 `visible`。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-11
+
+
+### [性能/渲染] 大量重复地面装饰用 MultiMesh 实例化，不要每块挂 GPUParticles2D
+- Evidence / 证据: `script/paint_ground.gd` / `script/paint_ground.tscn`（4 个 `MultiMeshInstance2D`，每形状 256 实例、合计 1024；`QuadMesh` + `TRANSFORM_2D` + `use_colors=true` + `shaders/paint_splat.gdshader`）；贴图 `sprites/effects/paint_splat_0..3.png`（128×128 **纯白 alpha mask**，Pillow 程序化生成；形状语言参考 `third_party/pixelfx-godot` 的 `nature/acid-splash` / `critters/slime`，但只取轮廓/飞溅，不取灰阶）；原 `script/floor_paint.tscn`（每块 3 个 `GPUParticles2D`、各 16 粒、lifetime 10s）；同类先例 `scenes/debuff/shock_chain_arc.gd:70-80`。4 种形状各 1 个 MultiMesh，draw call 约 4（1000 块实测 23→27），与颜料数量无关。
+- Notes / 说明: ① 地面颜料这类「大量、长期、纯装饰」的重复块，用 MultiMesh 承载实例，draw call 不随块数增长；每块只写实例变换 + 实例色。② 多形状不要依赖 2D 的 `INSTANCE_CUSTOM`（canvas_item 支持不稳），直接每种形状一个 `MultiMeshInstance2D`，各自挂不同 `paint_tex`，代价只是几个 draw call。③ 单色要「贴图只做 alpha mask、颜色全交给实例色」：shader 输出 `COLOR = vec4(COLOR.rgb, tex.a * mask)`；如果贴图带灰阶暗边/亮芯，乘上实例色会把颜色洗成偏白（用户明确不要渐变）。要更暗更艳直接改 `PAINT_COLORS` 的 RGB；视觉半径与逻辑半径必须同步调整（否则出现看不见的判定区）。喷溅感靠**圆点群贴图**（多个正圆小点 + 少量落点核心，不拉长短条/不椭圆），不要先画一整滩再叠飞溅；点群仍只做 alpha mask，像素块淡入会自然把点切成小方块。点大小按 `1 - 0.22*t`（`t = d/radius`）径向衰减更像溅开；每块明度抖动要在 `add_paint` 的实例色 RGB 上做、别覆盖 alpha 时间码（当前 ±20%：`randf_range(0.8, 1.2)`）。点尺寸放大（改 `er`，可叠加中心加成）与整体占地（改分布半径 / `PAINT_VISUAL_RADIUS`）是两件事，别混用。④ 网格化像素淡入淡出用实例色 alpha 编码相对时间（>0 出生 / <0 = -死亡），`PaintGround._process` 每帧把 `now_sec` 传给 4 个材质，shader 按 `32×32` 块（128 贴图上 4px）用 `clamp((k - hash(cell)*0.7) / 0.3)` 做每块 alpha 渐变（硬 `step` 会显得生硬），单次 0.2s；时间码不能同时当透明度，最终 alpha 必须由 mask 输出。⑤ 外部 handle 用「handle→{shape,index}」映射；`remove_paint` 只标记死亡动画（不立即 swap-remove），`paint_count()` 只计有效块，槽位在每形状满额时环形覆盖最旧。⑥ 不要给每块挂 `GPUParticles2D`（原 floor_paint 每块 3 个发射器 + 10s 粒子，20 块就上百 draw call，永久颜料会拖垮场景）。⑦ 清场沿用 `FloorLayer` 下 `Texture` 组 + `main.backlayer_clear_unit()`；节点重建后调用方要检测实例 id 变化并清掉旧的逻辑列表（否则 handle 指向已释放节点）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-12
+
+
+### [Buff] 区域/光环类「待在范围内就保持」用 `refresh_buff` 续时长，不要重复 `apply_buff`
+- Evidence / 证据: `scenes/manager/buff_manager_base.gd:298-305`（`refresh_buff(id)` 只把 `now_time=0`，不动层数）；`scenes/manager/buff_manager_base.gd:321`（`now_time > erase_time` 才 `_expire_buff`）；`scenes/player/maki/maki_ps.gd` 的 `PAINT_MARK_SECONDS=2.0` 与 `_tick_paint_zones()`（10Hz：区域内每 10 tick `apply_buff` +1 层，其余 tick `refresh_buff` 续时）。
+- Notes / 说明: ① 「在范围内才保持、每 N 秒叠一层」要拆成两个动作：续时用 `refresh_buff(id)`（不加层），叠层用 `apply_buff(...)`（+1 层并刷新）。若用 `apply_buff` 每 tick 刷新，站得越久层数越高，与设计不符。② `erase_time = value[2] × 10 × duration_mult`，所以 2 秒传 `2.0`；过期由 10Hz `buff_count` 判定，离开后约 2 秒自动移除。③ 叠层/续时只对「已落地」的区域生效（本实现用 `handle >= 0` 过滤），否则弹道飞行期间会让敌人提前获得/保持标记。④ 离开区域要清掉 dwell 累计（不保留半秒进度），重叠区域只计一次。⑤ 联机：`refresh_buff` 不广播，客机镜像若按本地短时长会提前掉图标；做法见下一条「host 驱动过期」。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-12
+
+
+### [Coop] `refresh_buff` 不广播：镜像端用「host 驱动过期」而不是本地短时长
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd` 与 `mods/etn_coop/net/coop_net.gd` 的 `_remote_enemy_buff()`（应用后对 `maki_paint_mark` 把镜像 `entry["erase_time"]` 置 `1 << 30`）；`scenes/manager/buff_manager_base.gd:_remove_buff_entry` → `on_enemy_buff_removed` → `coop_net._remote_enemy_buff_remove`。
+- Notes / 说明: host 在颜料上每 10Hz `refresh_buff` 不产生 RPC，客机镜像若按 value 里的 2 秒本地过期，会在 host 仍有效时提前掉图标。最小改动：镜像端对这类「host 会持续续时」的 buff 把 `erase_time` 置大（不本地过期），host 真正过期时走已有的 `on_enemy_buff_removed` 广播清除。代价是镜像 buff 卡不显示倒计时（可接受）；不改 RPC 契约/协议版本。两份 coop_net 必须逐字节同步。
+- Source / 来源: code
+- Date / 日期: 2026-11-12
+
+
+### [Hare] 右键形态切换与 kick 冲突、锁定框坐标、护卫弹不能走玩家射击信号
+- Evidence / 证据: `project.godot`（`hare_aim` = 鼠标右键 + 手柄 R3）；`script/player.gd:282`（`allow_kick` 门）；`script/player.gd:178`（`crosshair_pos` 已把屏幕系准星转成世界坐标）；`script/player.gd:539`（`bullet_hit_damage` 覆盖 `knockback`）
+- Notes / 说明: ① `kick` 已绑定右键，hare 用右键切形态时必须 `allow_kick=false`（hare.tscn 根节点），否则同键触发踢击；② `Crosshair` 挂在 `CanvasLayer` 下发出屏幕系坐标，`player.crosshair_pos` 已转世界系，锁定框直接用它；③ 无人机护卫弹要独立构造 `DamageData`（近战级击退），不能 emit `player_shot_position`——`Player.bullet_hit_damage` 会把 `knockback` 覆盖成普通子弹击退。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+- SUPERSEDED: 2026-11-20 Hare 删除通用 Kick/Kick 动画/`allow_kick`，改由 `HarePS` 直接处理 `kick`（并保留 `hare_aim` 给手柄 R3）；详见本文件末 `[Hare/Mobile] 移动端 MELEE 无反应` 条目。旧结论「必须 allow_kick=false」只适用于当时保留 Kick 节点的做法。
+### [Hare] 跟随滞后的前提是世界坐标：玩家子节点会吞掉 lerp 拖尾
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（`_squad.top_level = true`）；`scenes/player/hare/hare_drone.gd`（`lerp(desired, 1-exp(-smooth*delta))`）；对照 `scenes/player/chihiro/chihiro_drone_body.gd:16,91`
+- Notes / 说明: 无人机挂在玩家下时，父节点位移会 100% 带给子节点，`global_position.lerp` 只影响环绕相位，玩家移动时看不到拖尾。要 Chihiro 式跟随滞后，编队必须世界层化（`Node2D.top_level = true` 或挂 `EquipLayer`）；IDLE 平滑 4.0 与 Chihiro `FOLLOW_SMOOTH` 一致，稳态落后约 `v/smooth`。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+- SUPERSEDED: 2026-11-13 后续统一为玩家枪子弹（`gun.bullet`）。GUARD 弹改为 emit `player_shot_position` 后在 `pre_activate` 覆写 `damage_data.knockback_force = (bullet_knockback + 100) * 1.5`，不再需要独立 `hare_guard_bullet`；锁定弹用 `HitBox.required_target` 过滤（比较 `HurtBox.owner`）只命中锁定目标，并用 `homing_curve/homing_curve_time` 做“先弧线后收束”；无人机弹 `player_damage_mult` 额外乘 `stats.equip_damage`（无人机视为装备），锁定弹不乘。
+### [Hare] 锁定弹散射后要命中：降速 + 高 r_speed
+- Evidence / 证据: `scenes/weapon/auto_aimer/auto_aimer.gd`（`LOCKED_TURN_SPEED=6000`、`LOCKED_MAX_SPEED=900`、`LOCKED_MAX_SCATTER_DEG=90`）；`script/player_bullet.gd:249`（加速度式转向）
+- Notes / 说明: 子弹速度 1400 时一物理帧位移约 23px，大于 `nonomi_bullet` 碰撞圆直径（半径 7），散射/侧向切入会从 HurtBox 边缘穿过；把锁定弹速度压到 900（约 15px/帧）并提高 `r_speed` 后，`bullet_arc=60°` 三发仍能 3/3 命中。散射角按 `stats.bullet_arc` 均分（clamp 90°），槽数 1 或 arc=0 不散射。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [Combat] 属性易伤接口的位置与测试坑
+- Evidence / 证据: `script/EnemyStats.gd`（`*_hurt_damage_mult` + `get_hurt_damage_mult`）；`script/health_component.gd:264-274`（`_apply_type_vulnerability` 在 `enemy_damage_taken` emit 之后）
+- Notes / 说明: `enemy_damage_taken` 在最终易伤/暴击之前 emit，用该信号测伤害会读到易伤前的值；要测最终值用 `DamageData.on_damage_dealt`（扣血后回调）。属性易伤字段是加算（默认 1.0），buff 的 `ability` 可直接写字段名；`anomaly_hurt_damage_mult` 保持“纯异常类”语义，不并入按标签接口。Hare 无人机弹显式追加 `EQUIP_DAMAGE` 标签以吃 `equip_hurt_damage_mult`。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [VFX] pixelfx scanner 改造为 Hare 锁定扫描
+- Evidence / 证据: `scenes/effects/pixelfx_hare_lock_scan.gd`、`scenes/effects/hare_lock_scan_frames.res`、`script/bake_pixelfx_fx.gd`（BBOX 94）、`scenes/player/hare/hare_lock_manager.gd:188-236`（每槽 fx 池 + HurtBoxMeasure 定位）
+- Notes / 说明: `scifi/scanner` 依赖 `o.actor` 身体遮罩，敌人贴图各异必须 bodyless 化（只保留括号/扫描线/光点）。96×96 画布 + 扫描线 glow 容易把 bbox 顶到 94 上限，收敛半径/删外侧虚线臂后 worst=85。每槽一个 AnimatedSprite2D，`_rebuild_slots` 必须按 enemy 继承旧槽 fx，否则每秒重排会闪断；槽释放用 `_hide_fx` 回池。定位用 `HurtBoxMeasure.measure(enemy, 36.0)` 的 center，`FX_BASE_SIZE=36` 让 64px 敌人 scale≈1.0。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [VFX] 锁定框两段动画与方框/红框
+- Evidence / 证据: `scenes/effects/pixelfx_hare_lock_in.gd`（0.6s one-shot）、`scenes/effects/pixelfx_hare_lock_idle.gd`（1.6s loop）、`scenes/player/hare/hare_lock_manager.gd`（`animation_finished` 切帧集 + 缩放 Tween；`lock_half = lock_radius * 0.5`；标记敌人红框）
+- Notes / 说明: `save_sprite_frames` 一个资源只存一个动画，入场/呼吸要拆两个 `.res` 并在 `animation_finished` 里切 `sprite_frames`；切完做一次 scale Tween 做“发白/强调”。`_update_fx` 不要每帧写 `scale`，否则会覆盖 Tween。标记敌人隐藏黄绿 fx、由 `_draw` 红框显示；`draw_dashed_line` 边线要低 alpha 才不抢框。循环帧集不能有扫描线/残影，否则多槽叠加会像残留。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [VFX] 锁定槽重复目标导致扫描框残留
+- Evidence / 证据: `scenes/player/hare/hare_lock_manager.gd` 的 `_rebuild_slots`（旧实现只把每个 enemy 的第一个槽放进 `old_map`，重复槽 fx 未回收）；修复为收集所有旧槽 fx 后按差集回收 + `_all_fx` 每帧兜底隐藏。
+- Notes / 说明: 同一敌人可占多槽（`single_target_cap` 3–4），每秒重排时只按 enemy 建 map 会漏掉重复槽的 fx，表现为「移开准星后扫描框偶尔残留在屏幕上」。修复后：旧槽 fx 差集回收、`_all_fx` 兜底、`_exit_tree` 统一清理。准星框/标记红框也统一成帧集（`hare_lock_cursor_frames.res` / `hare_mark_idle_frames.res`），`_draw` 只保留动态进度弧。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [VFX] Hare 红框纯色化与框内显示
+- Evidence / 证据: `script/bake_pixelfx_fx.gd`（`HARE_MARK_RAMP` 去掉纯白角点）、`sprites/buff_icon/hare_mark_icon.png`、`resources/buff/enemy_buff/hare_mark.tres`（icon 换红）、`scenes/player/hare/hare_lock_manager.gd` 的 `_update_mark_fx`（改用 `_candidates()`）
+- Notes / 说明: `BuffCard.set_buff_card` 直接 `texture_progress = buff.icon`，不会按 buff 颜色染色，标记图标颜色只能由图标资源本身决定；红框 ramp 最后一色若用 `#ffffff`，角点会出现白点，改成浅红即可纯色。红框只对瞄准方框内标记敌人显示，框外只保留 buff 图标；`_candidates()` 已含 `_valid` 与方框判定。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+- SUPERSEDED: 2026-11-13 标记红框改为纯红系（`HARE_MARK_RAMP` 高光 `#ff8a7a`，去掉粉白 `#ffb0a0/#ffd0c8`）；`hare_mark` 的 buff 图标回退为原来的 `sprites/buff_icon/mark_buff_icon.png`，新增的 `sprites/buff_icon/hare_mark_icon.png` 已删除。
+### [VFX] Hare 锁定进度圈改像素点阵
+- Evidence / 证据: `scenes/player/hare/hare_lock_manager.gd`（`RING_SEGMENTS=24`、`RING_RADIUS=14`、`_draw` 用 `draw_rect` 2×2 像素块替代 `draw_arc`）
+- Notes / 说明: 帧集化的框面之外，只剩动态进度是矢量；把 `draw_arc` 换成按 24 段、整数坐标 `round` 的 2×2 像素点，未点亮段用同色 alpha≈0.18 作底，锁定完成后整圈亮起。这样进度圈与帧集像素落点一致，不再出现平滑矢量圆。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [Audio] SoundManager 新增 SFX 与倒放 wav
+- Evidence / 证据: `scenes/manager/sound_manager.tscn`（`SFX` 下按节点名播放）、`scenes/manager/SoundManager.gd:25-42`（`_get_sfx`/`play_sfx`）、`sounds/night_vision_reverse.wav`（按 16-bit 帧反转生成）、`hare_ps.gd`（进/出锁定）、`hare_lock_manager.gd`（槽锁定完成）
+- Notes / 说明: 新音效 = 在 `SFX` 下加 `AudioStreamPlayer`（节点名就是 `play_sfx` 的 key，`bus="SFX"`），并在 tscn 头部加 `ext_resource`（uid 从 `.import` 取）。Godot 不支持负 `pitch_scale` 倒放，倒放要预生成反向 wav（按 `sampwidth` 反转帧、保持 channels/framerate）。多槽同帧锁定用 `play_sfx_throttled("HareLockOn", 60)` 避免叠音。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [HUD] Hare 锁定态隐藏准星 + 瞄准框增强
+- Evidence / 证据: `scenes/crosshair/crosshair.gd`（`add_to_group("crosshair")`）、`scenes/player/hare/hare_ps.gd`（`_hide_crosshair`/`_show_crosshair`，记录进入前 `visible`）、`scenes/effects/pixelfx_hare_lock_cursor.gd`（3px 角 + 内圈角标 + 8px 短边）、`hare_lock_cursor_frames.res`（worst=124）
+- Notes / 说明: 锁定隐藏准星只改 `visible`，不动 `mouse_mode` 与 `crosshair_pos` 输入；退出/重置时恢复「进入锁定前」的状态，避免覆盖升级界面/回合切换自己的隐藏。瞄准框增强靠帧集加粗（3px）、内圈小 L、短边 6→8px/alpha 0.35→0.55，锁定判定不变。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [VFX] Hare 锁定态战术目镜滤镜
+- Evidence / 证据: `shaders/hare_optic.gdshader`（`edge_mask = smoothstep(inner, outer, d)` 中心 0→边缘 1；`rain_mask` 更窄）、`ui/hare_optic_overlay.tscn` + `ui/hare_optic_overlay.gd`（`CanvasLayer(layer=3)` + `BackBufferCopy` + 全屏 `ColorRect`）、`scenes/player/hare/hare_ps.gd`（`_deploy` 创建、进/出锁定 `set_active`）
+- Notes / 说明: 全屏滤镜用 `hint_screen_texture` + `filter_nearest`，逻辑像素吸附（`floor(uv*resolution)/resolution`）避免模糊；中心不覆盖用平滑 `edge_mask`，数字雨只乘更窄的 `rain_mask`，避免占用主视觉。开启动画用 `open` uniform + Tween（0.45s/0.28s），关闭后隐藏 `BackBufferCopy`/`Filter` 无开销；移动端禁用；CanvasLayer 放 HUD 之下（layer 4）保证血条/文字清晰。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+- 2026-11-13 锁定战术目镜边缘强度试调（约 ×1.8）：`tint_strength 0.35→0.63`、`scanline_strength 0.22→0.40`、`vignette_strength 0.35→0.63`、`rain_strength 0.7→1.0`、`edge_inner 0.30→0.26`、数字雨叠加系数 `0.55→0.80`。中心仍由 `edge_mask=0` 保持原画。
+- SUPERSEDED: 2026-11-20 移动端不再一律禁用：新增 `Game.screen_filters` 总开关（PC 默认开 / 移动端默认关）；关闭时 Hare 目镜改走不读屏幕的安全 overlay（`MobileShade`/`MobileGlow`），详见文件末 `[Rendering] 屏幕读取型全屏滤镜统一总开关` 条目。
+### [Gameplay] Hare 电池条 / 锁定冷却 / 标记 10s / 无人机伤害
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（`ENERGY_MAX/DRAIN/REGEN/HIT_REGEN`、`AIM_COOLDOWN`、`_apply_mark` duration 10.0）、`ui/hare_battery.gd`（`heat_bar.png` 旋转 2× + 10 格）、`scenes/player/hare/hare_drone.gd`（`_current_ratio` 0.24/0.40/0.64、`_pre_bullet` 的 `on_damage_dealt` 回电）
+- Notes / 说明: 电池条复用 Aris 的 `ui/heat_bar.png`，`draw_set_transform(0, PI/2, 2x)` 横躺、黄绿 modulate；内部 10 格按电量点亮（每格 10 电）。`hare_mark` duration 10s（`erase_time=100`，`TICKS_PER_SECOND=10`）。锁定开关冷却在 `_unhandled_input` 入口判断 `_aim_cd`，进入/退出后置 1s。无人机命中回电用子弹 `damage_data.on_damage_dealt` 回调（victim 带 `hare_mark` 时 `ps.add_energy`）。电量耗尽会强制 `_exit_locked`。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+- 2026-11-13 电池条缩到 Aris 尺寸：`ui/hare_battery.gd` 的 `FRAME_SCALE 2.0→1.0`（heat_bar 16×16），去掉 10 格分段，内部改为单条连续填充（`INNER_W=10`、`INNER_H=4`，黄绿），头顶偏移 `-30→-24`。
+### [Gameplay] Hare 叠层改 buff：命中不同目标 +1 / buff 与释放同持续时间 / 随时开关
+- Evidence / 证据: `resources/buff/player_buff/hare_aim_buff.tres`、`scenes/player/hare/hare_ps.gd`（`_on_bullet_hit` 按 `instance_id` 去重、`_refresh_aim_buff` duration=`RELEASE_TIME`、`_extend_aim_buff`、`_unhandled_input` 的 RELEASE 可进入）、`scenes/player/hare/hare_drone.gd`（`_current_ratio` 固定 0.64、`equip × (1 + release_level×0.03)`）、`ui/hare_hud.tscn`（左下角节点删除）
+- Notes / 说明: 玩家 Buff 栏显示 `hare_aim` 图标+层数；锁定期间 duration 9999，退出时 remove 后逐层 apply 刷新为 `release_total`（4/5s），T3 延长同步 `erase_time`（`TICKS_PER_SECOND=10`）。RELEASE 中可重新进入锁定（清释放计时、无人机回 GUARD），1s 冷却不变。左下角 AIM/Release 条已删，`hare_hud.gd:update_state` 置空保留接口。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [Gameplay] Hare 锁定槽 = 框内目标数 × 百分比；瞄准框随 T 放大
+- Evidence / 证据: `scenes/player/hare/hare_lock_manager.gd`（`slot_ratio`、`_effective_slots() = maxi(1, ceil(_candidates().size() * slot_ratio))`、`_fill_slots` 用该 cap、`_update_cursor_fx` 的 `scale = lock_half/58`）、`scenes/player/hare/hare_ps.gd`（`SLOT_RATIO [0.4,0.6,0.8,1.0]`、`LOCK_RADIUS [120,160,200,240]`、`_apply_tier` 调 `set_slot_ratio`）
+- Notes / 说明: 槽上限不再用固定 `SLOT_COUNT`；框内候选数变化时槽数动态（T0 ceil(N×0.4)、T3 N）。准星框帧集本体半宽 B=58，按 `lock_half/58` 缩放（T0≈1.03、T3≈2.07），最近邻放大保持像素感。T3 半径 240 = T0 120 的 200%。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+### [Gameplay] Hare 无人机独立基础伤害 + 装备击杀 + 玩家射速加成
+- Evidence / 证据: `scenes/player/hare/hare_drone.gd`（`DRONE_BASE_DAMAGE`、`_pre_bullet` 覆盖 `damage_data.base_damage`、`source_type.append(GameTags.EQUIP)`、`_player_rate_mult`、`_current_interval` 除倍率）
+- Notes / 说明: 无人机单发 = `DRONE_BASE_DAMAGE[T] × PlayerData.bullet_damage_mult × stats.global_damage × (暴击? critical_damage) × _current_ratio × equip`，不再乘 `stats.bullet_damage` 基础值；改 `bullet_damage` 不影响，改 `bullet_damage_mult` 生效。无人机击杀靠 `damage_data.source_type` 含 `EQUIP`（`a_pod_pro`/`shiroko_ps` 的装备击杀判定）。射速倍率 = `stats.bullet_shoot_time / PlayerData.base_bullet_shoot_time`（clamp 0.25–4），GUARD/IDLE/RELEASE 间隔都除该倍率。测试房若 `PlayerData.base_bullet_shoot_time=0` 会兜底 1.0。
+- Source / 来源: test
+- Date / 日期: 2026-11-13
+
+
+### [UI] 长文本卡片不要靠 ScrollContainer 滚动，挂 auto_text 自动缩放并禁用滚动
+- Evidence / 证据: `ui/ability_upgrade_card.tscn` 的 `ContentScroll`（`ScrollContainer` + `script/ScrollBox.gd`，`vertical_scroll_mode` 默认 auto）与 `DescriptionLabel/Forward/Negative`（原 font_size 10、未挂 `auto_text.gd`）；`NameLabel` 已挂 `script/auto_text.gd`（`base_size_y=44`、`min_font_size=12`）；`tests/test_ui_ux_regressions.gd:_check_card_font`。
+- Notes / 说明: ① 用户要求「字数过多时不出现滚动条、自动缩放」：把 `ScrollContainer.vertical_scroll_mode` 设为 `0`（`SCROLL_MODE_DISABLED`），并给每个可能变长的 Label 挂 `script/auto_text.gd`；② 各 Label 的 `base_size_y` 预算总和要 ≤ 卡片高度（本卡 253：标题 44 + 图标 70 + 小字 7 + 正文 88 + Forward/Negative 各 20 ≈ 249）；③ 禁用滚动后极端超长文本会被 `ScrollContainer` 裁切，不再提供滚动——这是用户明确选择的取舍；④ `ScrollBox.gd` 只负责拖动，不会自动出现滚动条，滚动条来自 `ScrollContainer` 的 `vertical_scroll_mode` 默认 auto；⑤ 改完同步 `_check_card_font`：断言禁滚动 + 长描述字号缩小（<10、≥7），去掉「可滚动查看」。
+- Source / 来源: user
+- Date / 日期: 2026-11-13
+### [Bug] 池复用残留 hare_locked_shot meta 导致无人机误标
+- Evidence / 证据: `scenes/weapon/auto_aimer/auto_aimer.gd`（常态 `_configure_bullet` 里 `remove_meta`）、`scenes/player/hare/hare_drone.gd`（`_configure_bullet` 里 `remove_meta`）、`scenes/player/hare/hare_ps.gd` 的 `_on_bullet_hit`
+- Notes / 说明: 锁定弹与无人机弹共用池（`nonomi_bullet` / `pool_id=player_bullet`）；锁定弹 `set_meta("hare_locked_shot", true)` 回池时不会清除，无人机弹复用同一对象后命中，会被 `_on_bullet_hit` 误判为锁定弹，先 `_apply_mark`（框外敌人也被标记），再因不在锁定目标里 return（不叠层）。修复：无人机/常态射击的配置入口都 `remove_meta("hare_locked_shot")`，锁定配置仍 `set_meta(true)`。
+- Source / 来源: user
+- Date / 日期: 2026-11-13
+### [Gameplay] Hare 叠层放宽：锁定弹命中即叠层
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd:_on_bullet_hit`（删除 `_lock.is_locked_target(victim)` 检查，LOCKED 下按 `instance_id` 去重后叠层）
+- Notes / 说明: 瞄准框扫过去、敌人已出框或槽已释放后子弹才命中，仍会 +1 层 `hare_aim`；同一敌人只叠一次；无人机/普通射击弹靠 `hare_locked_shot` meta 不进入叠层；RELEASE 期仍只走 `_try_extend_release` 不叠层。
+- Source / 来源: user
+- Date / 日期: 2026-11-13
+### [Perf] Hare 锁定框内大量敌人优化（不设槽上限）
+- Evidence / 证据: `scenes/player/hare/hare_lock_manager.gd`（`_refresh_candidates`/`_cand_marked` 每帧一次、`_ordered_candidates` 一次排序补槽、`_refresh_slot_centers` 每帧一次 measure、`MAX_MARK_FX=32`、`RING_SEGMENTS=16`、`_prune_slots`/`_update_fx`/`_update_mark_fx` 用索引/字典去 O(n²)）、`scenes/weapon/auto_aimer/auto_aimer.gd`（`MAX_VOLLEY=8` 按槽轮转）、`scenes/player/hare/hare_drone.gd`（`_valid_target` 参数去类型，避免目标 freed 后类型检查崩溃）
+- Notes / 说明: 候选/标记每帧只刷新一次；补槽降频 0.1s、重排仍 1s；槽数不设硬上限（`ceil(候选×ratio)`）。测试 30 沙袋/25 框内、T3、开火：`slots=29`、`bullets=13`、`process avg≈13.7ms / peak≈20.9ms`（改动前 profiler 尖峰 142ms、`HareLockManager` 累计约 16ms/帧）。红框超过 32 个只显示最近 32 个。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+### [Perf] Hare 锁定专项优化第二轮
+- Evidence / 证据: `scenes/player/hare/hare_lock_manager.gd`（候选/补槽合并到 0.1s、槽中心 `measure` 0.1s、`RING_SEGMENTS 12`、锁定后不再画进度圈、`_mark_fx.has` 替代 `_is_marked` 反射）、`scenes/weapon/auto_aimer/auto_aimer.gd`（`MAX_VOLLEY 8→6`）
+- Notes / 说明: 候选全敌人遍历从 60 次/s 降到 6.7 次/s；槽中心测量从 50 次/帧降到约 3 次/s；进度圈从「槽数×16」降到「未锁定槽数×12」。测试 30 沙袋/14 框内、T3：`slots=14`、每发≤6 枚、`draws≈327`、`fps≈46`（测试场景整体负载，不是锁定管理器单独指标）。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+### [Gameplay] Hare T1/T3 重复命中已标记敌人可额外叠层
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（`_enemy_stacks` 改为 int 计数、`_repeat_hits_needed()`：T1/T2=2、T3=1、T0=0、`_add_aim_stack()`）
+- Notes / 说明: 不同目标首次命中仍 +1 层；同一已命中目标按阈值重复 +1（T1/T2 每 2 次重复、T3 每次重复）；层数受 `_sync_cap()` 上限；首次命中记 0，达到阈值后清零重新计数；释放期不叠层。实机验证：T0 命中 3 次 sync=1、T1 命中 5 次 sync=3、T3 命中 3 次 sync=3。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Cleanup] Hare 复审：清理死代码/空壳 HUD
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（删 `HARE_HUD`/`_hud`/`_update_hud`/`SLOT_COUNT`/`_add_sync`、`_squad.set_tier` 调用、`set_params` 改新签名）、`scenes/player/hare/hare_lock_manager.gd`（删 `max_slots`/`FX_HALF`/`_time`/`_pick_best`/`is_locked_target`，`_assign_cd`→`_cand_cd`）、`scenes/player/hare/hare_drone_squad.gd`（删 `tier`/`set_tier`）、删除 `ui/hare_hud.tscn`/`.gd`/`.gd.uid`
+- Notes / 说明: 全项目 grep 确认无残留引用（`docs/LEARNINGS.md` 历史除外）；实机验证锁定→释放→RELEASE 中重进均正常，玩家下不再挂 `HareHUD` 节点，日志无错误。PSCard 文案（`hare_ps.tres`）按用户要求留到下一轮。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Gameplay] Hare 取消锁定减速 + 目镜保底 + 无人机射击音效
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（删 `_base_speed`/`_restore_speed`/减速两行；`_reset_state` 调 `force_off`；`_notification(PREDELETE)` 归位）、`ui/hare_optic_overlay.gd`（`force_off`）、`scenes/manager/sound_manager.tscn`（`SFX/Laser3` ← `laser3.wav`，-6dB）、`scenes/player/hare/hare_drone.gd`（`_shoot` 后 `play_sfx_throttled("Laser3", 60)`）
+- Notes / 说明: 锁定不再修改 `MAX_SPEED`（实测 150→150→150）。回合结束/`_reset_state`/节点释放时：`_phase=NORMAL`、锁槽关闭、无人机 IDLE、准星恢复、目镜 `Filter.visible=false`/`open=0`，不等 Tween。无人机开火 60ms 全局节流，6 台高射速不叠音。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Localization] Hare PSCard 文案 + `hare_ps_0..3` 同步
+- Evidence / 证据: `resources/player/PS/hare_ps.tres`（`t_level` 4 条）、`ETN_player_localization.csv`（`hare_ps_0..3` 中/英）
+- Notes / 说明: 按图中文本逐字更新 T0–T3，英文列同步翻译，pt/vi 保持空；CSV 用 Python 单行 `csv.writer` 写回，保持 UTF-8 BOM + CRLF（校验 `bare_lf=0`），`filesystem_manage reimport` 成功；`git diff` 仅 4 行新增（旧 hare 行不在 HEAD 基线）。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Multiplayer] Hare 镜像视觉无人机 + PS 等级同步
+- Evidence / 证据: `scenes/player/hare/hare_ps.gd`（`_deploy_mirror_drones`/`_sync_mirror_drones`/`network_set_tier`/`apply_network_character_event`、`ps_upgrade` 发 `hare_ps_tier`）、`scenes/player/hare/hare_drone_squad.gd`（`mirror_only`：不分配目标）、`scenes/player/hare/hare_drone.gd`（`visual_only`：只环绕/朝向，不开火）
+- Notes / 说明: 镜像端走 `player.broadcast_character_event` → `apply_network_character_event` 通用通道，**无需改 coop mod**；视觉无人台数 = `DRONE_COUNT[tier]`（实测 T0 3 / T1 4 / T3 6），镜像无人机 `visual_only=true` 不产生子弹/`Laser3` 音效。锁定框/目镜/电池/层数 HUD 仍不同步（按用户要求）。双进程 LAN 实机验证待补。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Gameplay] Hare 无人机伤害改为「玩家子弹伤害按 30% 加成」
+- Evidence / 证据: `scenes/player/hare/hare_drone.gd`（`DRONE_BULLET_DAMAGE_RATIO=0.3`；`_pre_bullet` 改为 `base = DRONE_BASE_DAMAGE[t] + stats.bullet_damage × 0.3`，删除 `× PlayerData.bullet_damage_mult`）
+- Notes / 说明: 实测 T0 RELEASE（global=1/equip=1/无暴击）：`bullet_damage 16 → 18`、`32 → 22`；`PlayerData.bullet_damage_mult 1→2` 仍为 18（不再直接乘区）。`global_damage`/暴击/装备/模式倍率/标记易伤不变。比例常量可调，0 即只吃独立基础。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+- SUPERSEDED: 2026-11-27 口径改为「基础值加算子弹基础伤害（`base_bullet_damage + bullet_damage_add`，乘区前）+ 整段乘 `PlayerData.bullet_damage_mult`」，0.3 系数与 `DRONE_BULLET_DAMAGE_RATIO` 删除（来源：user | test，见文末新条目）。
+### [Gameplay] shrapnel_bullet 分裂弹继承触发子弹的伤害快照
+- Evidence / 证据: `scenes/update_item/shrapnel_bullet.gd`（`launcher.set("damage_data", damage_data)` + `snapshot_damage=true`）、`scenes/update_item/player_bullet_launcher.gd`（`snapshot_damage`；`_configure_bullet_multi` 复制后清空 `on_damage_dealt`；`_post_bullet` 在 `emit_player_shot_position` 后覆盖 `base_damage`/`is_crit` 并合并 `damage_type`/`source_type`）
+- Notes / 说明: 之前分裂弹走 `player.bullet_hit_damage` 按玩家当前 stats 重算，无人机弹触发时只得到玩家子弹伤害。现在继承父子弹快照：实测父 `base_damage=100`/`is_crit=true`/`EQUIP_DAMAGE`+`EQUIP` → 4 枚子子弹全部 `100`/`true`/标签命中。不继承 `on_damage_dealt`，避免误改父子弹/重复触发；`pratt_helmet` 等其它 launcher 默认 `snapshot_damage=false` 不受影响。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+### [Gameplay] shrapnel_bullet 分裂弹继承父子弹场景/池
+- Evidence / 证据: `scenes/update_item/shrapnel_bullet.gd`（`damage_data.source_node` → `parent is PlayerBullet` → `launcher.bullet=load(parent.scene_file_path)`、`pool_id=parent.pool_id`；否则回退 `gun.bullet`）、`scenes/update_item/player_bullet_launcher.gd`（`_configure_bullet` 字段守卫，非标准 PlayerBullet 缺字段也不报错）
+- Notes / 说明: `shiro_missile` 继承 `HitBox`（无 `active_state`/`idle_state`），不能走 `ProjectileSpawner.spawn_core`，因此只继承 `PlayerBullet` 系场景，其它回退枪子弹。实测 launcher 以 `megu_bullet` 场景 + 独立池生成 4 枚 megu 子子弹（total 6 含场景原有 2 枚）。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+
+
+### [UI] 升级卡多行词条不要用 max_lines_visible / 省略号截断
+- Evidence / 证据: `ui/ability_upgrade_card.tscn` 的 `DescriptionLabel/Forward/Negative`；`resources/upgrades/*.tres` 的 `forward`/`negative`/`description` 是显式换行多行字符串（如 `aether_essence.tres` 的 `forward = "独特\n子弹每造成一次命中，提高该子弹5%伤害"`）；`tests/test_ui_ux_regressions.gd:_check_card_font`。
+- Notes / 说明: `max_lines_visible` 按渲染行数截断，`text_overrun_behavior = 3` 会加省略号；词条常是「独特 + 说明」两行，设 1 行会把说明吃掉。处理换行词条时不要设行数上限/省略号，交给 `auto_text.gd` 按预算缩字号，超出卡片高度用 `SHOW_NEVER` 拖动兜底；`base_size_y` 预算要给足（描述 72、Forward/Negative 30）。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+
+### [Upgrade] 防御道具「0 起步」是设计意图，但原实现既没拦住首回合、也没实现拥有上限
+- Evidence / 证据: `scenes/manager/item_weight_manager.gd:188-266`（`calculate_special_rules` 里的防御门控乘区、`defense_gate()`、`count_owned_defense()`）；`scenes/manager/upgrade_manager.gd:65-83`（`_reset_run_state`、`round_bouns_upgrade` 调 `advance_round()`）；`resources/upgrades/ability_upgrade.gd`（`defense_weight_gated`）；`tests/item_weight_distribution_checks.gd:_test_defense_gate`。
+- Notes / 说明: 用户设计意图（来源：user）= 防御道具**首发回合不可抽**、随回合累积权重、**抽中一件后累积清零**、且**限制玩家可拥有件数**（性能强）。原实现只有「抽中清零」是对的：① `for tag in item.item_tags` 迭代的是整数 `0..item_tags-1` 而非位标志（GDScript 允许 `for i in N`，语义是 0..N-1），标签均值因此恒 ≈1.0，`tag_weights[DEFENSE] = 0.0` 从未生效；② `defense_bonus` 每回合先 +0.3，再以 `multiplier +=` 加法进入乘区 → 首个三选一的防御道具反而 ×1.3，与「首发不可抽」相反。**通用教训**：以位标志字段为键查表要用 `item.get_tag_list()`（按 `has_tag` 拆位），不要 `for x in bitfield`（会静默给出错误结果）；「0 起步的累积权重」必须写成**乘区门控**，加法区会被任意其它乘数（尤其 0）吞掉。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-14
+
+### [Upgrade] 历史乘区逻辑写在 for 循环内 → 倍数随历史条数指数放大
+- Evidence / 证据: `scenes/manager/item_weight_manager.gd:156-186`（`calculate_history_multiplier`）；修复前 20 条历史 × 1 标签 = 40.7×、× 2 标签 = 204.9×，再叠 `refresh_mult=0.331`（刷新 3 次）= **19082×**；`tests/item_weight_distribution_checks.gd:_test_history_multiplier` 断言 20 条同标签历史 ≤ 1.6×。
+- Notes / 说明: 原写法把 `multiplier *= (1 + streak_bonus*common_tags + refresh_mult)` 放在 `for history` 循环体里，且 `common_tags` 跨条目累加，于是「历史越长 / 共同标签越多 / 刷新次数越多」三者相乘。刷新增益被重复乘 N 次尤其隐蔽：单看 `refresh_mult` 只有 0.331，实际会把稀有档放大到上万倍。**通用教训**：与遍历无关的累加量要移出循环、只乘一次；「亲和度」这类指标按**条数**线性化并显式设上限，不要用乘法链表达。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-14
+
+### [Upgrade] 「先按权重填池、再池内等概率取 3」对分布几乎没有影响，别把它当权重失真的原因
+- Evidence / 证据: `scenes/manager/upgrade_manager.gd:214-340`（`_pick_weighted_distinct` 与 `use_pool_sampling` 旧路径）；15–20 万样本实测 `pool_size` 10/30/60 与直接加权无放回的稀有度占比一致（R1 ~86/13/0.7，R20 ~12/73/15），单件概率相对误差中位数 ~1%。
+- Notes / 说明: 早期判断「两阶段池把权重压平 16%」是**采样噪声**：稀有档在中等样本下的期望命中次数 <100，相对误差天然很大，不是系统偏差。两阶段池的真实代价是**可解释性/可约束性**——概率要经过「填池次数」才算得出来，且很难表达三卡构成约束（任一标签上限、稀有度保底）。**通用教训**：比较两个采样器前先算各档期望命中次数，期望太小的档位不要看相对误差；要证明分布差异用卡方检验或固定权重比再测比例。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+
+### [VFX] 外挂叠图贴不上任意精灵，贴图级故障要在敌人自己的 shader 上做
+- Evidence / 证据: `script/entity_ENEMY.gd:1250`、`shaders/sprite_outline.gdshader`
+- Notes / 说明: 烘焙 SpriteFrames 只能给一个矩形/锚点，无法跟随敌人轮廓；正确做法是在敌人材质里做 UV 行/块位移 + RGB 分离。两个坑：① `AnimatedSprite2D`/`CanvasGroup` 的 UV 是 0..1（帧内/合成图），`Sprite2D` 的 `hframes` 才是整张 sheet 空间，像素尺寸必须用 sheet 尺寸（用 `get_rect()` 的帧尺寸会放大 38 倍、采样到相邻帧）；② 运行时给 `CanvasGroup` 补材质会整块画成白板，必须在场景里预置；坦克因此退化为逐子 Sprite2D + 关闭水平撕裂。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+
+### [VFX] 描边采样不能复用 glitch 的自定义像素尺寸
+- Evidence / 证据: `shaders/sprite_outline.gdshader:23-52`、`script/entity_ENEMY.gd:1251-1290`
+- Notes / 说明: 描边采样必须固定用 `TEXTURE_PIXEL_SIZE`，不要用 `glitch_pixel`（按节点算的故障像素）。否则第一次策反命中把 `glitch_pixel` 写成 `1/region` 后，描边会比原版粗 4–8 倍，再叠 HDR 红描边 + bloom 就是一个大红块；而且描边被 clamp 到 `glitch_uv_rect` 会在帧边缘拉出阶梯条带。故障参数只在补间期间有效，结束（含 kill/回池）必须清零 `glitch_pixel`/`glitch_uv_rect`。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+- SUPERSEDED: 2026-11-14 改为 shader 时间衰减（无补间）；回池只清 `glitch_start` 与目标缓存，不再逐材质清零 `glitch_pixel`。
+
+### [VFX] shader TIME 与 GDScript 时间戳不同源，要用全局时钟对齐
+- Evidence / 证据: `script/glitch_clock.gd`、`shaders/sprite_outline.gdshader` 的 `glitch_clock`、`project.godot` 的 `[shader_globals]`
+- Notes / 说明: 实测 shader `TIME` 比 `Time.get_ticks_msec()/1000` 晚约 1.3s（渲染器启动晚于进程启动），直接拿 GDScript 时间戳当 `glitch_start` 会让 `TIME - start` 长期为负、衰减永远停在满强度。正解：把 `glitch_clock` 注册为 global shader uniform（project.godot `[shader_globals]`），用 `GlitchClock` autoload 每帧写 `Time.get_ticks_msec()/1000`，shader 内只用这个时钟。另：高频命中不要用 Tween 反复 kill/重建（每个材质一条 PropertyTweener，坦克 53 个材质时每帧大量属性写入）；用 shader 时间衰减 + 目标缓存 + 按 texture 合批，单次命中约 4–10µs。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+
+### [VFX] 场景内联 Shader 副本不会获得后续新增 uniform
+- Evidence / 证据: `scenes/enemies/soldier_helmet_ar.tscn` 等 7 个敌人场景（原 `[sub_resource type="Shader"]`）→ 已改为引用 `res://shaders/sprite_outline.gdshader`；`script/entity_ENEMY.gd:_build_glitch_targets`
+- Notes / 说明: 新加 glitch uniform 后，内联旧副本的材质会静默忽略 `glitch_*`，表现为「部分敌人没效果」。统一引用 canonical 后一次生效；`_build_glitch_targets()` 对缺失 `glitch_start` 的材质打 `print_verbose` 便于以后排查。玩家场景（ako/chihiro/chinatsu/hare/maki）的内联 shader 是玩家专用，不动。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-14
+
+### [VFX] screen_outline Boss 退化为逐子节点 sprite_outline 故障
+- Evidence / 证据: `scenes/enemies/boss/goliath.tscn`、`scenes/enemies/boss/erosion_tower.tscn` 的 `sprite_2d=Graphics` material → `res://shaders/screen_outline.gdshader`（`SCREEN_UV` + `hint_screen_texture`，无 `glitch_*`）；`script/entity_ENEMY.gd:_build_glitch_targets` 的 verbose 检查会提示缺 `glitch_start`。
+- Notes / 说明: 7 个内联 `sprite_outline` 副本迁移后普通敌人生效；Goliath / 侵蚀塔的 `Graphics` 走 screen-space 描边 shader，glitch 参数不存在，因此改为「CanvasGroup 材质无 glitch uniform 时退化为逐子节点材质」：goliath 14 个可见部件、erosion 7 个 Sprite2D 切片（逐节点 + 帧矩形，允许撕裂）；坦克同 texture 的 38 层切片仍共享材质、关闭撕裂，turret 逐节点。代价是 Boss 为逐部件独立故障，且每命中写入次数随部件数增加（实测 goliath ~39µs、erosion ~14µs）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-14
+
+### [Shock] 感电施加只能走 `enemy_buff_manager.apply_buff`（联机唯一安全通道）
+- Evidence / 证据: `scenes/update_item/shock_equip_item.gd`（`apply_shock`）、`mods/etn_coop/net/coop_net.gd:2271-2286`（`_gate_enemy_buff_apply` 把客机请求转给房主）、`:2458`（房主应用后统一广播）
+- Notes / 说明: 给敌人上感电/异常不要自己维护状态、也不要只改本地 `current_buff`：客机调用 `apply_buff` 会被 mod 拦下 RPC 给房主权威应用，再由房主广播回所有端；直接改字典会让两端层数分叉。必须带 `applier_stats`（`shock_layer/dot_damage/dot_time/global_damage` 快照），层上限与每跳伤害才按施加者结算。
+- Source / 来源: code
+- Date / 日期: 2026-11-14
+
+### [Shock] 感电链至少需要 2 个目标；玩家自身也能当链节点
+- Evidence / 证据: `script/shock_chain.gd:131-148`（`_build_path` 需 ≥2 节点）、`:169-199`（候选池含 `ShockCarrier` 组）、`resources/buff/player_buff/overload_chip_buff.tres`、`resources/buff/components/player_shock_component.gd`
+- Notes / 说明: 单个 Boss/单个目标被感电不会产生任何链伤害，只有「另一名被感电目标」在射程（`96+20×(层-1)`）内才成链。玩家挂上 `player_shock` 类 Buff 后进入 `ShockCarrier` 组，于是成为链的一环（每跳 2% 最大生命 + 击退）——这是单体战也能起链的手段，也是实打实的自伤来源。玩家自己的组件在 LAN 下被 `_on_global_tick` 跳过、不会主动起链，但**仍会被敌方链选中**。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-14
+
+### [GDScript] 对可能不存在的属性用 `bool(obj.get("x"))` 会把游戏打断
+- Evidence / 证据: `script/shock_chain.gd:181-183`（修前 `var conduit := bool(comp.get("shock_conduit"))`）
+- Notes / 说明: `Object.get("x")` 在属性不存在时返回 `null`，`bool(null)` 抛 `Invalid call. Nonexistent 'bool' constructor`，运行时直接进 debug break（表现为 `game_eval` 报 `EVAL_GAME_NOT_READY`、`editor_state.game_status.status="break"`）。改成 `obj.get("x") == true`，并且**要显式标类型**（`var conduit: bool = ...`）：Variant 比较结果无法用 `:=` 推断。同类隐患：对 `Node.get()` 的返回值直接 `int()/float()` 之前都要判空。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+
+### [Shock] 玩家侧感电层上限固定 999，敌人侧才看 `stats.shock_layer`
+- Evidence / 证据: `script/shock_chain.gd` 的 `PLAYER_SHOCK_MAX_LAYERS`、`scenes/manager/player_buff_manager.gd` 的 `_is_player_shock` / `_create_entry` 覆写、`scenes/update_item/overload_chip.gd`
+- Notes / 说明: 用户裁定（2026-11-14）玩家/召唤物身上的感电叠层不受 `stats.shock_layer` 影响，硬上限 999；判定按 Buff 的 `component_scene` 是否 `player_shock_component.tscn`，`value[0]` 与 `buff_layer_mult` 都不参与。给玩家挂感电时**不要**再用 `stats.shock_layer` 当上限，也不要用它推玩家侧强度。敌人身上的感电仍由施加者 `stats.shock_layer` 管，两侧上限已解耦。副作用：`enemy_shock_field` 的 `buff_layer=3` 也变成 999（受 10s 场地存活限制约 ~100 层），自伤频率翻倍、玩家作为链节点时链射程变长。
+- Source / 来源: user
+- Date / 日期: 2026-11-14
+
+### [Localization] `ETN_item_localization.csv` 被其它编辑器保存后会变 LF / 裸引号
+- Evidence / 证据: `tests/check_localization.py` 的「存在非 CRLF 行尾」「字段内双引号未按 CSV 规则转义」；`git diff` 显示既有描述里的 `""X""` 被改成裸 `"X"`
+- Notes / 说明: 该文件必须 UTF-8 BOM + CRLF，字段内 ASCII 双引号要写成 `""` 且整体加引号。用普通文本编辑器/表格软件另存会变成 LF 行尾，并把 `""X""` 直观地改成 `"X"`（Godot importer 会吞掉裸引号）。改完务必跑 `python tests/check_localization.py`；修复时按字符级替换恢复 `""` 并整体归一 CRLF，**不要重排/重写整表**（否则所有人的既改会被搅成一个大 diff）。
+- Source / 来源: test
+- Date / 日期: 2026-11-14
+
+### [Anomaly] 异常联动道具必须先占冷却再出效果，否则会自激/重复补层
+- Evidence / 证据: `scenes/update_item/arc_lighter.gd`（`_combo_ready` 在 `apply_buff` 循环之前调用）、`scenes/update_item/sugar_cube.gd`、`scenes/update_item/matcha_ramune.gd`
+- Notes / 说明: 联动道具挂在 `GameEvents.enemy_damage_taken` 上，而 DOT 每跳都会再发这个信号（燃烧 `20/层` tick、中毒 3 tick 一跳）。所以：① 冷却必须在**造成任何伤害/补层之前**写入，否则同帧多次链命中或紧接着的 DOT tick 会反复触发；② 追加的伤害如果仍是本道具的触发类型（例如「感电→追加毒伤」的毒伤会再进本钩子），只靠冷却兜底，所以冷却值要大于一次 DOT 间隔；③ 「X→Y」的组合要靠 `enemy_buff_manager.current_buff` 取另一条异常，读条目时判 `stop`/`layer`/`max_layer`，已满层直接返回，别重复刷表现。另：`CHILL_DAMAGE` 只在「带恶寒的敌人受近战伤害」时产生（`enemy_buff_manager.gd:144-161`），恶寒 DOT 本身不造成伤害，凡是需要稳定触发的组合不要拿恶寒伤害当触发器。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-14
+
+### [Anomaly] 形状查询型场地（腐化池/毒池）的远端视觉副本必须显式 `visual_only`
+- Evidence / 证据: `scenes/update_item/poison_pool.gd`（`_ready` 里 `visual_only = has_meta("remote_visual")`；`time_count` 里 `if not visual_only`）、`scenes/debuff/corruption_field.gd`（同名标记）、`mods/etn_coop/net/coop_visual_sync.gd:_disable_damage`
+- Notes / 说明: 联机视觉副本只被清掉 `collision_layer/mask` 并禁用 shape，**不会**让 `PhysicsShapeQueryParameters2D.intersect_shape` 失效——它用的是查询自己设的 mask。所以凡是「用形状查询而不是 area 信号」的场地类节点，接到 `on_visual_activated` 广播后必须在 `_ready` 判定 `has_meta("remote_visual")` 并跳过一切施加逻辑，否则副本会在客机端重复上状态（`apply_buff` 还会被 mod 转给房主，等于双倍）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-15
+
+### [Anomaly] 不要手动 `queue_free` 敌人的 DOT 光环
+- Evidence / 证据: `scenes/manager/enemy_buff_manager.gd:240`（`_ensure_dot_aura` 缓存 `_dot_auras[id]`）、`:229-236`（`_drop_dot_aura` 才是正规释放路径）
+- Notes / 说明: 调试时为了截干净图，直接 `queue_free` 了 YSort 下的光环节点，下一次毒 tick 触发 `_ensure_dot_aura` 时把「已释放实例」写回缓存 → 引擎报 `Trying to assign invalid previously freed instance` 并进 debug break。要清光环请用 `enemy_buff_manager.remove_buff(buff)`（走 `_on_entry_removed → _drop_dot_aura`）。
+- Source / 来源: test
+- Date / 日期: 2026-11-15
+
+### [FX] 场地类持续特效：入场缩放挂独立 `Visual` 子节点，且只在激活时播一次
+- Evidence / 证据: `scenes/update_item/poison_pool.gd`（`_play_spawn_scale()` 只被 `active_state()` 调；`refresh_field()` 只 `_ensure_bubbles_playing()`）、`scenes/update_item/poison_pool.tscn`（`Visual/Puddle`、`Visual/Bubbles`）
+- Notes / 说明: 毒池最初把池面做成「一次性 GPUParticles2D + `scale_curve`（0.1→1）」，同点合并续命时 `refresh_field()` 会 `restart()`，于是每次合并都重放一次「由小长大」，观感就是「偶尔不断从小变大」。正确做法：① 池面用静态 Sprite2D（无粒子、无缩放曲线）；② 入场缩放用 Tween 作用在独立的 `Visual` 子节点上（不缩放根节点/碰撞形状，形状查询的几何不受影响），且**只在 `active_state()`** 播；③ `refresh_field()` 只续命与重置 alpha，绝不重播缩放/动画；④ `idle_state()` 要 `kill()` 掉 Tween 并把 `Visual.scale` 复位，池化复用才不会带着旧姿态。另：`corruption_field_pulse.gdshader` 的 `wave` 是持续呼吸，做持续场地底时不要挂它。
+- Source / 来源: user + test
+- Date / 日期: 2026-11-15
+
+### [Projectile] `spawn_core` 的 `notify` 只管联机视觉广播，与伤害重算无关（2026-11-15 修正）
+- Evidence / 证据: `script/projectile_spawner.gd:90-92`（`notify` → `ExtensionHooks.notify_named("on_projectile_spawned", ...)`，供 mod 广播视觉副本）、`script/player.gd:101`（`bullet_hit_damage` 只连 `GameEvents.player_shot_position`）、`script/player_gun.gd:210` / `script/update_item/player_bullet_launcher.gd:104` 才发 `emit_player_shot_position`
+- Notes / 说明: 旧结论「`notify=true` 会 `emit_player_shot_position` 从而覆盖 `damage_data`」**是错的**。`spawn_core` 只发 `on_projectile_spawned`；`bullet_hit_damage`（按 `bullet_damage` 重算成 BULLET）只在有人显式 `emit_player_shot_position` 时触发（玩家枪/发射器）。所以：① 自定义伤害的子代弹道只要**不** `emit_player_shot_position`，就不会被重算，`notify` 取值与伤害无关；② 需要队友看到弹体时传 `notify=true`（走 `on_projectile_spawned` 广播），漏传会让子代弹体只在本地可见；③ 自定义 `damage_data` 在 configure 写、`apply_penetrate_dealt()` 在 post 调，仍然成立。SUPERSEDED: 本条为 2026-11-15 对同名旧条目的修正（旧条目误把 `notify` 与 `player_shot_position` 混为一谈）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-15
+
+### [FX] 参考库效果裁剪/加速后重烘：用单效果烘焙脚本，别跑全量
+- Evidence / 证据: `tests/_bake_snowflake_burst.gd`（`Baker.bake(fork, {...})` + `Baker.save_sprite_frames`）、`scenes/effects/pixelfx_snowflake_burst.gd`（`SPEED=1.5`，时间窗 ÷1.5，`meta.duration=1.2`、`fps=30` → 37 帧）、`H:\Godot_v4.7-stable_win64.exe --headless --path . -s res://tests/_bake_*.gd`
+- Notes / 说明: 参考库效果要「只留某一段 + 加速/改色」时，fork 成 `scenes/effects/pixelfx_*.gd`（`extends RefCounted` + 静态 `meta`/`draw`），用 `SPEED` 统一压缩时间窗；烘焙用 `tests/` 里的一次性脚本只烘目标 `.res`，并保留 `bake_pixelfx_fx.gd` 的注册项以便复现。**不要跑全量 `bake_pixelfx_fx.gd`**：它会把所有效果的 `.res` 重写一遍（工作区里 18 个 `.res` 早就是脏的，容易被误算进本次改动）。烘焙后用 `SpriteFrames.get_frame_count("default")` 校验帧数（`duration×fps` 附近）与画布尺寸。
+- Source / 来源: user + test
+- Date / 日期: 2026-11-15
+
+### [Item] 召唤物伤害来源标签是 `SUMMONED`，不能按 `CONVERTED` 判定
+- Evidence / 证据: `scenes/player_support/kei/luminous_nova.gd:107`（mobu 的 `sa_80.tscn` 与 Kei 的 `luminous_nova.tscn` 都挂这个枪脚本）、`script/turret_summoned.gd:142`、仓内既有判定 `scenes/player/utaha/UtahaPS.gd:88`；玩家武器 `script/bullet_launcher.gd:67` 走 `DamageRouter.source_tag(PLAYER_SIDE)`。
+- Notes / 说明: 召唤物与玩家/策反单位同属 `PLAYER_SIDE` 阵营，但枪脚本不同：召唤物用 `luminous_nova` / `turret_summoned` 并硬写 `source: GameTags.SUMMONED`，玩家枪用 `bullet_launcher` 按阵营推标签（`PLAYER_SIDE` → `CONVERTED`）。所以判定「召唤物伤害」只能用 `SUMMONED`；看到 `bullet_launcher` 的 CONVERTED 就推断召唤物也是 CONVERTED 是错的。
+- Source / 来源: code
+- Date / 日期: 2026-11-15
+
+### [Buff] 眩晕用 buff 字典判定，不要复用 `frozen`
+- Evidence / 证据: `scenes/player/ako/ako_chain.gd:64`（Ako 链锁定写 `enemy.frozen`）、`mod_sdk/coop_mod/.../coop_net.gd` 的 `_apply_ako_lock`、`script/entity_ENEMY.gd` / `script/player.gd` / `script/summoned.gd` 的 `is_stunned()`、`resources/buff/stun.tres`
+- Notes / 说明: 复用 `frozen` 会让「眩晕结束」和「Ako 链解锁」互相覆盖；直接查 `current_buff.has("stun")` 既避免冲突，也不需要手工引用计数（`source_refcount=true` 已处理多来源）。停手必须在 4 个入口都做：`EnemyStateMachine`、`scenes/player/StateMachine.gd`（玩家+召唤物）、`player_gun._physics_process`、`erosion_tower.time_count()`（Boss 塔不走状态机）。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-15
+
+### [FX] 参考库 actor 状态效果 fork 成 bodyless + 头顶跟随
+- Evidence / 证据: `third_party/pixelfx-godot/godot/addons/pixelfx/fx/status/stunned.gd`（`actor=2` / `onBody` / `poses`）、`scenes/effects/pixelfx_stun_star.gd`（去掉 poses，环中心固定原点）、`scenes/effects/stun_star_fx.gd`（`HurtBoxMeasure` 头顶 + `sprite_2d.position.y` 跳跃偏移）
+- Notes / 说明: 参考库的 actor 效果会改身体姿态（lean/crouch），直接烘焙会把玩家/敌人的身体画成参考库的形状。fork 时只保留贴在角色上的元素（星星环/小鸟/闪光），画布按元素本身裁（48×32），位置在运行时用 `HurtBoxMeasure.measure` 的 `center - size.y/2` 得头顶。**跳跃必须单独加偏移**：`sprite_2d.position.y` 的地面基准是 -17，空中更小；`clampf(-17 - sprite_2d.position.y, 0, 200)` 即上移量，否则玩家跳起来时星星会留在原地。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-15
+
+### [Buff] 短控防永久控放在 buff 层 `reapply_cooldown`，不要各道具自建 CD
+- Evidence / 证据: `resources/buff/buff.gd`（`reapply_cooldown`）、`scenes/manager/buff_manager_base.gd`（`apply_buff` 开头按 manager 级 `_reapply_last` 拦截，buff 过期后记忆仍保留）、`resources/buff/stun.tres`（1.5s）、`scenes/update_item/stun_grenades.gd`
+- Notes / 说明: 状态机层只查 buff 是否存在、buff 层原本只刷新 `now_time`，都不挡重复施加。眩晕这类短控若只在各道具里自建 CD，新道具/角色技能/敌人技能都能绕过，很容易被高频感电来源续成永久控制；统一在 buff 层用 `reapply_cooldown` 拦（`apply_buff` 直接 return），所有来源自动生效。`refresh_buff(id)` 不走 `apply_buff`，仍可显式续时；客机镜像重复 apply 也会被拦，短控两端最多差一个冷却窗口。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-15
+
+### [Buff] `apply_buff` 的满层/来源满层提前 return 会吞掉「刷新」事件
+- Evidence / 证据: `scenes/manager/buff_manager_base.gd`（`_notify_enemy_shock_applied`；`entry["layer"] >= entry["max_layer"]` 与 `_add_source_layer` 失败两条 return 前各补发一次）、`scenes/player/chihiro/chihiro_ps.gd`（`release_static` 满层直写 `now_time=0` 后手动补发）
+- Notes / 说明: 满层时 `apply_buff` 仍会 `entry["now_time"] = 0` 刷新时长，但随后 return，不会走到函数末尾的事件通知。任何「刷新也算一次施加」的联动都要在这两条提前 return 前显式补发，不能只依赖末尾；来源满层（`per_source_layers`）同理。**还有第三类路径**：完全绕过 `apply_buff` 的直写刷新（`chihiro_ps.release_static` 在已满层时直接写 `entry["now_time"] = 0`），这种必须在调用处手动补发事件，否则刷新永远不触发联动。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-15
+
+### [Combat] 背刺资格按 damage_type 过滤；朝向只用 graphics.scale.x
+- Evidence / 证据: `scenes/update_item/murky_hand_scythe_icon.gd:116-122`（MELEE_DAMAGE + EQUIP；持续伤害每次 `add_damage_data` 复用 damage_data，`hit_box_center` 是发射瞬间旧位置）、`script/kick.gd:30-36`（MELEE_DAMAGE + PLAYER）、`script/explosion_damage.gd:93`（EXPLOSION_DAMAGE）、`scenes/bullet/yuzu_bullet.gd:118-125`（爆炸克隆追加 EXPLOSION_DAMAGE）、`scenes/update_item/kitchen_knife.gd:63-70`（MELEE + TRUE_DAMAGE）、`script/health_component.gd:256-266`（TRUE_DAMAGE 跳过承伤与 modifier）、`script/entity_ENEMY.gd:321-332,988-993`（direction 10Hz 重算、visual 翻转）、`mods/etn_coop/net/coop_enemy_proxy.gd:309-316`（镜像按 velocity.x 补翻）、`script/backstab_passive.gd` 的 `_on_damage_calculating/_modify`、`script/enemy_hurt_floating_text.gd:25-26`（WEAK_DAMAGE → `Weak `）、`script/game_tags.gd:38`（WEAK_DAMAGE）。
+- Notes / 说明: 1) 背刺朝向用 `graphics.scale.x` + 玩家 x 相对位置，不用 `direction`：本作敌人 sprite 只有左右翻转，direction 是走位/索敌方向，automaton/tank/charge 与视觉朝向不一致。2) 资格按 `damage_type` 过滤：近战/子弹/装备直伤触发，`EXPLOSION_DAMAGE`/`DOT_DAMAGE`/`TRUE_DAMAGE` 不触发；`murky_hand_scythe` 是 MELEE+EQUIP，自动触发。3) 持续伤害道具的 `hit_box_center` 是发射瞬间旧位置，攻击来向统一用玩家当前位置，避免 scythe 飞到背后时误判。4) `kitchen_knife` 是 MELEE 但真伤，`HealthComponent` 对真伤不跑 modifier，属于已知例外；要支持得在它自己的 damage_add 里直接调 `Backstab.boost`。5) `BackstabPassive` 挂在玩家/角色上覆盖全部合格伤害；只给某件道具时直接在该道具 DamageData 上 append modifier，避免组件按 source_tag 过滤时误伤其它装备。6) 背刺飘字复用 `WEAK_DAMAGE` 显示 `Weak`；`_on_damage_calculating` 每个目标先清该 flag，`_modify` 背面再 append，避免 scythe/火场等共享 DamageData 把 Weak 串到正面目标；WeakPart 真伤不发 `enemy_damage_calculating`，其 `WEAK_DAMAGE+TRUE_DAMAGE` 不会被清；flags 随 `_damage_to_dict` 序列化，host 远端回放也显示 Weak。
+- Source / 来源: code
+- Date / 日期: 2026-11-16
+
+### [Combat] 隐身/全息嘲讽要同时处理选敌缓存、无目标与直读 player
+- Evidence / 证据: `script/player.gd` 的 `is_stealthed()`（读 `stealth` buff）；`script/entity_ENEMY.gd:346-356`（`force_retarget`）、`:362`（`_select_target`）、`:410`（`_is_valid_player_target`）、`:425`（`get_target_position`）、`:733`（`ai_steer`）；`scenes/player/kotama/kotama_ps.gd`、`scenes/player/kotama/kotama_hologram.gd`；`scenes/enemies/tank_gun_1.gd`、`scenes/enemies/boss/goliath.gd`、`scenes/enemies/boss/erosion_tower.gd`。
+- Notes / 说明: 只给 `Enemy` 加 `is_stealthed` 过滤不够。`get_target()` 有约 0.1s 缓存，全息 set/clear `aggro_override` 后必须 `force_retarget()` 才能立即生效；`get_target_position()` 不能再回退 `_ensure_player()`，否则隐身玩家仍会被“隔空瞄准”；`tank_gun_1`/`goliath`/`erosion_tower` 这类直接读 `player` 或目标位置的射击入口要单独加无目标守卫。全息不是 `Player` 组、无 HurtBox，只靠 `aggro_override` 吸引；`EnemyAI` 会因 override 跳过共享导航场，改走直线追击，这是接受的设计取舍，不是 bug。
+- SUPERSEDED: 2026-11-17 复杂地形下全息带 `is_threat_nav_target()` 标记会进入 EnemyAI/导航场（`EnemyAI._is_nav_node`/`ai_steer` 放行）；普通场景和外部无标记 taunt 仍直线。取舍保留为“普通场景直线、complex path 寻路”。
+- Source / 来源: code
+- Date / 日期: 2026-11-16
+
+### [Scene] 复制角色场景后必须补 `%Gun` 唯一名；PS `_ready` 不要直接 add_child
+- Evidence / 证据: `script/player.gd:67`（`@onready var gun = $%Gun`）；`scenes/player/kotama/kotama.tscn:446-449`（`Gun` + `unique_name_in_owner`）；`script/backstab_passive.gd:26`；`scenes/player/kotama/kotama_ps.gd` 的 `call_deferred("_setup_backstab_passive")`。
+- Notes / 说明: 从 Momoi/Hare 复制场景时若武器节点仍叫 `echo_link` 且没有 `unique_name_in_owner`，`player.gun` 会是 null，枪/PS/相机相关逻辑一起坏。`PlayerPS._ready()` 执行时玩家父节点仍在 `_ready` 中设置子节点，直接 `BackstabPassive.attach()` 的 `add_child()` 会报 “Parent node is busy setting up children”；必须 deferred 挂载。`BackstabPassive` 的倍率/Weak 逻辑本身可复用。
+- Source / 来源: test
+- Date / 日期: 2026-11-16
+
+### [Coop] Kotama 首版 stealth/全息未做客机镜像同步
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd` 的 `_is_local_player()` 守卫；`script/player.gd` 的 `is_stealthed()` 只读本地 `player_buff_manager` 的 `stealth` 条目；`scenes/player/kotama/kotama_hologram.gd` 只扫描本地 `Enemy` 组并写 `aggro_override`。
+- Notes / 说明: 首版按单机 / host 本机验证。客机玩家的 `stealth` buff 不会进入 host 的选敌，客机全息也不会在 host 侧生成嘲讽目标；否则会出现“客机自以为隐身、host 敌人仍追”的不一致。要做完整联机需要把 stealth 放进玩家状态/事件，并在 host 侧生成全息代理或转发嘲讽目标，属于额外协议/两副本 mod 改动。
+- Source / 来源: code
+- Date / 日期: 2026-11-16
+
+### [Buff] 隐身用 buff 承载，视觉用 ShaderMaterial + BuffComponent
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`apply_buff(stealth, [1,0,9999], "kotama_ps")` / `remove_source`）、`resources/buff/player_buff/stealth.tres`、`resources/buff/components/stealth_component.gd`、`shaders/sprite_outline.gdshader` 的 `hologram_*`、`scenes/player/kotama/kotama.tscn` 的 Halo canonical material。旧实现是 `Graphics.modulate` + 直接 `_stealthed` 布尔值。
+- Notes / 说明: `sprite_outline` 自己重写 `COLOR`，不会读取 CanvasItem 的 `modulate`；直接改 `graphics.modulate` 只会让没有 shader 的 Gun 半透明，body/Halo 不透明。隐身应由 `stealth` buff 承载，`Player.is_stealthed()` 查 `current_buff`；视觉由 BuffComponent 在 body/Halo 的 material 上写 `hologram_amount/tint/alpha/scan_speed`（0.65 alpha，Gun 不动）。material 要 duplicate 后替换并在 buff 移除时 restore，避免多人共享 subresource；Kotama Halo 的内联 shader 副本必须改 canonical，否则没有 `hologram_*`。buff 图标当前是 `buff_test.png` 占位符。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-16
+
+### [FX] Kotama 全息箱体出现/消失只留烟雾
+- Evidence / 证据: `scenes/player/kotama/kotama_hologram.gd`（`_play_smoke`/`_play_open`/`despawn`）、`scenes/player/kotama/kotama_hologram.tscn`（`Smoke`，删除 `Ring`/`Beam`/`OutBurst`）、`scenes/effects/pixelfx_kotama_smoke.gd` + `scenes/effects/kotama_smoke_frames.res`（参考 pixelfx `spawn/poof`，bodyless，保留 soft smoke balls / 白色 pop / 星星 / 速度线 / 地面光晕）、`scenes/manager/sound_manager.tscn`（`SmokeSounds`，stream `sounds/cloud-poof.wav`）。
+- Notes / 说明: 箱子出现和消失都用**同一团烟雾**覆盖，不再保留光柱/投影环/收束爆发。`Smoke` 的 `meta.origin=[56,80]` 对应 `AnimatedSprite2D` 的 `offset=-Vector2(56,80)`，`z_index=3` 盖在箱体/角色前；`_play_smoke()` 先 `stop()/frame=0/play()` 再播 `SmokeSounds`，`despawn()` 先起烟再让箱体/角色淡出，等待 `SMOKE_WAIT=0.95s` 后释放。出现/消失共用同一个 `SmokeSounds`，音频是 `sounds/cloud-poof.wav`，出现和消失共用这一条 stream。不要自行把参考 poof 简化成深灰实体团——用户要的是原版白/淡紫软烟 + 星星 + 轻速度线。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [FX] 隐身进入/退出用 blink-in/out，fork 时去 actor 和地面环
+- Evidence / 证据: `resources/buff/components/stealth_component.gd`（`BLINK_IN_FRAMES`/`BLINK_OUT_FRAMES`、`_spawn_blink`）、`scenes/effects/pixelfx_kotama_blink_in.gd` / `pixelfx_kotama_blink_out.gd`、`scenes/effects/kotama_blink_in_frames.res` / `kotama_blink_out_frames.res`、参考库 `third_party/pixelfx-godot/godot/addons/pixelfx/fx/arcane/blink-in.gd` / `blink-out.gd`。
+- Notes / 说明: 隐身进入/退出的视觉统一挂在 `StealthComponent.activate/deactivate`，不要在 `KotamaPS` 和 buff 两侧各写一份。参考效果原本带 actor，会绘制/染色角色身体；fork 时必须去掉 `meta.actor`、`act`、`actorAlpha`、`inside`/`A`/`sh`/`Lib`，否则会重绘第二个人形。用户明确不要地面环，因此 `Px.band` 的 ring 必须两处都删（`drawBack` 与 `draw`），保留竖直光线、flare、星星/火花和 soft glow 即可。效果放 `SELayer`、`z_index=30`、动画结束 `queue_free`，不进对象池。时长从参考 1.4/1.6 压到 0.5s 时不能只改 `meta.duration`——保留相位常量，用 `TIME_SCALE` 同时推进 `t`、`ps.update`、`lights.update`，否则后半段被截断。`arcane` 偏紫，用户要更蓝，故改用 indigo→electric blue ramp（`#0b0d24` 到 `#d2efff` 再到白）。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Bullet/Kotama] 破隐子弹击杀返还穿透：在 `PlayerBullet` 回调内先返还再扣减
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`BREAK_REFUND_META`、`_mark_break_bullet`、`_on_player_shot`）、`script/player_bullet.gd`（`REFUND_PENETRATE_META`、`apply_penetrate_dealt`、`idle_state`）、`script/health_component.gd:166-177`（先扣血再执行 `on_damage_dealt`）、`scenes/weapon/echo_link/echo_link.tscn` → `scenes/bullet/shiroko_bullet.tscn`（脚本为 `PlayerBullet`）。
+- Notes / 说明: 在 `PlayerBullet.apply_penetrate_dealt` 的 `on_damage_dealt` 回调里，`victim.stats.hp <= 0` 已是击杀后状态；`spent = victim.stats.penetrate_resis`，破隐子弹先 `penetrate += spent` 再执行原有 `penetrate -= spent`，这样初始 1 穿透击杀 1 抗性目标仍回到 1、不会被本次击杀回收。**必须在扣减和 `if penetrate <= 0` 之前返还**，否则子弹已 `idle_state()`。排除 `SceneProp`，避免 999 抗性场景物异常返还。池化子弹要在 `PlayerBullet.idle_state()` 清 `refund_penetrate_on_kill` meta，且 `KotamaPS._on_player_shot()` 每发先清旧 meta；否则普通子弹会继承返还。只覆盖 `PlayerBullet`（当前 echo_link 破隐子弹），`SummonedBullet` 不参与；`variable_zoom_scope` 的击杀加穿透仍独立叠加。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Combat] 背刺总倍率拆成玩家 stat + 角色 bonus；破隐额外 100% 是独立乘区
+- Evidence / 证据: `script/Stats.gd`（`backstab_damage`，默认 2.0）、`script/PlayerData.gd`（`base_backstab_damage`/`backstab_damage_add`/`backstab_damage_mult` 捕获与重算）、`script/backstab_passive.gd`（从 owner 的 `stats.backstab_damage` 读取，加 `bonus` 后调用 `Backstab.boost`）、`scenes/player/kotama/kotama_ps.gd`（`BACKSTAB_BONUS=[0,.5,1,1.5]`、`BREAK_BACKSTAB_MULT=2.0`）。
+- Notes / 说明: 普通背刺倍率 = `max(1, stats.backstab_damage + passive.bonus)`；Kotama 的 T0..T3 只提供 bonus，基础 stat 2.0 时为 2.0/2.5/3.0/3.5。破隐背后必须走**按等级独立乘区** `BREAK_BACKSTAB_MULT_BY_TIER=[2.0,2.0,3.0,3.0]`（T0/T1 +100%，T2/T3 +200%），不要再用 `(mult+1)/mult` 把额外背刺加进普通倍率，否则 T0 只有 3x 而不是 4x。`BackstabPassive.mult` 已替换为 `bonus`（全仓只有 Kotama/本地测试使用）；由于 `BackstabPassive` 通过 `get_parent().stats` 实时读取，角色切换/装备改 stat 都生效。正面破隐仍只必暴击，不给额外乘区；爆炸/DOT/真伤和 Weak 规则不变。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Kotama] 隐身 5 秒上限用 buff 时间实现，BuffCard 显示剩余
+- Evidence / 证据: `resources/buff/player_buff/stealth.tres`（`ignore_duration_multiplier=true`）、`resources/buff/buff.gd`（新增字段）、`scenes/manager/player_buff_manager.gd:_duration_multiplier()`、`scenes/player/kotama/kotama_ps.gd`（`STEALTH_DURATION=5.0`、`apply_buff(...,[1,0,5.0])`、`_process` 的 `not player.is_stealthed()` → `_clear_all()`）、`ui/BuffCard.gd`（`now_time/erase_time` 进度环）。
+- Notes / 说明: 5 秒由 `PlayerBuffManager` 的 buff tick 驱动，BuffCard 直接显示剩余进度；到期后 buff 自动移除，KotamaPS 走现有 `_process` 的“buff 消失”分支 `_clear_all()`，全息 `despawn()` 自动回收箱子，不产生破隐子弹。**必须**在 `Buff` 上给 stealth 开 `ignore_duration_multiplier=true`，否则玩家 `stats.buff_duration` 会把 5 秒硬上限延长；不要把隐身 buff 写回 9999s，也不要再保留 PS 的 `_stealth_remaining` 计时（两套时钟会分叉）。开火破隐仍走 `_on_player_shot()` 的 `STEALTH→BROKEN` + `start_linger(0.5)`，buff 提前 `remove_source`；5 秒内开火优先于 buff 到期。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [FX] 隐身屏幕滤镜：只用边缘折射/冷色，不复用全屏 CRT/瞄准镜强度
+- Evidence / 证据: `ui/stealth_overlay.tscn` / `ui/stealth_overlay.gd`、`shaders/stealth_screen.gdshader`、`resources/buff/components/stealth_component.gd`、`ui/hare_optic_overlay.gd`（BackBufferCopy + ColorRect + `open` 淡入淡出模板）。参考 [Distortion/Shockwave Shader](https://godotshaders.com/shader/distortion/)（CC0）。
+- Notes / 说明: 屏幕效果放在 `CanvasLayer layer=3`（高于 `gamecamera` layer2/GameUI layer1，低于暂停5与弹窗4；只做边缘，不整体遮黑）；`ColorRect.mouse_filter=IGNORE`。shader 只对屏幕边缘 `edge` mask 做 UV 折射/色差/青色 tint/扫描线/暗角，中心保持 `SCREEN_UV` 原画；`hint_screen_texture` 用 `BackBufferCopy copy_mode=2`，像素画用 `filter_nearest`，不要照搬参考 shader 的 `filter_linear_mipmap`。关闭时 `BackBufferCopy` 和 `Filter` 都隐藏，无每帧成本；移动端 `OS.has_feature("mobile")` 直接跳过，避免机型和兼容风险。不要把整屏 blur/重噪点/全屏 tint 直接搬过来，会伤害战斗可读性。
+- Source / 来源: user + web + code
+- Date / 日期: 2026-11-16
+- SUPERSEDED: 2026-11-20 移动端不再硬跳过：改为 `Game.screen_filters` 总开关门控（PC 默认开 / 移动端默认关），总开关关闭时不渲染；设置页开启时提示机型风险，详见文件末 `[Rendering] 屏幕读取型全屏滤镜统一总开关` 条目。
+
+### [FX/Kotama] 全息光感：箱体不挂 shader，Figure 白色扫描 + ADD 环绕粒子
+- Evidence / 证据: `scenes/player/kotama/kotama_hologram.tscn`（Box 无 material、`ProjectionGlow`/`GroundGlow`、`OrbitParticles`、`GradientTexture2D`）、`scenes/player/kotama/kotama_hologram_orbit.gd`、`shaders/kotama_hologram.gdshader`（`white_scan`/`white_scan_speed`/`white_scan_width`）、`scenes/player/kotama/kotama_hologram.gd`（`_glow_energy`、orbit alpha、淡出）。
+- Notes / 说明: 用户要求**箱子不加滤镜**，所以 Box 必须保持普通 `Sprite2D`，不要把全息 shader 挂回箱子。白色扫描线只属于 Figure：`white_band` 必须乘 `smoothstep(0.02,0.25,base.a)`，否则整张矩形会出现贯穿透明区域的白条。环绕粒子用 `Node2D._draw` 画 1px 白/青亮芯 + 3×3 低 alpha ADD halo，约 10 个、椭圆轨道 27×11；不要引入 GPUParticles/新纹理。`ProjectionGlow` z=-1、`GroundGlow` z=-2、`OrbitParticles` z=1、`Smoke` z=3；开箱 glow 0→1 0.3s，`_process` 用 pulse 同步 orbit alpha，`despawn()` 0.2s tween 回 0。项目无统一 2D 光照，不用 PointLight2D。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Shader] 场景 ShaderMaterial 的 shader_parameter 覆盖会压过 gdshader 默认值
+- Evidence / 证据: `ui/stealth_overlay.tscn`（原 `ShaderMaterial_stealth` 内序列化 `resolution/strength/radius/width/feather/aberration/tint/tint_strength/scanline_strength/vignette_strength`）、`shaders/stealth_screen.gdshader`（同名的 uniform 默认值）、`ui/stealth_overlay.gd`（`_sync_resolution` 写 resolution、`set_active` 写 open；`_ready` 默认隐藏）。
+- Notes / 说明: 修改 `.gdshader` 的 uniform 默认值**不会**改变已有 `ShaderMaterial` 上序列化的 `shader_parameter/*`。`stealth_overlay.tscn` 改为只保留 `shader = ExtResource(...)`，其它参数走 shader 默认值；`resolution`/`open` 由脚本运行时写入。要单独调参时必须在 Inspector 的 Material → Shader Parameters 里加覆盖，不要改 shader 默认值后期待现有场景跟随。`ShaderMaterial.get_shader_parameter("open")` 在场景无覆盖时会返回 `null`，脚本必须兜底 `0.0`，否则 `set_active()` 的 `float(null)` 会报错。另：`stealth_overlay` 的 `_ready()` 会隐藏 `BackBufferCopy`/`Filter`，单独打开场景不会显示，必须由 `StealthComponent.activate()` 调 `set_active(true)` 才可见。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Shader/UI] stealth_overlay 的 resolution 不能被 640×360 设计 viewport 覆盖
+- Evidence / 证据: `project.godot`（`window/size/viewport_width=640`、`height=360`、`window_width_override=1280`、`window_height_override=720`）、`ui/stealth_overlay.gd`（原 `_sync_resolution` 读 `display/window/size/viewport_*`）、`ui/stealth_overlay.tscn`（`resolution` 场景覆盖）、`shaders/stealth_screen.gdshader`（`resolution` uniform）。
+- Notes / 说明: 项目设计 viewport 是 640×360，实际窗口是 1280×720；`ProjectSettings` 的 `viewport_width/height` 是前者，不是窗口。之前 `_sync_resolution()` 每次 `_ready` 都把 material 的 `resolution` 写成 640×360，所以场景或 shader 里写 1280×720 都会被覆盖。现在改为 `@export var resolution_override := Vector2(1280,720)`，`_sync_resolution()` 只写这个值；场景 Material 删除了 `resolution` 覆盖，shader 默认也改成 1280×720。要调整滤镜扫描线/像素吸附尺度，改 `StealthOverlay.resolution_override`（或 shader 默认），不要改 viewport 设计分辨率。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [Bullet/Kotama] 穿透弹的必暴击必须预乘进 base_damage，不能靠共享 DamageData.is_crit
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`_on_player_shot` → `_defer_break_crit` → `_apply_break_crit`；`_on_enemy_damage_calculating` 只保留背刺 ×2）、`script/health_component.gd`（`_resolve_damage` 只恢复 `damage_modifier`，不恢复 `is_crit`）、`script/damage_data.gd`（穿透弹共享同一份 DamageData）。
+- Notes / 说明: 旧实现用 `if not captured.is_crit` 当“本次是否已应用暴击”的标记；第一目标把共享 `DamageData.is_crit` 设为 true 后，第二目标直接跳过暴击倍率，只显示暴击色。正确做法是在 `player_shot_position` 中 `call_deferred("_apply_break_crit")`，等玩家 `bullet_hit_damage` 填好 `base_damage/is_crit` 后，如果原本未暴击，就把 `base_damage` 预乘 `critical_damage` 并置 `is_crit=true`；这样每个穿透目标读到的 base 都已含暴击。不要在 per-target 的 `enemy_damage_calculating` 里改共享 `is_crit`/base；该阶段只做每目标独立状态（Kotama 的背刺 ×2）。`call_deferred` 是为了规避 `player_shot_position` 监听器顺序不确定的问题。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-16
+
+### [VFX/Kotama] 破隐枪口爆发：单张烘焙合成，锚定 shot_position + bullet.global_rotation
+- Evidence / 证据: `scenes/effects/pixelfx_kotama_break_muzzle.gd`（参考 `impacts/crit-hit` + `impacts/hit-spark` + `explosions/plasma-explosion`，MIT）、`scenes/effects/kotama_break_muzzle.tscn`（z=30，一次性自毁）、`scenes/player/kotama/kotama_ps.gd`（`_on_player_shot` 的 STEALTH 首枪分支调 `_spawn_break_muzzle`）、`script/bake_pixelfx_fx.gd`（`kotama_break_muzzle_frames.res`，160×96 / 14 帧 / 45fps）。
+- Notes / 说明: 破隐齐射由同一 `_shoot_bullet` 发多颗弹丸，`player_shot_position` 会逐颗触发；特殊火光只放在 `Phase.STEALTH -> BROKEN` 的首枪分支，后续 60ms volley 不再生成，避免多团叠加。锚点用 `shot_position`，旋转用 `bullet.global_rotation`；子弹无效时回退 `player.crosshair_pos` 的方向。参考组合只保留 `crit-hit` 的星爆/破碎环、`hit-spark` 的菱形核心/前向火花锥、`plasma-explosion` 的开头冲击环/弧，剔除地面环、球体、烟柱和 actor。普通 `PlayerGun` 的橙色枪口闪光**保留**作为底火/联机可见层，特殊效果以 z=30 覆盖；不要为了替换它去改 `PlayerGun._shoot()`，否则会影响普通射击与联机广播。效果不池化，0.31s 动画结束自毁。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-17
+
+### [UI/Layer] 屏幕滤镜、弹窗、暂停、CRT 的固定层级
+- Evidence / 证据: `ui/hare_optic_overlay.tscn`/`ui/stealth_overlay.tscn`（layer=3）、`ui/pause_screen.gd`（`PAUSE_CANVAS_LAYER=5`，`_ready` 写父 CanvasLayer）、`ui/UpgradeScreen.tscn`/`ui/game_over_page.tscn`/`ui/player_up_screen_date.tscn`/`scenes/shop/shop_ui.tscn`/`ui/test_menu.tscn`/`ui/character_test_menu.tscn`/`ui/enemy_test_menu.tscn`（layer=4）、`ui/crt_overlay.tscn`（layer=90）。
+- Notes / 说明: 当前约定：`1`=GameUI/HUD/TestRoom 背景准星，`2`=gamecamera，`3`=Hare 自瞄/Kotama 隐身屏幕滤镜，`4`=普通全屏弹窗（升级、商店、GameOver、UP 日期、三个 TestMenu），`5`=PauseScreen 宿主，`90`=CRT。滤镜不要再放4，否则会盖住所有弹窗；暂停不要再放3，否则会与滤镜同层、顺序不稳。`PauseScreen` 是所有角色共用的 Control，在 `_ready` 里把父 CanvasLayer 设5，避免改 30 个玩家场景；父节点不是 CanvasLayer 时跳过。`TestRoom` 的背景/准星 CanvasLayer 保持1，不要把整个测试房 UI 都抬到4。CRT 保持90，永远高于暂停/弹窗。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-17
+
+### [FX] 俯视角落地留存物挂 FloorLayer 且不进 "Texture" 组即跨回合保留；上限靠池满额环状回收
+- Evidence / 证据: `scenes/main/main.gd:152-156`（`backlayer_clear_unit()` 只清 `FloorLayer` 下 `"Texture"` 组的子节点）、`scenes/main/main.gd:58-61`（新局 `first_round()` → `PoolManager.clear_pool()`）、`scenes/main/main.tscn:241-245`（`FloorLayer` y_sort 且在 `YSort` 之前）、`script/player_gun.gd:_eject_casing()`、`scenes/effects/bullet_casing.gd`。
+- Notes / 说明: 地面留存物（弹壳）不随回合清理：`backlayer_clear_unit()` 只对群组 `"Texture"` 的子节点 `clear_pool()+queue_free()`，所以新落地物**不加**该组就会跨回合保留，新局由 `clear_pool()` 兜底。这类"永久留存"的视觉物不能用"播完回池"的 FX 约定：`is_idle` 会长期为 0、`pool_active_count()` 恒等于上限（这是故意的，不是泄漏），数量上限直接写 `IDLE_LIMITS`，满额时 `get_pool` 环状复用最旧的活跃节点。静止后必须 `set_physics_process(false)` 且 `idle_state()` 重置全部状态，否则池复用会"复活"上一颗弹壳的位置/朝向。俯视角离地高度统一用屏幕 -y 偏移（与玩家跳跃 `sprite_2d.position.y = -17` 同约定），地面坐标与高度要分两套量，不要照搬参考库的侧视弹道（`_lib.gd:318 casing()` 的闭式抛物线里重力沿屏幕 y、地面是一条水平线）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Pool] 池化节点禁止 reparent()：会触发 tree_exiting → PoolManager 自注销，节点被踢出池
+- Evidence / 证据: `scenes/manager/PoolManager.gd`（`_register_node_pool` 把 `_on_pooled_node_exit` 接到 `tree_exiting`；`_remove_node_from_pool` 注释「池空则删条目」）、`scenes/effects/bullet_casing.gd`（层级切换改用 `z_index` 而非 `reparent`）。
+- Notes / 说明: 现象：弹壳早期版本在落地时 `reparent()` 到 `FloorLayer`、飞行时再搬回 `SELayer`，结果第二次之后 `get_pool("casing")` 恒为 null、`pool.keys()` 直接为空、场景里只堆了 1 个节点——`reparent()` 内部先 `remove_child` 再 `add_child`，必然触发 `tree_exiting`，于是池把该节点从 `body/set/idle` 里摘掉，空了就把整个池条目删掉。`reparent` 后再调 `add_pool` 只能把自己加回去（`limit` 与其它同类节点全部丢失），不可取。**要换"层"就改 `z_index`**（飞行 1 / 落地 0），或者另建一个不参与池的纯表现副本。`detach()` 是给"不再回池的表现副本"用的，不是换父节点用的。项目里已有的 `reparent` 调用（`parabola_path` 的 coin、`buff_box` 卡片等）都不在池化复用路径上或被金币池单独管理，别当反例照抄。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Player/FX] Gun 的高度 = `player.global_position.y − gun.global_position.y`；抛壳类效果要按它算起点
+- Evidence / 证据: `script/player.gd:359`（`gun.position.y = sprite_2d.position.y + gun_root`，`gun_root` 默认 9）、地面 `sprite_2d.position.y = -17` → Gun 局部 y = -8；`scenes/player/kotama/kotama.tscn:465`（`Gun` 在 `Graphics` 下，`position = Vector2(7, -8)`）。
+- Notes / 说明: 玩家 root 是**地面点**（`floor_paint` 等贴地物也挂在 `body.global_position`），Gun 挂在 `Graphics` 下、y 由 `player.gd` 每帧按 `sprite_2d.position.y` 刷新，因此跳跃时 Gun 会随之上移——想"从枪口高度抛出/起爆"时用世界 y 差（`player.y − gun.y`，父节点有缩放也安全），不要写死 8，也不要用 `shoot_position`（那是枪口，方向会随瞄准转）。弹壳的起点高度就是这条（见 `script/player_gun.gd:_eject_casing()`）。
+- Source / 来源: code
+- Date / 日期: 2026-11-17
+
+### [UI] 全屏 UI 的鼠标所有权统一走 `UICursor` 引用计数（测试房选单 / 升级商店页 / crosshair）
+- Evidence / 证据: `script/ui_cursor.gd`（`show_for`/`hide_for`/`normalize_mode`）、`scenes/crosshair/crosshair.gd:37-45`（`round_upgrade`→`touch_mode_hide()`、`round_start`→`touch_mode_show()` 改走 UICursor）、`ui/player_up_screen_date.gd`、`ui/test_menu.gd` / `ui/character_test_menu.gd` / `ui/enemy_test_menu.gd`（`visibility_changed` → `_sync_mouse_cursor`）、`scenes/manager/upgrade_manager.gd:83-88`（`round_end` 时桌面端写 `MOUSE_MODE_HIDDEN`）。
+- Notes / 说明: **现象**：游戏进行中鼠标是 `MOUSE_MODE_CONFINED_HIDDEN`（`crosshair.gd:18`），而全屏选单/升级页是 CanvasLayer `layer=4`，世界层准星被盖住 → 选单开着时既没有系统指针也没有准星，等于看不见鼠标。**约定**：这类 UI 的显隐只改 `visible`，`_ready` 里挂 `visibility_changed` → `UICursor.show_for(self)` / `hide_for(self)`；用引用计数，多个面板叠加时关掉一个不会把另一个的鼠标藏回去。**归一化**：还原时 `MOUSE_MODE_HIDDEN → MOUSE_MODE_CONFINED_HIDDEN`，因为 `upgrade_manager` 在回合结束会把桌面端设成 `HIDDEN`，直接还原会丢掉"指针限制在窗口内"的语义。**历史**：升级商店页（`player_up_screen_date` + `ability_shop`）原本一行鼠标代码都没有，能看见指针完全靠 `crosshair` 在 `round_upgrade` 里顺手设 `VISIBLE`、`round_start` 再硬设回 `CONFINED_HIDDEN` —— 两者是"谁最后跑谁算"的竞争；现在 crosshair 与升级页都作为 owner 注册，顺序无关。**不在体系内**：`ui/pause_screen.gd`、`ui/game_over_page.gd`、`ui/cheat_menu.gd` 仍各自管理（已正确，改造风险大于收益）；`scenes/item/vending_machine.tscn`（`ShopUI` 是 Control）与 `scenes/shop/shop_ui.tscn`（layer 4）同样缺鼠标处理，但全库检索没有任何场景/脚本实例化它们（未启用），启用时要按同一约定补 `UICursor`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Kotama] 回合末 1s 过渡会累计 `_shot_idle`，升级商店期间必须锁被动
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`_passive_locked`、`_on_round_end`/`_on_round_upgrade`/`_on_round_start`/`_on_test_reset`、`_process` 锁门）、`scenes/manager/round_manager.gd`（`round_end` → 1s 等待 → `round_upgrade` → `emit_player_buff_clear` → `paused=true`）。
+- Notes / 说明: 原实现只在 `round_end` 调 `_clear_all()`，但清完到升级页暂停之间还有约 1s，`KotamaPS._process()` 会把 `_shot_idle` 加到 1；升级页暂停期间停止，升级结束后新回合只需再停火 1s 就会触发全息/隐身，而不是完整 2s。修法：`round_end`/`round_upgrade` 设 `_passive_locked=true`、`_shot_idle=0`、`_clear_all()`；`_process` 在 lock 期间直接 return，异常残留的 phase 也清掉；`round_start` 解锁并清零。`round_upgrade` 作为测试/调试/非标准入口的兜底清理。`test_room_reset` 解锁并清理，`game_over` 锁住并清理。不要只依赖 `round_end` 的 `_clear_all`，否则长转场（co-op/封面 hold）可能在升级页前重新生成全息。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-17
+
+### [Kotama] T1 击杀减再隐身 CD、T2 全息标记、T3 单次处决残影
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`_register_break_kill`/`_next_idle_seconds`、`_tick_hologram_mark`/`_pulse_hologram_mark`、`_on_bullet_hit_enemy`、`_try_spawn_execution_echo`、`_reset_break_state`）、`resources/buff/enemy_buff/kotama_mark.tres`、`resources/player/PS/kotama_ps.tres`、`ETN_player_localization.csv`。
+- Notes / 说明: T1 的“重新进入隐身时间”是 IDLE 后需要保持不射击的 `_next_idle_seconds`，基础2s；破隐弹击杀累计，每次-20%，封顶-80%（0.4s），`_spawn_hologram`/`round_start`/`_clear_all` 重置。T2/T3 的 `kotama_mark` 由 KotamaPS 每秒对全息周围180px敌人施加，不走 `KotamaHologram`；易伤值0.8/2.0，持续5s。T3 击杀已标记目标才触发一次残影，使用 `_echo_used_in_break` + `_echo_holograms` 双重限制，残影加入列表并由 `_clear_all` 清理；不要直接复用主 `_hologram`。升级到更高档标记时，同 id max_layer=1 只刷新时长不会改 value，必须先 `remove_buff` 再 apply；已按 `entry.value` 判断。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-17
+
+### [Aggro] 多全息不再先到先得：ThreatAggro 权重分配
+- Evidence / 证据: `script/threat_aggro.gd`（register/unregister、0.25s tick、`_pick_target` 的 proximity/weight/hash/sticky）、`scenes/player/kotama/kotama_hologram.gd`（`taunt_weight=2.0`、despawn 注销、旧 `_taunted` 删除）、`scenes/player/kotama/kotama_ps.gd`（T3 残影 `taunt_weight=1.4`）、`project.godot`（autoload `ThreatAggro`）。
+- Notes / 说明: 旧实现每个全息自己扫描并直接写 `aggro_override`，先占者赢，后续全息永远不抢；主全息存在时 T3 残影基本分不到敌人。新实现由 `ThreatAggro` 统一管理候选，按 `score = hash01(enemy,holo)^(1/effective_weight)` 选目标，`effective_weight = weight × (0.6+0.4×proximity)`，当前目标有 1.15 粘性；目标变化才 `force_retarget()`。主全息2.0、残影1.4；`despawn` 必须先 unregister，不能等烟雾结束，否则敌人会追已消失的全息。外部 `aggro_override`（非注册候选）和 `route_target` 完全不碰。`KotamaHologram` 用 `/root/ThreatAggro` 动态调用，避免脚本解析依赖 autoload 名称。本轮已把 `Player`/`RemotePlayer` 扫描进同一候选池（玩家权重默认1.0）；敌人会在玩家与全息之间按权重/距离/hash 分配，玩家隐身/倒地时自动移出候选。
+- SUPERSEDED: 2026-11-17 玩家/远端玩家目标改为写 `threat_target`（AI 寻路保留），全息继续写 `aggro_override`；本条所述“分配”仍成立，字段以新条目为准。
+- SUPERSEDED: 2026-11-17 complex path 下全息带 `is_threat_nav_target()` 标记，`EnemyAI`/`ai_steer` 不再因 `aggro_override` 跳过；外部无标记 override 仍直线。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-17
+
+### [Kotama] 全息场景死代码清理：移除隐藏 Halo 与只写不读的 _facing_flip
+- Evidence / 证据: `scenes/player/kotama/kotama_hologram.tscn`（已删除 `kotama_halo.png` ext_resource 与 `Halo` 节点，load_steps 11→10）、`scenes/player/kotama/kotama_hologram.gd`（删除 `_halo`/`_facing_flip`，`setup(facing_flip)`）、`scenes/player/kotama/kotama_ps.gd`（两处 `setup` 调用简化为只传 `_player_flip()`）。
+- Notes / 说明: 全息 `Halo` 一直 `visible=false`，脚本只写 modulate，没有任何显示入口，属于旧版投影光环残留；全息表现由 Figure/ProjectionGlow/GroundGlow/OrbitParticles 承担。`_facing_flip` 只赋值、不读取，实际只用 `_figure.flip_h`。`setup` 的 `_player_node` 参数从未使用，已简化为 `setup(facing_flip: bool)`；仓库内只有 KotamaPS 两处调用，没有 mod/测试依赖旧双参签名。`kotama_halo.png` **不能删**：玩家本体 `scenes/player/kotama/kotama.tscn` 仍作为 Halo 使用。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-17
+
+### [Kotama] 联机同步必须显式发 Character Event：本机 buff 直调不会自动广播
+- Evidence / 证据: `scenes/player/kotama/kotama_ps.gd`（`_broadcast_kotama_event`、`kotama_stealth`/`kotama_holo_spawn`/`kotama_holo_despawn`/`kotama_break_fx`、远端 `_apply_network_*`）、`scenes/player/kotama/kotama_hologram.gd`（`despawn_started`、`play_smoke_sound`）。
+- Notes / 说明: `KotamaPS._set_stealth_state()` 直接调用 `player_buff_manager.apply_buff/remove_source`，不会经过 `BuffRouter` 的 `player_buff_apply_interceptor`，因此联机不会自动广播隐身；必须走 `Player.broadcast_character_event`。远端应用隐身时也应**直接**操作 `player_buff_manager`，不要再走 `BuffRouter`，否则会被 `_gate_player_buff_apply` 再转交一次。远端全息代理只做视觉 + Host 侧 `ThreatAggro` 仇恨，不要写 `_hologram`，也不要有本机 PS 的减 CD/标记副作用。`KotamaHologram` 的 `despawn_started` 必须在 `despawn()` 开头 emit，才能让主全息/残影的网络 despawn 及时发出；远端代理 `play_smoke_sound=false` 避免每个客户端重复播烟雾。Host 生成代理后 `_ready` 会注册 `ThreatAggro`，这是客机全息能拉仇恨的关键。
+- Source / 来源: code + user
+- Date / 日期: 2026-11-17
+
+### [Combat] `enemy_damage_calculating` 只由敌方 `HealthComponent` 发射，前置增伤按伤害标签过滤即可
+- Evidence / 证据: `script/health_component.gd:261`（唯一 emit 点，且在 `not TRUE_DAMAGE` 分支内）、`script/player_health_component.gd`（无该信号）、`script/summoned_health_component.gd`（无该信号）；`scenes/update_item/lace_pillow.gd`、`scenes/update_item/peroro_wheel.gd`。
+- Notes / 说明: 订阅该信号写目标 `damage_multiplier` 的前置增伤道具只会在敌方受击时触发；玩家/召唤物承伤走各自的组件，不会误吃这个乘区。真伤在该阶段之前就被 `is_true` 分流，既不发射前置信号也不乘 `damage_multiplier`，所以这类道具对真伤天然无效（如 `kitchen_knife` 的 MELEE+TRUE_DAMAGE）。新道具若只想吃玩家枪弹，仍应自行加 `source_type.has(GameTags.PLAYER)`（召唤物弹是 SUMMONED、装备弹是 EQUIP）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Enemy/AI] 常规选敌不要写 `aggro_override`：它是 EnemyAI/导航场的关闭开关
+- Evidence / 证据: `script/entity_ENEMY.gd`（`ai_steer()` 在 `aggro_override != null` 时首段 `return base_dir`；`threat_target` 不早退）、`script/enemy_ai.gd`（`_is_candidate()` 排除 `aggro_override` 但保留 `threat_target`）、`script/threat_aggro.gd`（玩家目标写 `threat_target`，全息写 `aggro_override`）、`tests/_threat_aggro_probe.tscn`（本地探针：修复前 23 条失败、修复后 0）。
+- Notes / 说明: ThreatAggro 把 `Player`/`RemotePlayer` 也加入候选后，如果仍写 `aggro_override`，单机只有一个玩家时也会给**所有**敌人写入 override：`ai_steer()` 直接返回 `base_dir`、`EnemyAI._is_candidate()` 把敌人全部排除，共享导航场/阵型/密度/离墙推力全部失效（表现就是“寻路又没了”）。`aggro_override` 的语义只能是外部嘲讽或全息这类**非玩家**目标（接受直线追击）；常规加权选敌必须写 `threat_target`，它在 `_select_target()` 中位于 `route_target` 之后、最近玩家之前，且不参与 AI 互斥。判断/清理时只把“已注册候选”的 `aggro_override` 当作自己写的，外部 override（包括指向玩家）不能被覆盖或清除；`idle_state()` 必须同时清 `aggro_override`/`threat_target`。另外 ThreatAggro 遍历 "Enemy" 组时要排除 `EnemyPart`（护盾/手臂也在该组且没有目标字段），否则会向无属性节点 `set`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Enemy/AI] 导航场按目标缓存，容量必须覆盖 co-op 玩家上限
+- Evidence / 证据: `script/enemy_nav_field.gd:20`（`MAX_FIELDS`）、`:444-490`（`ensure_rebuilt`/`_evict_one`）、`script/enemy_ai.gd:344-371`（每个 `_groups` 目标各建一张场）、`mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd:542`（`MAX_PLAYERS=4`）、`script/threat_aggro.gd`（玩家目标写 `threat_target`）、`tests/_threat_aggro_probe.tscn`（4 玩家：修复前 ready=2、修复后 ready=4）。
+- Notes / 说明: `EnemyNavField` 的场按目标 instance id 缓存，`MAX_FIELDS=2` 只够 1~2 人；3~4 人时逐个 `ensure_rebuilt()` 会 LRU 淘汰前面的场，之后该组 `is_ready(target)=false`，`sample()` 返回 ZERO、`dist()` 返回 INF，`ai_steer()` 退回直线/驻留——复杂地形绕障失效。ThreatAggro 把玩家加入候选后，加权目标会把敌人拆成更多组，使旧上限更容易触发。容量提到 4（仅 complex path 使用；单/双人实际场数不变），Mod 超过 4 目标仍按最旧淘汰。`threat_target`/`aggro_override` 是 host-only、不进敌人快照；远端玩家 `threat_weight` 未同步，host 按 1.0。临时探针强制清空场缓存后，2 组约 58.6ms、4 组约 113.4ms（≈1.94×，仍在 2× 门槛内；实战场按 600ms 求解且 seed 近邻可复用，实际重建频率低于该测法）。
+- SUPERSEDED: 2026-11-17 容量提升到 `MAX_FIELDS=8`（4 玩家 + 最多 4 个全息/残影目标）；全息/残影为静态目标，场可复用。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Enemy/AI] 隐身结束后的 0 仇恨窗口要同时过滤候选、选敌缓存与 fallback
+- Evidence / 证据: `script/player.gd`（`set_threat_silence`/`is_threat_silenced`/`clear_threat_silence`）、`script/entity_ENEMY.gd`（`get_target` 缓存失效、`get_nearest_player` 缓存失效、`_is_valid_player_target`）、`script/threat_aggro.gd`（`_active_candidates`/`_player_candidates`）、`scenes/player/kotama/kotama_ps.gd`（破隐/超时/外部移除/全息异常结束与 `_apply_network_stealth`）、`tests/_kotama_silence_probe.tscn`。
+- Notes / 说明: 隐身结束时 `is_stealthed()` 立刻变 false；只给 ThreatAggro 加过滤不够，`Enemy.get_nearest_player()` 的 fallback 和 `get_target()` 约 0.1s 缓存仍可能继续选中玩家；必须同时在 `_is_valid_player_target`、`get_target` 缓存、`get_nearest_player` 缓存、ThreatAggro 候选四处过滤。窗口只影响选敌，不改 `is_stealthed`/背刺/视觉；破隐、5s 超时、Buff 外部移除、全息异常消失都进入 0.5s；回合结束/升级/测试重置/游戏结束/倒地清理，重新隐身提前清除。联机经 `kotama_stealth` 的 `silence` 字段同步到 Host 镜像；缺省 0，兼容旧 payload。时间基准 `Time.get_ticks_msec()`，暂停时会按墙钟走完。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Enemy/AI] 复杂地形全息必须显式接入 EnemyAI，不能依赖 aggro_override 直线
+- Evidence / 证据: `scenes/player/kotama/kotama_hologram.gd`（`is_threat_nav_target()`）、`script/entity_ENEMY.gd`（`_ai_is_nav_target`、`ai_steer`、`ai_charge_path_clear`）、`script/enemy_ai.gd`（`_is_nav_node`、`_resolve_target`、`_is_candidate`）、`script/enemy_nav_field.gd`（`MAX_FIELDS`）、`tests/_holo_nav_probe.tscn`。
+- Notes / 说明: `aggro_override` 的默认语义是关闭 EnemyAI/导航场并直线追；全息沿用它时，复杂地形会直接撞墙。修法是给全息加 `is_threat_nav_target()` 标记，并在 `EnemyNavField.complex_path_enabled` 为真时让带标记的 override 进入 `_is_candidate`/`_resolve_target`，`ai_steer` 对这类目标不再早退；普通场景和外部无标记 taunt 仍保持直线。全息/残影是静态目标，`EnemyNavField` 的场可复用；容量 `MAX_FIELDS=8` 覆盖 4 玩家 + 4 全息/残影，超出仍按 LRU 淘汰并退回直线。外部嘲讽/技能不实现该标记，语义不变。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-17
+
+### [Support/Items] 支援门控判据用 `game_support`，不能用 `selected_support_id`
+- Evidence / 证据: `script/support_data.gd:20-24`（`game_support` setter 同步 `selected_support_id`）、`:39-41`（`restore_progress()` 缺资源时把 `game_support` 归一到 `null_support`，随后又写回旧 `selected_support_id`）、`:80-89`（`reset_game_support()` / `game_add_support()` 对 `null` 与 `support_id == "null"` 都早退）、`scenes/manager/upgrade_manager.gd`（`_current_support_id()` / `_support_id_from_context()`）。
+- Notes / 说明: `selected_support_id` 只是「上次选择」的残留记忆（Mod 卸载、资源缺失时仍保留），`game_support` 才代表本局真的有可用支援与 EX。任何「有支援才……」的判定（入池门控、EX UI、支援相关数值）都必须走 `game_support`，并同时把 `null` 与 `support_id == "null"` 当作无支援（fail-closed）；否则会出现「没有 EX 却发 EX 道具/显示 EX」的错配。`context` 里的 `support_id` 只做显式覆盖（测试/外部调用），不得替代实时状态作为唯一来源。
+- Source / 来源: code
+- Date / 日期: 2026-11-17
+
+### [Support/EX] 支援 EX 数值修正按来源注册、每局重置；`ex_cost` 是缓存的有效值
+- Evidence / 证据: `script/support_data.gd:72-190`（`ex_modifier_sources` / `set_ex_modifiers` / `refresh_ex_values` / `ex_cost_base` / `add_ex_charge` / `_announce_ex_ready`）、`:201-208`（`game_add_support` 重置）、`:295-348`（`get_card` / `count_exp`）、`script/support_as.gd:34-57`（`cost_count` / `skill_end`）、`ui/support_card.gd:29`（充能条分母）。
+- Notes / 说明: 本局修正用 `source_id`（道具 id）注册、`_exit_tree` 清除；`*_add` 求和、`*_mult` 连乘，不写存档。`ex_cost` 现在是 `ex_cost_base + cost_add × cost_mult` 的**有效值缓存**，所有改卡面值的地方必须写 `ex_cost_base` 后调 `refresh_ex_values()`；直接写 `ex_cost = card.ex_cost` 会覆盖掉道具修正，并让 HUD/`SupportAS` 读到错误需求。`refresh_ex_values()` 要重发 `cost_changed`（即使 `now_cost` 未变），否则充能条比例不刷新。`game_add_support()` 顶部先 `reset_ex_modifiers()` 并清 `ex_charge_fraction`/`ex_ready_announced`（无支援早退分支之前），否则上一局/测试房残留会带进新局。击杀/暴击/自动/返还的充能统一走 `SupportData.add_ex_charge()`：小数 `floor` 累积、clamp，充满时用 `ex_ready_announced` 去重后发 `support_ex_ready`（**充满即发**，旧实现要等下一杀）；`SupportAS.cost_count()` 直接调用它，`skill_end()` 调 `reset_ex_charge_fraction()`。
+- Source / 来源: code
+- Date / 日期: 2026-11-17
+
+### [Support/EX] 范围倍率同时作用于 KEI 光环与 AYANE 单发爆炸；`BASE_COVERAGE` 固定
+- Evidence / 证据: `scenes/player_support/ayane/ayane_as.gd:9,14,43-44,58-63,94`（`BASE_COVERAGE` / `blast_range_base` / `_blast_range()` / `_explosion_count()` / `_configure_explosion`）、`scenes/player_support/kei/kei_as.gd:18,23-25,35,48,51-59`（`_aura_radius_base` / `_set_aura_radius` / `_on_skill_active` / `_on_skill_end`）、`scenes/player_support/kei/kei_aura.gd`（光环值 ×power）、`script/explosion_damage.gd:75-76,100`（`explosion_range ×10` 碰撞半径、`×0.2` 视觉）、User: 2026-11-17「不修改 BASE_COVERAGE 的值，只影响单发的爆炸范围」「提高范围可以加成给 kei 的技能范围吗」→ 允许。
+- Notes / 说明: AYANE 单发 `7 × max(1, stats.explosion_range × 0.3)` 已解耦为 `blast_range_base(7.0) × range_mult`，玩家数值不再影响。KEI 光环半径同样乘 `range_mult`：`_on_ready` 缓存场景半径并 duplicate `CircleShape2D`（避免共享 sub-resource），EX 开始先设半径再 `set_active(true)`，结束还原；`BuffAura.network_summon_aura_info()` 读形状半径，远端镜像自动同步。SERINA 无范围，因此范围道具门控只给 `["kei","ayane"]`。`BASE_COVERAGE=(888,440)` 只决定 50 发落点覆盖（圆心固定 704,448），**保持固定、不接倍率**：调大它不会增加发数（`step ∝ √面积` 同步变大），只会降低密度并增加界外落点；要更多发请用 `duration_mult`。
+- Source / 来源: user
+- Date / 日期: 2026-11-17
+
+### [Support/EX] KEI 光环视觉必须跟碰撞半径一起缩放（ColorRect 缩放 + 粒子发射环复制）
+- Evidence / 证据: `scenes/player_support/kei/kei_as.gd`（`color_rect`/`particles`、`_setup_aura_visual`、`_set_aura_visual_scale`、`_on_skill_active` 的 `radius / _aura_radius_base`、`_on_skill_end` 注释）、`scenes/player_support/kei/kei_as.tscn`（`ColorRect` 200×200 + `pivot_offset=(100,100)`；`ParticleProcessMaterial.emission_ring_radius=100/inner=50`）、`shaders/shock_wave_2.gdshader:7-14`（环半径 = `size(0..0.5)` × 矩形边长）、`script/explosion_damage.gd:75-76`（AYANE 视觉缩放的正面例子）、`tests/support_ex_values_checks.gd:_test_kei_scene`（本地测试，不入库）。
+- Notes / 说明: **现象**：`range_mult` 只改 `CircleShape2D.radius`，地面环与粒子环写死 100px，碰撞 150 但显示 100。**修法**：按 `实际半径 / 基础半径` 同时缩放 `ColorRect` 与复制后的 `ParticleProcessMaterial.emission_ring_*`。**坑**：① 环半径 = shader `size(0..0.5)` × `ColorRect` 边长（200 → 100px）；缩放 `ColorRect` 会同时放大绘制区域，只改 shader 半径会让 150px 环超出 200px 矩形被裁（改矩形又要重调动画 `size` 关键帧），所以选节点缩放。② `Control.scale` 绕 `pivot_offset`：必须把枢轴设到矩形中心（`(-100,-111)+(100,100)=(0,-11)` = 碰撞中心），否则环心随倍率上移。③ `ParticleProcessMaterial` 是场景共享 sub-resource（同 `CircleShape2D`），必须 `duplicate()` 后本实例再改，否则多实例/联机镜像串改。④ EX 结束不要立刻复位视觉缩放：`as_anim` 倒放会把 `size` 收 0（不可见），此处复位会让环从 1.5× 硬跳 1× 再收缩；下次 `_on_skill_active` 重设即可。⑤ 视觉与碰撞必须由同一个 `radius` 推导，否则以后加减范围 debuff 又会漏。**联机边界**：远端 EX 视觉代理 `_apply_support_aura_visual` 是 `set_script(null)` 的纯视觉克隆，不跑本脚本 → 仍画基础半径；要一致需在 `_remote_support_ex` 增加 `range_mult` 并升 `PROTOCOL_VERSION`/`MOD_VERSION`。验证：headless `SUPPORT_EX_VALUES_RESULT failures=0`；实机截图 1.0/1.5 对比环半径 100/150px、环心不偏。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-20
+
+### [Support/Items] 5 件支援 EX 增强道具（user 数值）：暴击/自动/返还充能、范围、倍率
+- Evidence / 证据: `resources/upgrades/{lucky_egg,air_box_charger,spreading_bamboo,cheering_teddy,return_handkerchief}.tres`、`scenes/update_item/` 同名 `.gd`/`.tscn`、`scenes/manager/upgrade_manager.tscn`（`125_lucky_egg`…`129_return_handkerchief`）、`script/support_data.gd:163-190`（`add_ex_charge` / READY）。
+- Notes / 说明: 5 件统一 `order_num=3`、`rare=1`，1/2/3 件对应档位：暴击充能 5/10/15%（按 `ex_cost` 百分比，0.5s 内置 CD，监听 `enemy_damage_taken` 且伤害类型限 `bullet/melee/explosion/equip`，排除 DOT/异常类以避开共享 `DamageData` 的 `is_crit` 残留）；自动充能 5/10/15%/s（1s Timer）；EX 结束返还 30/40/50%（`support_ex_end`，`skill_end` 已先把 `now_cost` 归零）；技能倍率 `power_mult` 1.3/1.4/1.5；范围 `range_mult` 1.3/1.4/1.5（KEI 光环 100→130/140/150、AYANE 单发 7→9.1/9.8/10.5）。前 4 件 `support_gate=1`；范围件 `support_gate=2` + `support_ids=["kei","ayane"]`（SERINA 无范围）。图标复用此前未被引用的 5 张 `sprites/update_item/*.png`。充能类充满时由 `add_ex_charge` 发一次 `support_ex_ready`。
+- Source / 来源: user
+- Date / 日期: 2026-11-17
+
+### [Buff/DOT] 燃烧/中毒光环会自释放：`_dot_auras` 读取必须用 Variant + `is_instance_valid`
+- Evidence / 证据: `script/status_aura_fx.gd:101-114`（目标失效或敌人回池 `is_idle==1` 时 `idle_state()` + `queue_free()`）；`scenes/manager/enemy_buff_manager.gd:237-297`（`_ensure_dot_aura` / `_on_dot_aura_tree_exiting` / `_apply_aura_strength` / `_flare_dot_aura` / `_drop_dot_aura`）；实测错误栈：`enemy_buff_manager.gd:240 @ _ensure_dot_aura()` ← `:189 @ _tick_fire_dot()` ← `:99 @ _tick_entry()` ← `buff_manager_base.gd:342 @ buff_count()` ← `GameEvents.gd:580 @ emit_global_time_count()` ← `test_room.gd:131 @ _on_timer_timeout()`，报错 `Trying to assign invalid previously freed instance.`。
+- Notes / 说明: DOT 光环是「自管理生命周期」的视觉节点，目标失效/回池会自行 `queue_free`，而 `_dot_auras` 字典仍留着引用；`var aura: Node = _dot_auras.get(id)` 这种**带类型读取**会在执行 `is_instance_valid` 之前先校验 freed 实例，直接抛错（与 `PlayerRef.ensure` 注释记录的是同一类 Godot 行为）。修法：所有读取改 `var aura = ...`（Variant）后判 `is_instance_valid`，无效就 `_dot_auras.erase(id)`；创建新光环时连 `tree_exiting`（ONE_SHOT + instance_id 比对）主动清字典；敌人 `is_idle==1` 时不重建，避免每跳被自释放→重建的 churn。**通用规则**：凡是字典/数组持有「可能自行 queue_free」的节点，读取时不要写 `: Node`，先 `var x = ...` 再 `is_instance_valid`，并顺手清残留；否则就可能在 `is_instance_valid` 之前被类型校验打断。验证：`tests/run_dot_aura_stale_checks.py` 构造「freed 引用残留 / 光环自释放 / 回池 / 管理器退出」四种路径，`DOT_AURA_STALE_RESULT failures=0` 且无 `SCRIPT ERROR`。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-18
+
+### [Player/Kotama] 移动端右摇杆在隐身时改为「松手补破隐一枪」
+- Evidence / 证据: `ui/MouseKnob.gd`（`_begin_fire_hold`/`_end_fire_hold`/`_fire_break_shot_once`/`_defer_fire`）、`ui/virtual_joypad.tscn`（`Stick2/Knob` 移除 `action = "fire"`，改由脚本手动管理）、`scenes/player/kotama/kotama_ps.gd`（`_on_player_shot` 在 `Phase.STEALTH` 开火即破隐）。
+- Notes / 说明: 原 `Stick2/Knob` 是 `TouchScreenButton` 且 `action="fire"`，手指一按下就先开火，移动端想用右摇杆瞄准会直接破隐。现移除内置 action，由 `MouseKnob` 手动 `Input.parse_input_event(InputEventAction)`（**不能用 `Input.action_press`：它只改动作状态，不会触发 `player.gd` 的事件驱动 `_unhandled_input`**）：普通状态不变（按住持续开火）；`player.is_stealthed()` 时按下只记住 `_defer_fire` 并继续拖动瞄准，松手时若仍在隐身则直接驱动 `gun.is_shoot=true` 两个物理帧补一发破隐射击（不经过 fire action，避免与 AutoButton 状态互相干扰）；按住期间隐身自然结束则恢复持续开火；隐藏/暂停/重置统一 `_release_all()` 释放。桌面/手柄（VirtualJoypad 隐藏）与 AutoButton 行为不变。验证：`tests/run_kotama_touch_fire_checks.py` 用 fire 事件监听器覆盖「隐身按住不开火/松手一发」「非隐身按住开火」「隐身中途结束恢复开火」「取消释放」，`KOTAMA_TOUCH_FIRE_RESULT failures=0`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-18
+
+### [Pool] 池上限做成玩家设置项：`entry["limit"]` 和 `get_pool` 判定都要运行期取值，0 必须当"禁用"
+- Evidence / 证据: `scenes/manager/PoolManager.gd`（`_pool_limit()`、`get_pool()` 顶部同步 `entry["limit"]` 且 `cap == 0` 先 `return null`、`apply_casing_limit()` 主动裁剪）、`script/Game.gd`（`CASING_CAP_LEVELS` / `casing_level` / `casing_cap()`）、`script/game_option.gd`（`_on_casing_cap_value_changed` → `apply_casing_limit()`）。
+- Notes / 说明: 只把 `IDLE_LIMITS` 常量改成可变量是**不够**的——池条目创建时已经把 `limit` 固化进 `entry["limit"]`，后面的增长/回收判定读的是它，所以 `add_pool` 与 `get_pool` 都要走同一个运行期取值函数。**0 必须当"禁用"处理**：`get_pool` 的满额分支是 `size >= limit`，`limit=0` 时恒真，会先弹空闲节点、否则"回收并返回"一个节点，等于没关掉；必须在取空闲之前 `if cap == 0: return null`。**调低不会自动缩容**：`get_pool` 只在"取用时"回收，已有节点会一直留在池里，需要像 `apply_casing_limit()` 那样主动从数组尾部向前保留最新 N 个活跃节点、其余 `idle_state()`（数组顺序≈插入顺序，最旧先走）。设置项改档要顺手 `Game.save_config()`，否则重启回退。
+- Source / 来源: code
+- Date / 日期: 2026-11-18
+
+### [Combat] Kasumi 改版：钻击标记 + 任意伤害引爆 + 原 `now_lv` 充能
+- Evidence / 证据: `script/game_tags.gd`（`KASUMI_DRILL_DAMAGE` / `KASUMI_DETONATION_DAMAGE`）、`scenes/player/kasumi/kasumi_drill.gd`（`_apply_mark`、`_mark_cap`、`lv_count(amount)`、`_sync_charge_effects`、钻头伤害标签）、`kasumi_ps.gd`（`enemy_damage_taken → _on_enemy_damage_taken`、`_configure_detonation`、0.1s 按目标 ICD、50%/25% 消耗、tier 充能/上限）、`resources/buff/enemy_buff/kasumi_drill_mark.tres`、`resources/player/PS/kasumi_ps.tres`、`scenes/player/kasumi/kasumi.tscn`/`kasumi_drill.tscn`；本地探针 `tests/_kasumi_probe.gd` 62/62（任意伤害触发、两种排除、0 伤害、0.1s ICD、T0/T1/T2/T3 上限与双倍、50%/25% 消耗、对数半径、成长、充能绑定、标记图标、升级顺序）。
+- Notes / 说明: ① **触发改为 `GameEvents.enemy_damage_taken`**，不再监听 `player_bullet_hit_enemy`；`final_damage > 0`、`body_path` 解析出的目标为 `ENEMY_SIDE`、带 `kasumi_drill_mark` 才消耗。② 只排除两个自定义 `damage_type` 标签：`KASUMI_DETONATION_DAMAGE`（引爆自身）与 `KASUMI_DRILL_DAMAGE`（钻头伤害）；**不按来源阵营过滤**（按“任意伤害”字面，敌方火焰/DOT 也能触发），道具/召唤/DOT/其他爆炸自然参与。③ 引爆伤害写 `[EXPLOSION_DAMAGE, EQUIP_DAMAGE, KASUMI_DETONATION_DAMAGE]`，钻头伤害写 `[MELEE_DAMAGE, EQUIP_DAMAGE, KASUMI_DRILL_DAMAGE]`；未知标签只用于排除，不影响阵营/乘区。④ 钻头命中**不再充能**：删除 `melee_lv_add` 的 `enemy_damage_taken` 连接与 `add_damage_data()` 暴击 `lv_count()`；`lv_count(amount)` 只由 PS 引爆调用，非暴击 `2`、T1+ 暴击 `4`（T0 暴击仍 2）；去掉 `now_t > 0` 门，T0 也能充。⑤ 充能沿用原 `now_lv`/`damage_count`/`PlayerData.critical_damage_add`/`LVNum`，**不新增 charge、不使用 `kasumi_drill_buff`、无 `ChargeNum`/`charge_cap`**；`now_lv`/`critical_damage_add` 不 clamp（无上限）。⑥ `_sync_charge_effects()` 以 `now_lv` 为唯一来源同时驱动：`self.scale = (scale_x×(1+now_lv×0.0015), 1+now_lv×0.0015)`、爆伤贡献 `now_lv×0.01`。爆伤用 `desired - damage_count` 的差值写入 `critical_damage_add`，`damage_count` 记录已写入的 Kasumi 贡献——**不能用 `=` 覆盖**，否则会清掉道具/其它角色的爆伤加成；`reset_lv` 只回滚该贡献。⑦ 引爆伤害 `max(5, bullet_damage×1.5×(1+0.10×stacks)) × global × equip`（暴击再乘 `critical_damage`），半径 `3.6 + 8.4×log(1+stacks/10)/log(4)`（1 单位=10px，**无硬上限**；30 层=120px、100 层≈181px、999 层≈316px）；T0~T2 消耗 `max(1, ceil(stacks×0.5))`，T3 消耗 `max(1, ceil(stacks×0.25))`；爆炸使用消耗前层数。⑧ 同一目标 0.1s 按目标 ICD（`DETONATE_ICD_MS=100`）：CD 内不消耗、不爆炸、不充能；不同目标独立；`round_start`/`round_end` 清空 `_detonate_cd`。⑨ T0/T1/T2/T3 标记上限 10/30/300/999；T2+ 钻头暴击一次叠 2 层；T1+ 暴击引爆 +4，T0 +2；T1/T2 各 +15% 射速（累计 +30%），T3 换弹 +30%。⑩ 风险：10%/层、对数半径（30 层 120px、999 层约 316px）后，高层伤害仍高但范围增长明显放缓；任意伤害 + DOT 仍可能高频，ICD 只限单目标 10 次/秒。⑪ 文案/本地化：`kasumi_ps.tres` 与 `ETN_player_localization.csv` 的 `kasumi_ps_0..3` 必须同步；CSV 为 UTF-8 BOM + CRLF，改后 reimport 生成 `.translation`。⑫ M5 钻头纯视觉、客机不叠标记/不引爆。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-19
+
+### [Localization] CSV 值留空在 Godot 侧不是空文本：`translate()` 会回退成键名，展示层必须过滤
+- Evidence / 证据: `script/locale_text.gd`（`LocaleText.resolve`）、`ui/hover_tooltip.gd`（`_layout` 的 `optional` 段）、`ui/ability_upgrade_card.gd`（`_set_optional_label` / `_refresh_optional_labels`）、`ui/upgrade_item_card.gd`、`ui/test_item_card.gd`、`ui/test_enemy_card.gd`、`ui/gamemode_card.gd`、`ui/gamemode_type.gd`；数据侧 `ETN_item_localization.csv`（如 `lucky_egg_negative,,,,`）、`ETN_localization.csv`（`goliath_description` / `erosion_tower_description`）。
+- Notes / 说明: csv_translation 会把空单元格导入成**空 message**（`Translation.get_message()` 返回 `""`），但 `TranslationServer.translate()` 把空 message 当"没有译文"并回退成键名本身 ⇒ `tr(key) == key`，UI 直接显示 `lucky_egg_negative`。旧做法是写单个空格，靠浮层既有的 `strip_edges().is_empty()` 判空才不显示（`ui/ability_upgrade_card.gd` 那条路径反而会显示空格/缩到极小的键名）。判定必须用 `TranslationServer.translate()` 而**不是** `Translation.get_message()`：同语言有 5 个 `.translation`（每个 CSV 一个），`TranslationServer.get_translation_object(locale)` 只返回其中一个会漏键，`translate()` 才走完整 locale → fallback 链。规则：允许有意留空的段落标 `optional: true` / Label 用 `LocaleText.resolve()`；`_name`/`_id`/`_ps`/`_ex` 不适用（缺译仍显示键名当数据缺失信号）。2026-11-19 已把 331 处（物品表）+ 8 处（全局表）单空格占位清理为真留空并重新导入，代码仍兼容空格写法。
+- Source / 来源: user + test
+- Date / 日期: 2026-11-19
+
+### [Localization] 编辑器进程里 `TranslationServer.translate()` 不解析项目译文，编辑器内断言要用 `Translation.get_message()`
+- Evidence / 证据: 本地探针 `tests/test_locale_text.gd`（验证后已删）：编辑器里 `TranslationServer.get_loaded_locales()` 已含 `en/zh_CN/pt/vi_VN`、`get_translations()` 有 20 个对象、`ETN_item_localization.zh_CN.translation` 的 `get_message("ap_bullet_name") == "贯通弹"`，但 `TranslationServer.translate("ap_bullet_name")`、`translate("option_full_screen")` 都返回键名；同一份代码在实机 `project_run` + `editor_manage(game_eval)` 里返回 `贯通弹`。
+- Notes / 说明: 别在 `test_run` 里用 `tr()` / `translate()` 断言译文是否存在，会得到"全都没翻译"的假结果。编辑器内验证导入结果用 `load(path).get_message(key)`（空值会得到 `""`），要验服务器级解析（以及 `LocaleText.resolve()`）必须起游戏后用 `editor_manage(game_eval)`；`game_eval` 里也能直接实例化 `ui/hover_tooltip.tscn` 调 `_layout()`、实例化 `ui/ability_upgrade_card.tscn` 调 `set_ability_upgrade()` 做集成验证。
+- Source / 来源: test
+- Date / 日期: 2026-11-19
+
+### [Coop/Relay] 中继「房间列表 / 密码」必须先改服务端，且 `MOD_VERSION` 精确相等是兼容红线
+- Evidence / 证据: `mod_sdk/coop_mod/server/relay_server.py`（控制帧只有 `create_room/join_room/client_ready/leave_room`，`Room` 无密码/无列表，房间只在进程内存 `rooms`）、`mods/etn_coop/net/coop_net.gd:1173`（`str(mod_ver) != MOD_VERSION` 精确比较）、`mods/etn_coop/net/coop_network_transport.gd:53`（中继建房把玩家名硬编码为 `"Player"`）、`mods/etn_coop/net/coop_relay_peer.gd`（`_on_control` 未知 type 静默丢弃）。
+- Notes / 说明: ① 房间列表/密码**都绕不开服务端**：现有协议只能按房间号回应，4 位房间码约 100 万，靠 `join_room` 枚举会被既有失败限速挡住（每连接 8 次/60s、每 IP 40 次/60s），也没有第二个服务能当公共登记簿。② 联机握手对 mod 版本是**精确字符串比较**，只要 bump `MOD_VERSION` 就切断所有旧版互连；要"新旧一起玩"就必须保持 `MOD_VERSION` 不动（当前 `0.1.20` / `PROTOCOL_VERSION=11`）。③ 旧端 `create_room` 不带房间名/版本，且玩家名恒为 `"Player"`，所以旧房在列表里只能显示 `Player` + 房间号，需要"旧版"标记与缺省可见策略（服务端缺 `public` 字段时默认公开，旧房才看得到）。④ 评估过的完整方案影响面：服务端约 80 行（`Room` 新字段、`list_rooms`、密码 sha256 校验、日志脱敏、`RELAY_DEFAULT_PUBLIC`）+ 客户端 5 个脚本 + 1 个新 `coop_relay_browser.gd` + UI（搜索框/公开开关/房间名/密码）+ 13 个 i18n 键；用户判断改动面过大，**2026-11-19 决定先不实装**，代码/服务端均未改动。⑤ 未来方向：房间列表/搜索/密码/公开开关做成独立「房间大厅」服务，对局中继只负责转发。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-19
+
+### [Coop/Relay] 镜像 buff 回放期间「事件 → 再加 buff」的嵌套施加必须按 buff id 区分，否则只落本地镜像
+- Evidence / 证据: `mods/etn_coop/net/coop_net.gd`（`_gate_enemy_buff_apply` 的 `_applying_remote_buff` 分支新增 `_remote_buff_id` 判定；`_remote_enemy_buff` 置/清 `_remote_buff_id`）、`scenes/manager/buff_manager_base.gd:85`（gate 在 `apply_buff` 最前置，拦截即 `return`）、`:120/125/148`（`_notify_enemy_shock_applied` 只在本地真正应用后发出）、`scenes/update_item/stun_grenades.gd:14`（收到 `enemy_shock_applied` 立即再 `BuffRouter.apply_buff(enemy, stun)`）、`resources/buff/components/stun_component.gd:4`（眩晕星星为本地视觉，依赖 buff 广播）。
+- Notes / 说明: 客机命中镜像敌人加感电 → `enemy_buff_apply_gate` 转发 host、本地不应用 → host 应用后广播 → 客机在 `_applying_remote_buff` 窗口内重放 → **此时才**发出 `enemy_shock_applied` → 震撼弹立即加 `stun`。旧实现窗口内一律 `return false`（放行本地），于是 `stun` 只挂在携带者本地镜像，host 与其它客机完全不知道（表现为「只有拿震撼弹的人看到眩晕」）。修法（mod 0.1.21）：用 `_remote_buff_id` 记住正在回放的 buff id，窗口内**只有同一个 buff 放行本地**，其它 buff 照常转发 host 权威应用。**通用教训**：任何「收到 buff 事件后再施加另一个 buff」的道具/词条都会踩这个坑；不改 mod 的等价做法是把那次施加改成 `call_deferred`（代价是单机也晚一帧）。验证：`relay_items` PASS、`run_coop_recovery_checks.py` 13/13 PASS；`items` 的「镜像瞄准字段已回填」在改动前后都会偶发失败（用 HEAD 版 pck 做了 A/B：同样失败），与本改动无关。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-19
+
+### [Localization] 用户手改的 CSV 文案不要用 `.tres` 文本批量覆盖
+- Evidence / 证据: `tests/_update_localization.py`（上一会话的一次性脚本，已移出 `tests/` 备份到 `%TEMP%`）、`ETN_item_localization.csv` 的 `lucky_egg` / `air_box_charger` / `spreading_bamboo` / `cheering_teddy` / `return_handkerchief`；17:34 会话快照 vs 17:38 脚本输出。
+- Notes / 说明: 用户可能只维护 CSV（游戏内显示文案），`.tres` 是另一套文本（编辑器/兜底）；脚本把 CSV 按 `.tres` 重写会悄无声息地覆盖用户手改（本次 5 件支援 EX 道具的名称/描述/forward 被整体改回）。批量改 CSV 前先 diff 并向用户确认；一次性脚本用完即删（`tests/` 不入库）。
+- Source / 来源: user + code
+- Date / 日期: 2026-11-20
+
+### [Coin/Drop] 金币抛掷改为代码弹道：从地面抛出、弧顶必须高于弹壳、落点必过 MapBounds + 壁垒内部墙（来源：user + code + test）
+- Evidence / 证据: `script/coin_ballistic.gd`、`scenes/item/parabola_path.gd`（`_pick_landing`/`_landing_ok`/`_walls_available`/`get_trajectory`）、`scenes/item/parabola_path.tscn`（根节点 Node2D）、`scenes/item/coin_box.gd`、`resources/buff/components/sonic_coin_drop_component.gd`、`scenes/main/main.gd:135`、`script/enemy_nav_field.gd`（`has_blocks`/`ensure_topology`/`is_solid`/`is_body_safe`/`safe_pickup_point`）、`script/map_bounds.gd`、`tests/test_coin_ballistic.gd`。
+- Notes / 说明: 用户 2026-11-20 敲定：金币**从地面（`height=0`）抛出**、**落点随机**、**弧顶明显高于弹壳**（弹壳 `vz 183.8~268.7 / g 900` → 弧顶仅 18.8~40.1px；金币默认 `arc_height=96`）。实现为纯函数 `CoinBallistic`（`pos/vel/height/vz`，`gravity=8h/T²`、`vz=4h/T`，`_physics_process` 逐帧推进，无 Tween/Curve2D），首次触地水平速度清零 → 静止点严格等于选中的落点。**落点校验必须两层**：`MapBounds` 只有 4 条轴射线构成的外边界菱形，**看不见壁垒**——壁垒墙是 `NavObstacle` TileMapLayer，真源是 `EnemyNavField._solid`；所以先 `MapBounds.ensure_ready()+nearest_inside(16)`，再（仅 `has_blocks()` 为真时）`ensure_topology()` + `is_solid/is_body_safe`，兜底 `safe_pickup_point()`。`has_blocks()/ensure_topology` 按物理帧缓存一次，避免 `coin_box` 同帧补发 100 枚时重复扫组/建拓扑；普通地图无壁垒时完全跳过 `EnemyNavField`，不付拓扑构建成本。实机验证（test_room + `game_eval`）：无墙 24 枚 0 越界、全部 `can_pick`；人为 `EnemyNavField.add_block` 3 格后 30 枚 `solid_bad=0 / unsafe_bad=0`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-20
+
+### [Coop/Coin] 金币折线广播改 `get_trajectory()` + `duration`：launch 状态必须早于 `active_state()`（来源：code + test）
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_net.gd`（`_on_coin_spawned`、`_register_parabola_coin`、`_remote_parabola_coin`、`coin_traj`；`PROTOCOL_VERSION=12` / `MOD_VERSION="0.1.25"`）、`mods/etn_coop` 本地镜像、`scenes/item/parabola_path.gd`（`drop()` 顺序、`get_trajectory()`）。
+- Notes / 说明: 旧实现靠 `coin.get_parent() is PathFollow2D` + `parabola.curve`，且 `drop()` 里 `active_state()` 早于 curve 构建 → 只能 `call_deferred` 一帧。新节点在 `drop()` 里**先** `CoinBallistic.launch()` 再 `body.active_state()`，host 可在 `on_coin_spawned` 同步读 `get_trajectory()`（按 1/30s 预演并缓存世界折线 + 总时长），`rpc("_remote_parabola_coin", net_id, points, duration, ...)`。客机按广播时长播镜像（不再固定 3s，顺手修掉索尼克 1.2s 按 3s 播的旧偏差）；时长非法时用 `PARABOLA_DURATION` 兜底。RPC 契约变化 → 协议 v11→v12、mod 0.1.24→0.1.25，`mod_sdk` 源与 `mods/etn_coop` 镜像必须逐字节同步。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-20
+
+### [Coin/Drop] `coin_box` 投放音效必须逐枚播放，不能按枚抑制（来源：user）
+- Evidence / 证据: `scenes/item/coin_box.gd`（`add_coin()` 里 `play_drop_sound = true`）、`scenes/item/parabola_path.gd:104-105`（`play_sfx("ButtonSounds")`）、`scenes/manager/sound_manager.tscn`（`SFX/ButtonSounds` 单实例，pitch 1.5）。
+- Notes / 说明: 本次重做时曾为了"降噪"把 `coin_box` 改成 `play_drop_sound = i == 0`，用户实测反馈"coin_box 的音效没了"。根因：`SoundManager` 只有**单个** `SFX/ButtonSounds`，`play_sfx` 就是 `player.play()`，逐枚调用会互相打断——旧版听感是**连续点击串**，抑制后只剩开头 1 声，且与 Boss 死亡音效重叠，等同于没声音。结论：`coin_box` 必须每枚都播（显式写 `play_drop_sound = true`），索尼克保持每轮第 1 枚不变；若以后嫌 100 次重启太吵，只能改用 `play_sfx_throttled` 或独立多音源，**不要**按枚置 false。
+- Source / 来源: user
+- Date / 日期: 2026-11-20
+
+### [Coin/Pool] `coin_box` 不能 `erase_pool("coins")`：erase 不回收节点，空闲币会变成隐藏孤儿
+- Evidence / 证据: `scenes/item/coin_box.gd`（原 `add_coin()` 末尾 `PoolManager.erase_pool("coins")`，2026-11-20 删除）、`scenes/manager/PoolManager.gd`（`erase_pool`/`_remove_node_from_pool`：只删池条目与 `_node_pool` 映射，不 `idle_state`/`free`）、`scenes/item/parabola_path.gd`（`_release_body()` 的 `add_pool("coins", released)` 兜底）、`scenes/main/main.gd`（回合末 `coin_clear_unit` 的 `erase_pool` 属另一回事）。
+- Notes / 说明: `parabola_path` 是双池：弹道节点入 `parabola_coins`（单独池），金币 body 入与 `CoinManager`/索尼克共用的 `coins` 池；两者都不在 `IDLE_LIMITS`（一加就会在满额时回收活跃金币丢值）。`coin_box` 旧代码在出币循环末尾 `erase_pool("coins")` 删的是**共用 body 池**：`erase_pool` 只删池条目、不回收节点，于是池里未被盒子复用的空闲币仍挂在 `CoinRoot` 下隐藏，却不再属于任何池——`get_pool_idle("coins")` 永远取不到、`CoinManager.drop_coin` 只能不断实例化新币，隐藏节点随每个 Boss 盒累积。实机实测（test_room + `game_eval`）：先造 10 枚地面金币并全部 `idle_state()`（`pool_total=10`、`idle=10`），再跑 5 枚 `coin_box`，盒后 `PoolManager.pool.has("coins")==false`、`pool_total=0`，而 `CoinRoot` 下仍有 5 个隐藏空闲金币（盒子复用了 5 枚，其余 5 枚被 erase 孤儿化）。修法：删除 `coin_box` 的 `erase_pool`，`_release_body` 的 `add_pool` 保留兜底；其余池 id、双层池、`coin.idled` 回收协议不变。**不要**把这里改成"新开一个抛出金币专用 body 池"：那需要参数化 `coin.gd` 硬编码的 `add_pool("coins", self)`，且会让飞行币与地面币各留一份峰值节点。回合末 `main.coin_clear_unit()` 的 `erase_pool("coins")` 不同——它随后对空闲币 `coin_clear()` → `queue_free`，不会孤儿化，保持原样。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-20
+
+### [Item] 召唤物增伤乘区同时放大策反单位（summoned_damage）
+- Evidence / 证据: `script/PlayerData.gd:434`（`player.stats.summoned_damage = max(0.1, (base_summoned_damage + summoned_damage_add) * ability_mult)`）、`script/SummonedStats.gd:75`（`summoned_damage_mult = max(0.1, base + mult_add + player.stats.summoned_damage)`）、`script/damage_router.gd:16`（`converted_damage` 乘该值）、`scenes/update_item/samuela_the_beyond.gd`。
+- Notes / 说明: 「召唤物伤害」是全局乘区（1.0 = 100%），既进召唤物 `summoned_damage_mult`，也是策反单位伤害的乘数；新增召唤物增伤道具时不要假设只影响召唤物，反过来策反流也会吃这类道具。
+- Source / 来源: code
+- Date / 日期: 2026-11-20
+
+### [Item] `PlayerData.summoned_damage_add` 是共享加减账本：动态加成必须自记账并监听 `reset_done`
+- Evidence / 证据: `script/PlayerData.gd:180,278,434`；既有写入者 `scenes/player/ichika/ichika_ps.gd:39-43`（按 mobu 数量 +0.25/个）、`scenes/update_item/machine_part.gd`（加/减回滚）、`scenes/update_item/recharge_cookie.gd`（`_applied_delta` + `_on_player_reset`）。
+- Notes / 说明: `reset_date()` 会把 `summoned_damage_add` 清零；若道具仍按旧记账去减，会把它压成负数（`max(0.1, …)` 兜底后所有召唤物/策反伤害反而变低）。必须监听 `PlayerData.reset_done` 归零本地记账；测试房重置（`scenes/main/test_room.gd:71`）只清 `PlayerRoot` 直接子节点，挂在玩家下的旧道具节点会残留，所以「本局已不再记录该道具」时还要自清理，否则旧节点会在新一轮继续加算。
+- Source / 来源: code
+- Date / 日期: 2026-11-20
+
+### [Item] 召唤物开火的暴击/非暴击信号在此之前全仓零监听
+- Evidence / 证据: `script/GameEvents.gd:180-181,556-560`；发射点 `scenes/player_support/kei/luminous_nova.gd:115,119`、`script/turret_summoned.gd:150,154`；首个消费者 `scenes/update_item/opera_binoculars.gd`。
+- Notes / 说明: `summoned_shot_critical/not_critical(bullet_body)` 只在召唤物拥有者端发出，携带的子弹此时已写好 `damage_data.base_damage`（含暴击/全局/召唤乘区），道具可直接改写当发数值；镜像端不发、也不参与结算，因此这类道具无需联机改动。信号在 `ProjectileSpawner.spawn_core` 内同步发出，子弹可能刚激活但尚未参与物理命中，改写安全。
+- Source / 来源: code
+- Date / 日期: 2026-11-20
+
+### [Localization] 用户手改 CSV 后必须跑 check_localization.py：编辑器会折叠字段内 "" 并把多行换行写成 LF
+- Evidence / 证据: `ETN_item_localization.csv`（2026-11-20 用户改 `recharge_cookie` / `opera_binoculars` 文案后）：4 条无关 description（`jellies_cushion` / `sakura_daifuku` / `samuela_the_beyond` / `air_box_charger`）的 en/pt/vi 内部 `""` 被折叠成裸 `"`；多行引号字段内的换行从 CRLF 变成裸 LF（CRLF 938→517、裸 LF 423）；`python tests/check_localization.py` 报「存在非 CRLF 行尾；字段内双引号未按 CSV 规则转义」。
+- Notes / 说明: 一些编辑器保存 CSV 时会把 `""` 折叠为 `"`（Godot importer 会吞掉引号）并把字段内换行写成 LF。修法：`git show HEAD:ETN_item_localization.csv` 取回被误伤记录、用 Python csv 模块全文往返（`lineterminator="\r\n"`、`QUOTE_MINIMAL`、落盘 UTF-8 BOM），再 `reimport`+`scan` 重新生成 `.translation`；改完必须跑 `check_localization.py` 并确认 `git diff` 只剩预期记录。用户手改文案与「修复误伤」要分开核对，不能整文件按 `.tres` 覆盖。
+- Source / 来源: user + test
+- Date / 日期: 2026-11-20
+
+### [Hare/Mobile] 移动端 MELEE 无反应：kick 被 allow_kick 门控，Hare 已改为 HarePS 直接处理 kick
+- Evidence / 证据: `ui/virtual_joypad.tscn:130-144`（MELEE 按钮 `action="kick"`）、`script/player.gd:339`（`allow_kick` 门）、`scenes/player/hare/hare.tscn`（2026-11-20 前为 `allow_kick=false` + `Kick`/`AnimationPlayer2` 残留）、`scenes/player/hare/hare_ps.gd:189-205`（`kick` 或 `hare_aim` 都切锁定，每事件一次）、`project.godot:177-219`（`kick` 与 `hare_aim` 都绑鼠标右键）、Godot `scene/2d/touch_screen_button.cpp` 的 `_press()`（`Input.action_press` + push `InputEventAction`）。
+- Notes / 说明: 移动端 MELEE 只发 `kick`，而 Hare 因右键同键冲突把 `kick` 门控掉（旧结论要求 `allow_kick=false`），移动端又没有 `hare_aim` 入口 → 按键无反应。正解不是「只删 Kick 节点」（按钮仍发 kick、没人处理），而是删掉 Hare 的通用 Kick/动画/`allow_kick`，让 `HarePS` 直接处理 `kick`（同时保留 `hare_aim` 给 R3）：移动端零 UI 改动，桌面右键同一事件只切一次；删 Kick 后 `script/player.gd` 的 `$Kick`/`$AnimationPlayer2` 已改 `get_node_or_null`，联机 `p.get("kick")`/`kick_anim` 早已判空。注意 `TouchScreenButton` 的 action 会 push `InputEventAction`，事件驱动处理器能收到；不要再用 `Input.is_action_pressed` 轮询去绕。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-20
+
+### [Rendering] 屏幕读取型全屏滤镜统一总开关（CRT / Hare 目镜 / Kotama 隐身影屏）
+- Evidence / 证据: `script/Game.gd`（`screen_filters` 变量与 `[game] screen_filters` 缺省 `not OS.has_feature("mobile")`）、`ui/crt_overlay.gd`（`set_enabled` 读总开关 + `refresh_filter`）、`ui/stealth_overlay.gd`（`_apply` 读总开关 + `refresh_filter`）、`ui/hare_optic_overlay.gd`（`_use_screen_filter` = `Game.screen_filters`；`MobileShade`/`MobileGlow` 安全版；`refresh_filter`）、`ui/game_option.gd`（`RowScreenFilters`、移动端 `toggled` 弹 `option_screen_filters_mobile_notice`、遍历 `ScreenFilterOverlay` 组即时刷新）、`shaders/hare_optic_mobile_shade.gdshader` / `hare_optic_mobile_glow.gdshader`。
+- Notes / 说明: 三件滤镜均使用 `hint_screen_texture` + `BackBufferCopy`，此前在移动端各自硬跳过（机型/HDR 有前科）。现统一由 `Game.screen_filters` 门控：缺省值 PC=true、移动端=false（旧 config 无键也按平台）；关闭时 Hare 目镜仍显示不读屏幕的安全 overlay（压暗+加色两层，中央保持原画），CRT/隐身影屏完全不渲染；开启时三者走屏幕读取版。选项页一个“屏幕滤镜”开关（两端可见），移动端切到开启会弹 `MobileNotice` 提示黑屏/闪退风险但不阻止；切换后遍历 `ScreenFilterOverlay` 组调 `refresh_filter()` 立即生效。**不要把安全 overlay 纳入 `BackBufferCopy`**：它只画边缘、不采样屏幕；CRT 自身 `crt_filter` 仍是二级开关，CRT 行移动端仍隐藏。验证：headless 探针（`screen_filters=false` 时 Hare 走 Mobile 节点、CRT/隐身隐藏；`true` 时切回；`refresh_filter` 即时切换；`tr()` 两语言命中）+ `run_ui_ux_checks.py` + `check_localization.py`。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-20
+
+### [联机/RPC] RPC 处理函数里绝不能用 call_deferred 重排自己：同一次 MessageQueue flush 内会无限重入 -> signal 11
+- Evidence / 证据: `mods/etn_coop/net/coop_net.gd` 旧实现在 `ChipManager` 不存在时 `call_deferred("_remote_chip_round_state", ...)` 自递归（`_remote_chip_counts` 同构）；玩家日志 `ETN_debug2026-11-21T01.05.41.log` 末尾为 `CrashHandlerException: Program crashed with signal 11` + `GDScript backtrace [0] _remote_chip_round_state (coop_net.gd:3328)`；`ChipManager` 只在 `scenes/main/main.tscn` 中存在（`scenes/manager/chip_manager.gd:46` 入组），菜单/准备房/test_room 都没有该节点。
+- Notes / 说明: `call_deferred` 追加到的是当帧同一条消息队列，`MessageQueue::flush()` 会在本次调用中再次取出刚追加的调用；只要条件仍不满足，就会在同一帧内无限重入，最终栈/队列爆掉并崩溃（玩家看到的是“访客过几秒直接闪退”，且与网络指标无关）。触发矩阵：host 有词条数据（玩过单机 / 上一局残留）→ 客机握手或结算广播时推送 chip 状态 → 客机正处于没有 ChipManager 的场景 → 崩溃；这解释了“单人后开房必崩、结算崩、第二次开房必崩、测试房不崩”。修复：改为 pending 缓存 + 0.2s × 15 次上限的 timer 重试，场景就绪（`first_round`、`_remote_change_scene` 的 `process_frame` 之后）立即 flush，超时丢弃并 `Trail.mark("chip_drop")`。规则：凡“目标节点可能尚未创建”的 RPC 处理，一律用 timer + 次数上限，禁止 defer 自调用。
+- Source / 来源: test
+- Date / 日期: 2026-11-21
+
+### [Pooling] Hare / 无人机子弹共用 `player_bullet` 池：节点有上限、不会无限堆积；逐发状态必须在回池时清
+- Evidence / 证据: `script/projectile_spawner.gd:17-26,45-92`、`scenes/manager/PoolManager.gd:623-650`（`player_bullet` 上限 150 见 `:78`）、`scenes/player/hare/hare_drone.gd:210-292`（`_shoot`/`_configure_bullet`/`_pre_bullet`）、`scenes/weapon/auto_aimer/auto_aimer.gd:31-91`、`script/player_bullet.gd:6-11,121-153`（`LOCKED_SHOT_META`、`idle_state`）、`scenes/update_item/player_bullet_launcher.gd:72-95` / `shrapnel_bullet.gd:58-75`（共用同池、不清 meta）、`scenes/main/main.gd:143-150`（回合清场）。
+- Notes / 说明: ① **不会无限堆积**：Hare/无人机子弹全部走 `spawn_core`，池 id 都是 `player_bullet`（`nonomi_bullet`）；`get_pool` 语义是「有空闲=复用 / 未满=返回 null 让调用方新建 / 满 150=环状强收最旧活跃节点」，因此池节点数封顶。回收出口（撞墙、穿透耗尽、`kill_time` 10Hz tick、回合清场、换场）齐全，节点不会只进不出。峰值估算：锁定齐射 24 发/s（4 扳机/s × `MAX_VOLLEY=6`，电量 2.5s）、释放期 6 台 12 发/s、玩家 4 发/s；封闭菱形竞技场下在飞 1–4s → 常态约 30–60、极端约 120，低于 150，正常不触发强收；真到 150 也只是「在飞子弹被静默回收」，节点数仍不增长。② **逐发 meta/闭包是池污染风险点**：`hare_locked_shot` 只由 Hare 自己的两个 configure 入口清，而道具分裂弹（`player_bullet_launcher`/`shrapnel_bullet`）共用同一池且不清 → 复用锁定弹节点会被 `hare_ps._on_bullet_hit` 误判；无人机 `_pre_bullet` 每次往 `on_damage_dealt` 追加 `mark_regen` 闭包，正常路径靠 `Player.bullet_hit_damage` 的 `DamageData.fill` 重置，监听缺失（换角色窗口 / `--script` 探针）时会逐发累积。已改为 `player_bullet.idle_state()` 单点清 `LOCKED_SHOT_META`（与既有 `REFUND_PENETRATE_META` 同模式），无人机 `_configure_bullet` 逐发清 `on_damage_dealt` 并给 `EQUIP_DAMAGE` 去重。验证：`tests/_hare_bullet_pool_probe.gd`（本地探针，不入库）40 发池增量=40、全部 idle 后 active=0、回池后再开火不新建；负向对照（临时去掉两处修复）3 项断言失败（meta 残留、`on_damage_dealt` 累积到 22）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-21
+
+### [Gameplay] Hare 锁定：道具弹参与标记，但无人机触发的道具弹链不参与
+- Evidence / 证据: `script/player_gun.gd`（`extra_shot_allows_mark` / `configure_extra_bullet` 两个虚钩子、基类 `_configure_bullet` 清 `DRONE_ORIGIN_META`）、`scenes/update_item/player_bullet_launcher.gd`（`set_trigger_bullet` / `allow_extra_mark` / `_configure_bullet` 调钩子）、`scenes/update_item/pratt_helmet.gd:24-46`（把触发弹传进 `shoot_bullet(trigger)`）、`scenes/update_item/shrapnel_bullet.gd:58-77`（父弹作触发源）、`scenes/weapon/auto_aimer/auto_aimer.gd`（`extra_shot_allows_mark` / `configure_extra_bullet` / `_configure_locked` 清来源标记）、`scenes/player/hare/hare_drone.gd:234-238`（无人机弹打 `DRONE_ORIGIN_META`）、`script/player_bullet.gd:11-16,124-131`（两个逐发标记 + idle 清理）、`scenes/player/hare/hare_ps.gd:389-397`（meta 门控）。
+- Notes / 说明: ① 锁定形态（`HarePS.Phase.LOCKED`）下，`player_bullet_launcher` 系道具弹（pratt helmet 齐射 / shrapnel 分裂弹）默认继承锁定标记 → 命中照常 `_apply_mark`、LOCKED 中按 T1/T2/T3 规则叠 `hare_aim`、RELEASE 中可延长；只继承“标记语义”，不复制锁定弹的 0.4x 伤害 / 900 限速 / 追踪曲线。② **触发源在触发瞬间解析**：道具调 `launcher.set_trigger_bullet(触发弹)`，launcher 立刻问 `player.gun.extra_shot_allows_mark(trigger)` 存成 `allow_extra_mark`，避免 pratt `call_deferred` 与池复用时序（无人机弹在延迟期间回池会丢标记）。③ 无人机弹（`hare_drone._configure_bullet`）打 `DRONE_ORIGIN_META`；被它触发的 volley 判定为不允许继承标记 → 不打锁定标记，且产物继续带 `DRONE_ORIGIN_META`，使下一层派生 volley 同样被排除（链式传播）。④ 无人机弹仍会通过 `player_shot_position` 推进 pratt helmet 计数并触发 volley（本轮不改“触发”本身，只排除产物的标记）。⑤ 池卫生：两个逐发标记都在 `player_bullet.idle_state()` 清；枪/锁定/无人机/道具四条 spawn 路径各自重写或清除来源标记。⑥ 平衡：锁定中道具弹叠层会加速 `hare_aim`（T3 每次命中 +1）与无人机回电，属需求内变化。验证：`tests/_hare_bullet_pool_probe.gd`（本地探针，不入库）用例 (a) 锁定+枪触发 → 2 发带锁定标记、命中 `apply_buff` +1 且 `_sync` +1；(b) 锁定+无人机触发 → 2 发无锁定标记、带来源标记、命中不标记不叠层；(c) 无人机来源道具弹再触发的 volley 仍被排除；(d) 普通态两种标记都不带；(e) `idle_state()` 清两种标记。负向对照（`extra_shot_allows_mark` 恒 true）4 项断言失败。
+- Source / 来源: user + code + test
+- Date / 日期: 2026-11-21
+
+### [联机/中继] 中继服务端看不到 mod 版本，带宽/踢人无法按版本归因
+- Evidence / 证据: 客户端 create_room/join_room 原本只发 `{type, player_name, token}`（`coop_relay_peer.gd`）；服务端 `[code] created by` / `[PROBE] join_room` / `[STATS]` / `[BACKPRESSURE]` 都没有版本字段（`relay_server.py`）。版本协商是 host↔client 的应用层握手，根本不经过 relay，所以 2 天的 `[STATS]` 只能整体聚合、无法拆分新旧版本。
+- Notes / 说明: 现已在 create_room/join_room 增加可选 `ver`/`proto`（由 `coop_net._ready()` 写入 `coop_relay_peer.client_ver/client_proto` 静态字段），服务端把它们写进 `[STATS]`/`[BACKPRESSURE]`/`[PROBE]`/`created by`/`[DISCONNECT]`；老客户端不带该字段时记 `-`，行为不变。聚合脚本 `mod_sdk/coop_mod/server/relay_stats_by_version.py` 支持 journalctl 管道 / 日志文件 / `--since` 三种输入。注意 `over=20.0s` 里含 `ver=` 子串，解析正则必须加词边界（`(?<![A-Za-z0-9_])ver=`），否则会把 `over=20.0s` 当成版本。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-21
+
+### [联机/中继] 建房即断不是空房泄漏：remove_peer 在房主断开时立即删除房间
+- Evidence / 证据: `relay_server.py` 的 `remove_peer()`：`if room.host is peer:` 分支会关闭房间内所有 client 并 `rooms.pop(room.code)`；同一函数末尾还有 `if not room.host and clients/pending 全空: rooms.pop`。2026-11-22 线上日志里 01:19:20–21 连续 10 个 `created by Host`，每个后面紧跟 `[DISCONNECT] peer=1 role=host room=<同一房间>`，房间随即消失，`[ROOM LIMIT]` 从未触发。
+- Notes / 说明: 我之前按「空房要等 30 分钟 ROOM_TIMEOUT 才回收」推断会有名额堆积，是错的——那只在房主仍连着但长时间无数据时才适用。真正的问题是某客户端在 **建房→断开→再建房** 循环（同一 IP 120.33.38.14 每 ~0.5s 一次），服务端为此新增了 `[CREATE LIMIT]`（每 IP 5 房/分、并发 3 房）与 `[ROOM CHURN]`（存活 <5s 的房间单独记一条）用于发现这类客户端循环；另外 `cleanup_rooms()` 里加了一条防御性 `[ROOM GC]`（无主且无 peer 的房间），正常路径不该触发，触发即说明有未覆盖的泄漏路径。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-22
+
+### [FX/Reference] pixelfx 快照里两个移植版共用 244 个 id 与 27 套 palette，可按同 id 交叉对照
+- Evidence / 证据: `third_party/pixelfx-godot/godot-particle/addons/pixelfx_particles/core/palettes.gd:1-2`（注释 "Copied from the pixel port"）、`godot-particle/addons/pixelfx_particles/fx/registry.gd`（244 条 id → `.tscn`）、`godot/addons/pixelfx/fx/registry.gd`（同名 244 条）、`third_party/pixelfx-godot/SNAPSHOT.md`（两版对比表）
+- Notes / 说明: 选型时先读像素版（配方更密、带 tags、CATALOG 有标签），落地再决定用哪种写法：像素版给逐帧像素配方（可烘焙 SpriteFrames），粒子版给 `particles()/shape()/glow()` 参数（可实时播放，0.42ms/效果）。粒子版独有价值是 `actor_node()` 的 body flash/tint、`shape()` 自写 shader 场、`cue()` 链式组合。两版同名 id 的 CATALOG 一句话描述几乎一致，可直接互查。
+- Source / 来源: code
+- Date / 日期: 2026-11-22
+
+### [FX/Reference] 粒子版工程的渲染设置与 ENN 相反：nearest + 像素吸附 vs ENN 的 linear+mipmap、无吸附
+- Evidence / 证据: `project.godot:257`（ENN `textures/canvas_textures/default_texture_filter=3`）、`third_party/pixelfx-godot/godot-particle/project.godot`（`default_texture_filter=0`、`2d/snap/snap_2d_transforms_to_pixel=true`、`snap_2d_vertices_to_pixel=true`）、`godot-particle/addons/pixelfx_particles/nodes/pixel_fx_particles_2d.gd:111-131`（`pixel_view` 走 SubViewport + `TEXTURE_FILTER_NEAREST`）
+- Notes / 说明: 把粒子场景/贴图直接搬进 ENN 会糊（linear+mipmap）并出现半像素抖动。两条对策：① 逐节点/材质改 `texture_filter=NEAREST`（推荐，零额外成本）；② 用节点自带的 `pixel_view`（每实例一个 SubViewport + render target，640×360 下实例一多就贵，ENN 不要用）。粒子发射器坐标同样建议取整。
+- Source / 来源: code
+- Date / 日期: 2026-11-22
+
+### [FX/Reference] pixelfx 的时间轴按 30fps 键，ENN 烘焙按 45fps 出帧：帧数要按 45 算
+- Evidence / 证据: `third_party/pixelfx-godot/godot-particle/tools/lib/render.gd:3,41`（`--fixed-fps 30`、`round(duration * fps)` 帧）、`third_party/pixelfx-godot/godot-particle/docs/AUTHORING.md`（原版按 120Hz 子步、按 30fps 帧读）、`.agents/skills/pixelfx-effect-authoring/SKILL.md`（ENN 一律 45fps）
+- Notes / 说明: 抄 `duration` 没错，但**帧数不能照搬**：库的渲染帧数是 `duration×30`，ENN 烘焙是 `duration×45`（1.2s→54、1.6s→72）。粒子版若整包实时播放则无所谓帧数，但 `key()` 的节拍点仍是 30fps 采样的，`speed`/`take` 是现成换算旋钮。
+- Source / 来源: code
+- Date / 日期: 2026-11-22
+
+### [Enemy/AI] 多人寻路性能：常驻成本 > 求解尖峰，且 attack/拓扑/流场有整块冗余
+- Evidence / 证据: `tests/ai_probe.gd`（本地，不入库）headless 实测：`ai_steer` 单次 **71µs**（89 敌 ≈ 6.3ms/帧）远大于 `solve_now_full` 5.6ms/600ms；`_choose_attack_index` 的结果在 `safe_valid` 时被 `target_safe_cell` 覆盖（`enemy_nav_field.gd` 复用分支 + 重建分支各一次）→ 多数情况纯浪费；`_measure_clearance` 每格 8 次二分 `nearest_inside`（729×8）；`_rebuild_solid` 每格每层新建 `[-1,0,1]` 数组（729×3 次分配，实测 9.3ms）；`_scan_static_obstacles` 递归整棵场景树（含 UI）；`_rebuild_flow` 每个邻居重跑 3 次 `_flow_passable`；`_field_side_step` 失败路径不设 `_ai_side_until` → 卡墙每帧 8 次 body_clear（每次 4 段 `is_solid`）；`_ai_dir_body_clear` 单槽缓存在 toward/dir/field_dir 交替调用时必然全 miss，且循环末段已等于 probe 却又重复查一次；FIELD_STRATEGY（默认模式）分支没有 `_ai_flow_*` 缓存而 LEGACY 有；`_field_reusable` 命中不刷新 `built_ms`，导致 `_evict_one` 把静止玩家的场当最旧淘汰后立刻重建；`_build_density` 只 splat `_ai_tactical`；`_trim_group` 的上限是**每组** 60（N 人 = 60×N）。
+- Notes / 说明: 落地顺序按"先砍常驻、再削尖峰、最后调容量"：① 常驻——FIELD_STRATEGY 补场流缓存（键 = 格 + `EnemyNavField.field_epoch(target)` 单场版本 + target id）、`_ai_target_anchor` 缓存（target 位移 <8px 且 `topology_epoch` 不变）、`_ai_dir_body_clear` 改**本帧多槽** Dictionary 缓存并删掉与循环末段重复的 `is_solid(probe)`、`_field_side_step` 失败也提交半量窗口、`MapChunks._world_to_cell/_cell_world` 按 `TileMapLayer/TileMap` 静态调用（去掉 `map.call` 的 Variant 分派）→ `ai_steer` **71→23µs**。② 尖峰——`ensure_rebuilt` 先判复用（命中只用 O(1) `target_safe_cell` 刷新 attack）、`_choose_attack_index` 只在 safe 无效时跑；body 层增量（只重算旧/新 pocket 差集）；`safe_cell` 并入 `_rebuild_flow`；`_measure_clearance` 改解析（点到凸 hull 各边）；`_rebuild_solid` 用常量偏移表 + 从 solid 格反向标记 `_near_solid`；`_scan_node` 跳过 Control/CanvasLayer 并用 `get_child_count/get_child`；`_rebuild_flow` 先建 passable 表再读写；墙距走 `_solid` 分块索引 → 单次拓扑 48.6ms → **10.9ms**（分段 `scan 3.4 / solid 7.3 / wall≈0`），`rebuild_all`（invalidate + 全部目标重建）1 人 **48.6→23.4ms**、4 人 **123.0→57.5ms**。③ 容量——`tactical_budget_total(N)=clamp(60+12(N-1),60,96)` + 单组保底 12（≈半圈），`_collect` 只在组集合变化时全量、成员变化只补脏组；`_assign_groups` 本地组每轮必算、远端组每轮最多 `groups_per_solve` 个，并把 `_ai_stale_budget_ms`（远端组 `3×interval×远端组数+500`）写进敌人——**不写就会踩 `decision_stale_ms` 误判过期、退回简单追踪**（比卡顿更难看）。④ `ai_probe` 247/2，失败集与改动前一致（「贴边槽位合法 3」「方位偏离横向修正」两条预存边缘用例，两数在改动前后都是 2）。⑤ **教训**：优化多人 AI 时先量"每帧每敌 × 敌人数"，再量 600ms 一次的求解；后者是尖峰、前者才是持续卡顿。单槽缓存对"交替调用"等于没有缓存。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-22
+
+### [Barricade/Summoned] 壁垒建墙晚于 round_start：回合开始时的墙体查询看不到本回合新墙
+- Evidence / 证据: 时序 `enemy_manager.gd`（`round_start` 处理器）→ `chip_manager.prepare_round()` → `field_mod_manager.gd` 的 `apply_field_chips()` 只 `call_deferred("_apply_pending")` → `field_mod_effect.gd:start()` 先 `await` `MapBounds`/`MapChunks` 就绪（最多 60 物理帧）→ `barricade.gd:on_start()`；`barricade_layout.gd:carve_out()` 用建墙**那一刻**的玩家 64px / 召唤物 80px 坐标做减法。
+- Notes / 说明: 在 `round_start` 里查 `EnemyNavField.is_solid` 对“本回合新墙”没有意义（旧墙已随 `round_upgrade` 清掉、新墙还没建）。召唤物落点必须同时做两件事：① 落点上限小于玩家避让半径（本实现取 ≤56px，玩家 carve 是 64px）；② 建墙完成后 `GameEvents.terrain_blocks_changed` 再复检一次。只做①会遇到客机镜像墙先到、或中途生成炮台的时序；只做②会先让召唤物在墙里待 1 帧（炮台可能被物理挤出/卡死）。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-23
+
+### [Summoned/Coop] `"Summoned"` 组包含联机远端镜像：核心搬动/计数逻辑必须跳过 `is_local_summoned==false`
+- Evidence / 证据: `mod_sdk/coop_mod/mods/etn_coop/net/coop_summoned_proxy.gd:63-70`（代理挂在召唤物节点下并写 `is_local_summoned` meta）；召唤物场景根自带 `groups=["Summoned"]`；本体先例 `scenes/update_item/recharge_cookie.gd:60` 已按该 meta 跳过镜像。
+- Notes / 说明: `SummonedManager` 用组遍历做回合归位/出墙复检时，若不跳过镜像，客户端会本地搬动队友召唤物并与其拥有者的快照/权威位置打架。镜像识别统一走 `has_meta("is_local_summoned") and not bool(...)`，单机没有该 meta 时按本地处理。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-23
+
+### [Summoned] 炮台定位分散在三条生成路径 + 回合重定位：改落点必须全改
+- Evidence / 证据: 装备 `scenes/update_item/utaha_turret.gd`、UtahaPS `scenes/player/utaha/UtahaPS.gd` 的 `add_turret()`/`add_turret_mk_3()`、旧 `script/turret_summoned.gd:round_rand_position()`（`round_start` 直连，2026-11-23 已删）；另 `scenes/player/ichika/ichika_ps.gd` 每回合新增 mobu 也用写死中心。
+- Notes / 说明: 只改回合重定位会漏掉战斗中途装备/触发 PS 生成的炮台（此时壁垒墙已在场，写死中心可能直接生成在墙里）。统一收口到 `TurretSummoned.spawn_point_for()` / `SummonedFollower.spawn_point_for()`，内部走 `SummonSpawn` 的“玩家附近 + 非 solid + body-safe”校验。
+- Source / 来源: code
+- Date / 日期: 2026-11-23
+
+### [Bullet/Pool] `enemy_bullet_3` 的 `pool_id` 不在 `IDLE_LIMITS`，该池实际无上限
+- Evidence / 证据: `scenes/bullet/enemy_bullet_3.tscn:108`（`pool_id = "enemy_bullet_3"`）、`scenes/manager/PoolManager.gd:77-123`（`IDLE_LIMITS` 只有 `enemy_bullet_1/2`）
+- Notes / 说明: `get_pool` 的 `limit = -1` 表示不设限，节点只进不出；`enemy_gun_7` 等阵型弹数量由阵型控制所以没暴露。做弹幕不要选它；要补限流需先确认阵型弹（`formation_launcher`，`speed=0`）不会被满额强收打断。
+- Source / 来源: code
+- Date / 日期: 2026-11-25
+
+### [Bullet] `EnemyBullet.kill_time` 的单位是 0.1s tick，不是秒
+- Evidence / 证据: `scenes/bullet/enemy_bullet.gd:16`（默认 `kill_time=110` ≈ 11s）、`:157-166`（`GameEvents.global_time_count` 每 tick 自减）
+- Notes / 说明: 数据里写「秒」，发射器统一 `int(round(lifetime * 10.0))` 再写入；直接按秒写会变成 0.1s 级寿命。
+- Source / 来源: code
+- Date / 日期: 2026-11-25
+
+### [Bullet/Spawner] `spawn_core` 的 `configure` 发生在入树前，`corruption_power` 在 configure 之后补
+- Evidence / 证据: `script/projectile_spawner.gd:51-59`（configure → 写 transform → 激活；ENEMY 侧随后写 `corruption_power`）、`:66-92`（入树/激活顺序）
+- Notes / 说明: configure 里只能碰数据字段（`damage_data`/`speed`/`kill_time`/自定义导出），不能访问 `@onready` 子节点或 `get_path()`；`source_node` 要放在 `post`。弹幕发射器据此拆成 `_configure_bullet` / `_post_bullet`。
+- Source / 来源: code
+- Date / 日期: 2026-11-25
+
+### [Enemy] `_interrupt_weapons()` 是「组件停火」的隐式契约：只找后代、只认 `stop_firing` / `stop_shoot`
+- Evidence / 证据: `script/entity_ENEMY.gd:300-305`（`find_children("*", "", true, false)` → `stop_firing`/`stop_shoot`）、`:295`（`idle_state` 调用）
+- Notes / 说明: 挂到敌人身上的持续发射组件把停火方法命名为 `stop_firing()` 即可自动在死亡/退场/回池时停机，无需改 `Enemy`；反之改名就会「Boss 死了弹幕还在出」。组件必须挂在敌人子树内。
+- Source / 来源: code
+- Date / 日期: 2026-11-25
+
+### [Tooling/UI] 游戏内工具场景的 Control 按 640×360 canvas 设计；`Label` 的 autowrap+clip 会塌成 1px 高
+- Evidence / 证据: `project.godot` 的 `stretch/mode=canvas_items`、base 640×360（窗口 1280×720）；`scenes/danmaku/danmaku_editor.gd` 的 `LEFT_WIDTH/TIMELINE_HEIGHT` 是 canvas 单位；本地实测 `Label` 同时开 `autowrap_mode` + `clip_text` 时 `get_combined_minimum_size().y == 1`、`get_visible_line_count() == 0`（整行文字不显示）
+- Notes / 说明: 工具面板宽高按 canvas 单位算（想占屏幕 1/4 就是 160，不是 320）；VBox 里的小标签不要同时 autowrap+clip（用 `SIZE_SHRINK_CENTER` + 固定字号），需要换行的说明文字单独设 `custom_minimum_size.y`。
+- Source / 来源: test
+- Date / 日期: 2026-11-25
+
+### [Perf/Pooling] 已回池的敌弹仍会响应回合清场
+- SUPERSEDED: 2026-11-27 已修复下述重复处理。用同一探针复测，120 枚待机弹的物理处理开启数、一次 `round_end` 产生的额外 `bullet_idle` 通知数和新增烟雾节点数均为 0。清场信号仍连接，待机守卫会跳过副作用（来源：test）。
+- Evidence / 证据: `scenes/bullet/enemy_bullet.gd:42`、`:73`、`:146`，`scenes/bullet/enemy_bullet_2.gd:14`。Godot 4.7 + Rapier2D 无头探针实例化 120 枚 `DanmakuBullet`，逐枚回池后仅发一次 `round_end`，观察到 120 次额外的 `bullet_idle` 通知，烟雾池从 0 增至 2 个节点，120 枚待机弹的物理处理仍开启。
+- Notes / 说明: `idle_state()` 断开寿命和衰减计时，清场信号仍连着 `bullet_clear()`。烟雾的频率门控在取池后执行。分裂弹另外覆写了清场函数并调用 `bullet_shoot()`，修复时应单独验证已有分裂数的待机弹。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Coop/Mod] mod 必须自包含：自建资源放 res://mods/<id>/，放本体目录会在导出包断编译链
+- Evidence / 证据: `mods/etn_coop/net/coop_revive_fx.gd`（preload `res://mods/etn_coop/effects/coop_revive_frames.res`）、`mod_sdk/build_coop_mod.ps1` 自包含校验；导出包日志 `Preload file "res://scenes/effects/coop_revive_frames.res" does not exist`
+- Notes / 说明: 工程目录跑正常、导出包本体 pck 没有新增文件 → fx 脚本编译失败 → 依赖它的 `coop_net`/`coop_menu` 一起失败，表现为「换角色没反应、主机看不到客机子弹」。构建脚本现已拦截 `res://scenes/effects/coop_*` 这类引用。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Coop/Net] `_server_player_selected` 在 battle 中会触发 `_remote_change_scene`，重试会造成场景重载循环
+- Evidence / 证据: `coop_net.gd` 的 mid-run 分支与 `midrun_skip`/`remote_scene_skip`；修复前日志 `client battle start`/`first_round_add` 重复、fps 3–12
+- Notes / 说明: 选人/换人重试每发一次就让客机重载一次场景，玩家被反复重建，表现为「换角色无效、子弹全丢」；host 侧按 `scene_ready_peers`/`_midrun_scene_sent` 幂等，client 侧按 ready/loading 幂等。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Perf/Visual] 全局存活视觉计数必须按 instance_id 去重，池化复用会虚高并卡死配额
+- Evidence / 证据: `coop_visual_sync.gd` 的 `_live_map`/`_register_live`/`sweep_idle_visuals`；修复前主机 diag `vcap` 51→263 单调上涨
+- Notes / 说明: 旧实现每次生成都 append weakref，同一池化节点复用多次被重复计数 → 永久顶满 240，子弹被拒（主机只偶尔看到客机子弹），`_live_count()` 还是 O(n²) 卡顿源。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Coop/Net] 单次可靠 RPC 不等于可靠送达：关键交互要走 ack + 重试
+- Evidence / 证据: `coop_net.gd` 的 `_req_send/_req_tick/_req_ack`、`_change_ack`/`_select_ready_ack`/`_selection_ack(token)`；`req_ack/req_fail/req_timeout` trail
+- Notes / 说明: 未握手/通道拥塞时 `rpc_id` 会静默丢失；选人/就绪/换人曾因此「点了没反应」。统一为 pending + 500ms 重发 + 8s 超时 + 紧急窗口让路（`buff/coin/char/visual/follow` 让路，`hit` 不丢）。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Coop/Net] buff 合并必须保留「施加次数/层数」语义；dropable=false 只记账会无限增长
+- Evidence / 证据: `coop_net.gd` 的 `_pending_buffs.count` 与 host 循环 `apply_buff`；`scenes/manager/buff_manager_base.gd:127` 每次施加 `layer += 1`；曾出现 `buff_tx` 1835 KB/s
+- Notes / 说明: 0.2.8 首版按目标去重导致标记/易伤丢层；不设上限的中继 buff 曾把中继单条 TCP 塞满（连换角色与子弹一起被堵）。合并要带次数、要有队列上限与过期、要能在满层时停发。
+- Source / 来源: test
+- Date / 日期: 2026-11-26
+
+### [Perf/Nav] 普通壁垒建成后的首个拓扑尖峰主要来自全图墙距计算
+- Follow-up / 后续（2026-11-27，来源：test）：单独计时建墙调用，旧版六个独立进程中模板解析占 11.49–11.86 ms，墙层写入连同信号占 0.35–0.38 ms。批量请求场景资源、按路径排序取回后，模板解析降至 7.19–9.21 ms，建墙调用中位数由 20.99 ms 降至 17.96 ms。配置为 Godot 4.7 Windows headless、限 60 FPS、24 个敌人、单目标和四目标各三次。另用两个种子、六张指定模板及按权重抽取共 14 组，同一物理帧内对照旧实现，墙格顺序、贴图变体与玩家四邻接可达格均相同。复测入口为本地 `tests/barricade_frame_probe.tscn` 的 `--profile-build` 与 `--verify-build`。
+- Follow-up / 后续（2026-11-27，来源：test）：优化墙距后，四目标首次建场原为同帧 3 张、隔 108 个物理帧再补 1 张。把队列挂在 `EnemyAI.ensure_solved()` 仍受调用方约 10Hz 的频率限制。改由 `SceneTree.physics_frame` 推进，并在槽位轮转前登记全部缺场组后，24 敌、4 目标、限 60 FPS 三轮均为本地优先、连续 4 个物理帧各建 1 张。建墙至全员就绪从 167–168 个物理帧缩至 26–27 帧；墙存活阶段最长主循环间隔从 30.2–31.5 ms 降到 25.2–27.1 ms，最长帧落在建墙后的首个采样帧。证据：`tests/barricade_frame_probe.gd` 的 `first_target_field` 与 `reb_step`。
+- Follow-up / 后续（2026-11-27，来源：test）：改用最近墙角距离上界、包围盒剔除与分块候选复用后，沿用下述探针和配置，单/四目标各三轮，墙距 7.52–8.98 ms，全拓扑 12.62–14.02 ms。单目标最长主循环帧间隔 24.66–26.04 ms，落在建墙调用后的第一个采样帧；四目标 30.17–31.46 ms，三轮都与同帧首次构建三张目标场重合。八种布局各 729 格逐格对照原算法，距离零误差、最近墙格完全一致。浮点相对坐标改写可能改变近等距墙的胜出顺序，不能用容差放过墙格 ID 差异。
+- Evidence / 证据: `tests/barricade_frame_probe.tscn`（本地探针），`scenes/field_mods/terrain_field_effect.gd:77`、`:93`，`script/enemy_nav_field.gd:350`、`:423`、`:431`。Godot 4.7 + Rapier2D，headless 限 60 FPS，24 个 sweeper，单目标及四目标离线分组各三次。正常帧间隔中位数约 16.7 ms；建墙调用 22.0–26.1 ms，建成后最长主循环帧间隔 64.7–70.5 ms，首次拓扑构建 62.1–67.4 ms。四组目标场随后按同一帧 3 个、另帧 1 个重建。另两次按代码段取时，墙距分别为 58.26/63.63 ms、57.23/62.43 ms（墙距/拓扑总耗时）。
+- Notes / 说明: 此处通过实际 `BarricadeEffect.start()/stop()` 和常规 AI 调度观测，目标使用节点桩，四目标各分配 6 敌。普通建立/撤除各触发一次失效；撤墙后目标场重建为 0，仍可观察到无墙拓扑再次构建。`topology_profile["clear"]` 对应 `_rebuild_wall_clearance()`，计时边界见 `_build_topology()`。后续优化需同时校验距离与最近墙格，局部墙过滤会读取两者。
+- Source / 来源: test
+- Date / 日期: 2026-11-27
+
+### [Combat/Bullet] RayCast2D 的碰撞结果是上一物理帧缓存：命中对象被释放时 `is_colliding()` 仍为 true、`get_collider()` 为 null
+- Evidence / 证据: `script/player_bullet.gd:213-217`（判空守卫）、`scenes/bullet/normal_bullet.gd:156-160`、`scenes/field_mods/terrain_field_effect.gd:85-90`（`on_stop` 对 overlay `queue_free()`）；本文件 `:3761`（独立 TileMapLayer 的物理 body instance id 即 layer 自身）
+- Notes / 说明: RayCast2D 是子弹子节点，父节点 `_physics_process` 先于子节点的 internal 物理更新执行，因此读到的是上一物理帧结果。壁垒每轮 `on_stop` 会释放 `ObstacleWall`（`BulletWall` 组 TileMapLayer），下一物理帧射线缓存仍报碰撞、但 collider 的 ObjectID 已失效 → `get_collider()` 返回 null；未判空直接 `is_in_group` 就是 `Attempt to call function 'is_in_group' in base 'null instance'`，编辑器调试器会把游戏停在 break。`is_colliding()` 为 true 后访问 collider 必须 `collider != null and is_instance_valid(collider)`，无效视为本帧无墙。同类只读 `get_collision_point()/get_collision_normal()` 的分支（`laser_bullet`/`sniper_bullet`/`player_laser_beam`）不会 null 崩，但可能有一帧旧端点。无头复现见 `tests/_bullet_guard_checks.gd`（本地临时，不入库）：命中后 `free()` 墙，缓存 `true/null`，恢复旧写法即报同一行错误。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-27
+
+### [Bullet/Prop] 子弹 `on_damage_dealt` 的 victim 可能是 SceneProp 根节点（没有 `stats`/`enemy_buff_manager`）
+- Evidence / 证据: `script/props/prop_health.gd:24-31`（`i.call(owner, 0)`，owner 为场景根）、`scenes/props/oil_barrel.tscn`（`PropStats` 是子节点，`penetrate_resis=999`）、`script/player_bullet.gd:104-108`、`scenes/bullet/normal_bullet.gd:133-138`、`scenes/bullet/megu_bullet.gd:35-48`
+- Notes / 说明: 可破坏道具走 `PropHurtBox` → `PropHealth._on_hit_received` 回调，传入的 victim 是 `SceneProp` 根；根节点只有 `prop_id/faction/is_idle`，`stats` 在 `PropStats` 子节点上、`enemy_buff_manager` 根本不存在。原先直接 `victim.stats.penetrate_resis` / `victim.enemy_buff_manager.apply_buff(...)`，用玩家或召唤物子弹打油桶会报 `Invalid access to property or key 'stats'`。修法：`victim.get("stats")` 为空且属于 `SceneProp` 时回退 `get_node_or_null("PropStats")`（取不到按 0），`enemy_buff_manager` 判空后跳过 buff。新增可破坏道具时记得挂 `PropStats` 子节点，否则子弹/召唤物命中会走「无穿透抗性」分支。
+- Source / 来源: code + test
+- Date / 日期: 2026-11-27
+
+### [Mod/UI] `Window.files_dropped` 只在桌面原生主窗口回调，且没有 drag-enter 事件
+- Evidence / 证据: `ui/option.gd` 的 `_ready`（`OS.has_feature("pc") and DisplayServer.get_name() != "headless"` 才连接）、`_on_files_dropped`；`script/mod_option.gd` 的 `handle_files_dropped`
+- Notes / 说明: 系统文件拖放只在桌面平台由原生窗口抛信号（移动端/Web 不会回调），不能作为移动端导入入口。Godot 没有「文件悬停在窗口上」的事件，只有 drop 那一刻才拿到路径，做不了拖拽悬停高亮，只能在落点后给结果。Windows 下以管理员权限运行、而拖拽源是普通权限程序时，UIPI 会让系统直接不投递拖放事件——属系统限制，代码无需兜底。
+- Source / 来源: code
+- Date / 日期: 2026-11-27
+
+### [Mod/UI] 关闭 option 不会对当前页调 `menu_hide()`，子页 `shown` 不能代表「玩家正看着这一页」
+- Evidence / 证据: `ui/option.gd` 的 `out_option_selected`（只 `button_close()` + 播 `option_out`，未对当前页 `menu_hide()`）、`ui/option.gd` 的 `menu_button_press`（新增 `_active_page`）
+- Notes / 说明: `OptionMenu.shown` 只在页签切换时更新；直接读 `mod_option.shown` 会把「关掉面板之后」仍当成可见。判断某页是否真的对玩家可见要用宿主容器状态（本实现用 `option.gd` 的 `on_option` + `_active_page`，关闭时清空）。同理，系统事件（文件拖放）的接收器应放在宿主 `option.gd`，再按页转发，而不是让页自己判断可见性。
+- Source / 来源: code
+- Date / 日期: 2026-11-27
+
+### [Localization] `tr()` 缺键时返回键名，直接 `%` 格式化会抛 String formatting error
+- Evidence / 证据: `script/mod_option.gd` 的 `_tr_format`（先判 `%` 再格式化）；新键未 reimport 时 `tr("mod_drop_importing") % 1` 实测报 `not all arguments converted during string formatting`（`core/variant/variant_op.h`）
+- Notes / 说明: `ETN_*localization.csv` 追加新键后必须 reimport 才进 `.translation`；在那之前（或某 locale 缺该键）`tr()` 原样返回键名，没有 `%d/%s` 占位符，格式化直接运行时错误。带占位符的新键要么先 reimport，要么走「含 `%` 才格式化」的守卫。
+- Source / 来源: test
+- Date / 日期: 2026-11-27
+
+### [GDScript] `static var` 会让脚本类在退出时无法释放，连带 `preload` 资源计入退出期 RID/资源泄漏
+- Evidence / 证据: `script/mod_option.gd` 的 `_last_drop_sig`/`_last_drop_msec`（初版为 `static var`）；`python tests/run_ui_ux_checks.py --settings-only`：static 版稳定报 `2 RID material + 1 shader + 13 texture leaked at exit` 且 `80 resources still in use`（runner 判失败），改成普通成员变量后恢复 `UI_UX_RESULT checks=23 failures=0`、exit 0。禁用新增 UI 节点、或换回 HEAD 版 `ui/option.gd` 都仍复现，故与节点/构建无关。
+- Notes / 说明: GDScript 静态变量存在脚本级静态存储里，脚本类因此保持引用、退出时未被释放；它持有的 `preload` 常量（字体、场景等）随之仍 in use，headless dummy renderer 把它们记成 RID 泄漏。排查退出期泄漏可先用「静态变量 → 普通成员变量」二分；确实需要跨实例共享时，用 autoload 上的字段而不是 `static var`。
+- Source / 来源: test
+- Date / 日期: 2026-11-27
+
+### [Equip] 「溢出/额外伤害」类道具必须自己防递归：puzzle_cube 的转移曾与 hare_mark 复利叠加
+- Evidence / 证据: `scenes/update_item/puzzle_cube.gd`（加固前 `dead_overflow_damage` + `overflow_count_add`）、`script/health_component.gd:161-164`（对**任何**伤害、含 `TRUE_DAMAGE` 都发 `enemy_over_kill_damage`）、`script/health_component.gd:256-271,290-298`（真伤跳过 `global_hurt_damage` 与 `damage_modifier`，但**仍吃** `_apply_type_vulnerability`）、`script/EnemyStats.gd:64,180-198`（`equip_hurt_damage_mult`）、`resources/buff/enemy_buff/hare_mark.tres:11`（全仓唯一写 `equip_hurt_damage_mult` 的地方）、`scenes/update_item/black_ninpero.gd:31-35` + `resources/buff/enemy_buff/vuln_buff_2.tres:11`（black_ninpero 只认 `BULLET_DAMAGE`，写的是 `global_hurt_damage_mult`）。
+- Notes / 说明: **现象**（user）：Hare 持有 `puzzle_cube` + `black_ninpero` 时转移伤害异常叠加。**根因是自反馈，不是两件道具耦合**：转移伤害（`true_hit` = `EQUIP_DAMAGE` + `TRUE_DAMAGE`）击杀目标会再次触发 `enemy_over_kill_damage`，被原样记成下一次转移 → 10Hz 无限接力；真伤虽跳过全局易伤，却在按类型易伤口仍乘 `equip_hurt_damage_mult`（Hare 标记 +20/30/50/80%），于是每跳 `round(溢出×1.8) − 目标残余血`，**几何增长**（探针实测 50→89→159→285），越过 2^53 后 `int(round(float))` 精度丢失/反号（表现为负数伤害、敌人反而回满血）。`black_ninpero` **不在乘区链上**：`global_hurt_damage_mult` 对真伤无效，其 `add_buff` 又只对 `BULLET_DAMAGE` 生效；它只是把子弹溢出基数抬高（探针对照 A1 全局易伤 / A2 装备易伤 / A3 两者同时 = 50/90/90，有全局易伤时转移不变大）。**通用教训**：凡「监听受击/溢出信号 + 再自己发一次伤害」的道具，发出时都要带 `GameTags.EXTRA_DAMAGE`（统一走 autoload `ExtraDamage.request()`），并在自己的入口按该 flag return；否则一个 10Hz 定时器就能把闭环变成指数放大器。另外这类转移伤害仍会广播 `enemy_damage_taken` 给全部订阅者（无类型过滤的如 `winnipesaukee_stone` 会多射一发石头弹、`ginseng_doll` 会把它算进吸血），排查二次行为时别只盯发起道具。修法要点：自筛目标（跳过 `is_idle` / `hp<=0` 未回池尸体 / `is_invincible` / 无 `health_component` / 非敌方）、消费即清 `overflow_count`、记录时 `clampi(…, transfer_cap)` 兜底数值边界。
+- Source / 来源: code | test
+- Date / 日期: 2026-11-27
+
+### [Gameplay] Hare 无人机伤害 = (独立基础 + 子弹基础伤害) × 子弹伤害乘区
+- Evidence / 证据: `scenes/player/hare/hare_drone.gd`（`DRONE_BASE_DAMAGE`、`_pre_bullet` 的 `bullet_base`/`bullet_mult`/`base_dmg`/`dmg`，删除 `DRONE_BULLET_DAMAGE_RATIO`）、`script/PlayerData.gd:79,138,139,395`（`base_bullet_damage`/`bullet_damage_add`/`bullet_damage_mult` 与 `bullet_damage` 的合成式）、对照先例 `scenes/update_item/shiroko_drone_icon_2.gd:101`（同样只乘 `PlayerData.bullet_damage_mult`）。
+- Notes / 说明: 旧口径（2026-11-14 起）是 `DRONE_BASE_DAMAGE[T] + stats.bullet_damage × 0.3`，`bullet_damage_mult` 基本无效；现改为 **基础值 = `DRONE_BASE_DAMAGE[T] + max(1, PlayerData.base_bullet_damage + PlayerData.bullet_damage_add)`（乘区前），再整段乘 `PlayerData.bullet_damage_mult`**，其余 `stats.global_damage × (暴击?critical_damage) × _current_ratio() × equip` 不变。要点：① 加算项必须取**乘区前**的子弹基础值，不能拿已含乘区的 `stats.bullet_damage`，否则与乘区重复计算；② 不要再乘 `PlayerData.ability_mult`——它已经通过 `stats.global_damage`/`stats.equip_damage` 各生效一次，再乘会三重计算；③ `bullet_damage_mult` 允许 <1（`s_bullet`/`AP_bullet` 等减益），用 `maxf(0, …)` 兜底、最终 `maxi(1, round())` 不会出现 0/负伤害。实测（T0、RELEASE、`global=1`、`equip=1`、`base_bullet_damage=3`）：基线 `24+3 → 17`（旧口径 16）；`mult 2 → 35`（旧口径 17）；`add 17 → 28`；必暴 `→ 26`；`mult 0.5 → 9`。探针 `tests/_hare_drone_damage_probe.tscn`（本地，不入库）修复后 `failures=0`，临时回退旧公式跑同一探针为 `failures=6`（16/17/19/24/16）。
+- Source / 来源: user | test
+- Date / 日期: 2026-11-27
+
+### [Combat] 感电链的全局上限只该限视觉，不能限伤害；同帧多条链必须靠帧号去重
+- Evidence / 证据: `script/shock_chain.gd`（`tick` 的 `Engine.get_process_frames()` 帧标记 + `_build_path`/`_candidate_pool` 的 `frame` 参数与 `entry["chain_frame"]` 去重、`_spawn_arc` 仍走 `PoolManager.fx_allowed(FX_CATEGORY, 80)`）；`scenes/manager/enemy_buff_manager.gd`（`_tick_shock_dot` → `ShockChain.tick`、`reset_shock_cd`、`interval_ticks_for` 4~12 tick）；`scenes/manager/PoolManager.gd:62,113,393`（`FX_BASE_MS` shock_chain 80ms、电弧池上限 12、`fx_allowed`）；`scenes/player/chihiro/chihiro_drone_shock.gd`、`resources/buff/components/player_shock_component.gd`（`ShockCarrier` 也当链头）；本地探针 `tests/_shock_many_probe.tscn`（不入库）。
+- Notes / 说明: **现象**（user）：场上敌人全部感电时，闪电链只有一小部分敌人触发。**根因**：旧实现有全局门 `GLOBAL_GAP_MS=90` + `_last_chain_ms`，而所有敌人的 buff tick 都在同一个 10Hz tick 帧内、`Time.get_ticks_msec()` 相同 ⇒ 实际等价「**每 tick 全局只出 1 条链**」（≤10 条/s），与在场感电数无关；而每个条目的期望频率是每 `interval_ticks_for(层)` 出一次（`shock_layer` 默认 5 → 4 tick），所以场上只要有 ≥5 个 5 层感电敌人就已经把供给吃满，人越多越按 1/N 摊薄。该门自感电首发提交就在，不是回归。**修法（用户裁定：上限只限视觉）**：删掉伤害侧全局门，每个到点链头各自出链；**必须**加同帧去重——否则 N 条链 × 6 跳会把同一目标单帧打 6N 次。去重令牌**不能用 `Time.get_ticks_msec()`**：一帧内结算耗时就会跨毫秒（实测 14 条链的 `now` 从 3731 一路涨到 3749，去重全部失效，24 个目标被打 84 次），要用 `Engine.get_process_frames()`（同 tick 的管理器在同一 process 帧内同步执行，跨 tick 至少 100ms）。视觉仍由 `fx_allowed("shock_chain", 80ms)` + 电弧池 12 限制（同一帧只有第一条链出图）。实测（24 个沙袋、5 层、射程内密排）：改前每 tick 恒 `chains=1 / hits=6 / distinct=6`，12 tick 内每人最少 0 次；改后每 4 tick 一次爆发 `chains=4 / hits=24 / distinct=24`、电弧并发仍为 1、每人最少 3 次。**代价**：爆发帧结算耗时 +3.5ms（24 目标，headless）/ 线性涨（60 目标约 10ms），且 `on_shock_chain` RPC 数量随之上升。**联机核对（2026-11-27，无需改协议/Mod）**：链由 host 权威逐条发可靠 RPC（`coop_net.gd:3146-3164`），客机 `replay_remote` 逐条回放绝对值 `vuln_stacks` + 本机玩家/召唤物 2% + 电弧；客机三处 `_is_remote_mirror`/`is_lan_session`/`_lan` gate 保证不本地建链，同帧去重又在 host 侧完成 ⇒ 客机每帧对同一目标最多回放 1 次，与旧行为语义一致；电弧两端各受 `fx_allowed(80ms)`。包量：24 目标≈1 条/tick（爆发 4 条/帧）、60 目标≈2.5 条/tick（爆发 10 条/帧），单条 100–180B ⇒ 1.5–4KB/s；要压包再升协议 v13→v14 合并成每帧一条批量 RPC。
+- Source / 来源: user | test
+- Date / 日期: 2026-11-27
+
+### [Perf] 感电「施加风暴」：联动 handler 必须先在入口判重施冷却，缓存管理器/玩家解析
+- Evidence / 证据: 用户 Profiler 截图（帧 62677，Chihiro + 大量感电敌人、无壁垒，单帧）：`BuffManagerBase.apply_buff` **887 次 / 10.46ms**、`BuffRouter.apply_buff` 444/2.07ms、`BuffRouter.resolve_manager` 444/4.91ms、`stun_grenades._on_enemy_shock_applied` 442/2.00ms、`ShockEquipItem.apply_shock` 170/1.28ms；对照 `ShockChain.tick` 仅 0.09ms/75、`shock_chain_hit` 0.07/30（**链结算不是主因**）。代码：`scenes/update_item/stun_grenades.gd`、`scenes/manager/buff_manager_base.gd`（`is_reapply_blocked`）、`script/buff_router.gd`（`resolve_manager` 的 `MGR_CACHE_META`）、`script/player_ref.gd`（`resolve_cached`）、`scenes/manager/enemy_buff_manager.gd:_ensure_player`；本地探针 `tests/_stun_gate_probe.tscn`（不入库）。
+- Notes / 说明: **现象**（user）：场景内大量感电敌人时周期性峰值卡顿。**根因**：每次感电施加都会 `emit_enemy_shock_applied` → 震撼弹 handler 无条件 `BuffRouter.apply_buff(stun)`；而 `resources/buff/stun.tres` 的 `reapply_cooldown=1.5` 让这些施加**全部在 `apply_buff` 深处被拒**（不改状态），但路由/`resolve_manager`/hook 的开销照付——单帧 887 次 `apply_buff` 里约 **444 次是纯浪费**，是脚本耗时（55.5ms）里最大的一块。**修法**：① `BuffManagerBase.is_reapply_blocked(buff)`（只读 `_reapply_last`，与 `apply_buff` 内判定同源、不记账）让联动 handler 在入口 return；② `BuffRouter.resolve_manager` 把 manager 缓存在 target meta（`manager.body == target` 校验，池化/重建自动失效）；③ `PlayerRef.resolve_cached()` 按 `Engine.get_process_frames()` 缓存玩家解析（`enemy_buff_manager._ensure_player` 改用它）。**注意**：`get_meta(name, null)` 在 meta 不存在时会直接报错（Godot 4.7 把 `p_default == Variant()` 视同未给默认值），必须先 `has_meta` 再 `get_meta`。**通用教训**：① 监听「已施加/已受伤」这类高频事件、并在里面再加 buff/伤害的 handler，入口先判「本次会不会被拒绝」（冷却/满层/免疫），否则单帧几百次的纯浪费路由会把帧时间放大；② `apply_buff` 这类胖函数里的每个早退条件都值得暴露成只读查询给上游；③ 不要给 `ExtensionHooks` 一层做「空钩子缓存」——mod 用直接字段赋值注入，缓存无法可靠失效，宁可为它保留 2–7ms。**验证**：`tests/_stun_gate_probe.tscn` 21 项全过（冷却内两次感电进入 stun apply 的次数 = 1，修复前为 3；眩晕层数/计时不被冷却内施加改动；冷却解除后重新眩晕 `now_time=0`；`resolve_manager`/`resolve_cached` 正确性）；`tests/_shock_many_probe`、`tests/shock_chain_probe`、`tests/chihiro_full_probe` 仍 `failures=0`。**未做**：按层合并 `apply_buff`（收益 ≈1.5–3ms/帧，但要 mod 携带层数 ⇒ 协议 v13→v14 + 两份副本 + pck 重打，暂缓）。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-11-27
+
+### [Perf] 感电施加减半后剩下的脚本热点：链候选表按帧缓存、传导目标不全排序、武器中断缓存
+- Evidence / 证据: 用户 Profiler 全量截图（60.10ms 帧；Chihiro + **105 只 sweeper** + 大量感电；A+C 已生效）：`Script Functions 18.86ms`、`Process 55.18 - Script 18.86 ≈ 36.3ms` 在脚本外；脚本侧 `apply_buff 2.79/188`、`_take_damage_internal 1.75/47`、`intercept 1.46/219`、`ShockChain._candidate_pool 0.57/7`（81µs/条）、`ShockChain._nearest_shocked 0.72/35`、`Targeting.enemies_sorted_by_distance 1.10/6`（**183µs/次**）、`Enemy._interrupt_weapons 0.95/36`（26µs/次）、`Sweeper.time_count 1.79/61`、`_zigzag/_bowed/_rebuild`（电弧绘制）≈0.7ms。代码：`script/shock_chain.gd`（`_pool_frame`/`_pool_base`/`_filter_pool`/`_build_pool_base`）、`scenes/update_item/weird_wire.gd`（半径内最近 N，插入法）、`script/entity_ENEMY.gd`（`_weapon_nodes`/`_cache_weapon_nodes`，`active_state` 失效重建）。
+- Notes / 说明: ① **感电链的候选表不能每条链重建**：伤害不设上限后同 tick 可能有 7+ 条链，每条都重建 105 敌的候选表（`_entry_of`+字典+过滤）≈81µs；改为按 `Engine.get_process_frames()` 缓存基础池、链之间只做 O(1) 过滤（`chain_frame` / `entry.stop` / `layer<=0` / `is_idle` / `head`），语义不变（候选资格只取决于条目状态，本帧只被 reset/加易伤，不改资格）。② **传导类道具不要对全表排序**：`weird_wire` 死亡时只要半径 200 内最近 1+件数 个目标，却调用 `Targeting.enemies_sorted_by_distance`（105 敌整表排序 183µs/次，6 次/帧=1.1ms）；改成「先按半径收集候选，再每轮取最近的一个尝试施加」O(N·k) 且无排序，**保留原语义**：最近者打满层就顺延到下一个，直到成功 N 个。**不要用 `Targeting.nearest_enemies` 替代**：它在距离并列时会回退到 `enemies_sorted_by_distance`（网格排布的敌人很容易并列），等于没优化。③ **`_interrupt_weapons` 的 `find_children` 全子树遍历要缓存**：眩晕/回池高频调用（26µs/次 × 36 次/帧）；缓存「实现 `stop_firing`/`stop_shoot` 的后代」，`active_state()` 清空重建 + 直接子节点数变化时重建（游戏内这些武器都是场景静态子节点，动态挂载的只有编辑器预览/测试）。④ **Godot Profiler 的「时间」列是选中帧的自身耗时**，各值能直接相加对上 `Script Functions`，可以逐项判断；但面板要拉大才能看到被截断的尾部（本轮 ~6ms 在折叠区）。⑤ **脚本外仍占大头（≈36ms）**：Profile 树只有 Script/Physics/Audio，渲染分类未勾选时看不到；在 105 敌 + 650 Label + 450 Panel 场景里，渲染/画布/头顶 UI 是首要嫌疑，下一轮用逐帧 `Performance` 采样把尖峰帧的 draws/objects 与 `TIME_PROCESS` 对齐再定位。**SUPERSEDED（2026-11-27，同日）**：⑤ 的「渲染/画布/头顶 UI 是首要嫌疑」已被尖峰快照证伪——尖峰帧的 draws/objs/敌人数比平静帧更低（见下一条），优先怀疑一次性开销。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-11-27
+
+### [Perf] 尖峰帧的 draws/objs 反而更低 ⇒ 先怀疑一次性开销，不要先怀疑渲染量
+- Evidence / 证据: `script/DebugPerformanceMonitor.gd`（F3 尖峰快照 `sp` 行 + `user://logs/perf_spikes.log`）；实测（ROUND 12，test_room，132 敌/211 弹）：平静帧 `draws 1878 / objs 6493 / E 132 / res 4096`，而最近三次尖峰 `sp1 40.8ms draws 1369 objs 4667 E 98`、`sp2 33.3ms 1331/4840/130`、`sp3 32.0ms 1508/5183/133` —— **尖峰帧的绘制量与敌人数都比平静帧更低**；同一会话 `res` 持续小涨（4096→4109）。对照 Profiler 帧（60.10ms：Physics 4.9 + Process 55.2，Script 仅 18.86 ⇒ 约 36ms 在脚本外）。
+- Notes / 说明: **判据**：帧时间尖峰但 `draws/objs/enemies` 不升，说明不是「屏幕上的东西太多」，而是**引擎 C++ 侧的一次性开销**（首次着色器编译、字形按需栅格化、资源加载/纹理上传、音频首次播放、GC 等）——这类开销不进 GDScript 计时，也不体现在 draw call 上，所以 Profiler 里表现为「Script 只占一小半，剩下全在 Process」。**排查顺序**：先用 F3 的 `sp` 行比「尖峰帧 vs 平静帧」的 `d/o`；若尖峰帧不更高，直接看快照里的 `res(d=+N)`/`vm`（加载/上传）、`p2d`（物理）、`cas/coin/ftxt`（生成爆发），不要再先削头顶 UI/拖尾。**`eng proc/phys` 不可信**：`Performance.TIME_PROCESS` 实测会给出大于帧时间的读数（16.7ms 帧显示 28.6ms），行尾带 `(!)` 时只能看相对变化；脚本归属仍以 Profiler 帧时间树为准。**工具**：F3 条是 `project.godot` 的 **autoload**（全局唯一，不要再挂进场景，否则第二份实例会把采样与日志翻倍；`_ready` 有单实例保护兜底），`delta>=25ms` 自动抓快照（两行：d/o/E/B/res(d)/vm/p2d + cas/coin/ftxt/pbul/pool/proc/phys）并写 `user://logs/perf_spikes.log`（行首 `f=<帧号> t=<unix 秒>`），不必正好截图到尖峰帧；**敌人头顶 UI 开关放在控制台菜单**（`Panel/VBox/Actions/Debug/HideOverheadUI` → autoload `set_overhead_hidden()`）做 A/B，切换会写分段标记——不再用热键，因为 F2 是 `cheat_menu` 的绑定键（dev_mode 下菜单会 `set_input_as_handled` 吞掉热键，非 dev_mode 又会误触发）。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-11-27
+
+### [Tools] F3 性能条是 autoload：重复挂载会让采样/日志翻倍；`TIME_PROCESS` 是约 1s 滚动平均
+- Evidence / 证据: `project.godot` 的 `[autoload]` 里本来就有 `DebugPerformanceMonitor="*res://ui/debug_performance_monitor.tscn"`（已提交）；我一度又把它挂进 `main.tscn`/`test_room.tscn`，结果 `perf_spikes.log` 里 213 行≈106 帧、**105 组相邻同时间戳对**（两条 `pool` 差 1）。删掉场景挂载 + `_ready` 加 `static _instance_count` 守卫后，探针断言 `autoload 实例存在`、`重复实例已自我销毁` 全部通过（40 项 `failures=0`）。
+- Notes / 说明: ① **先查 autoload**：写/用调试叠层前先看 `project.godot [autoload]`，别重复挂载；叠层统一由 autoload 提供，场景里不要再放。② **static 计数器守卫**也只能兜底（autoload 先 `_ready`，后挂的实例 `queue_free`）。③ **`Performance.TIME_PROCESS` 不是瞬时值**：实测战斗帧 `dt=32.5ms` 时它报 33.9/37.4ms（104~115%），平静帧 `dt=16.7ms` 时报 28.6ms ⇒ 它是约 1 秒的滚动平均（和 `TIME_FPS` 一样每秒才更新），所以只能看趋势、不能当瞬时耗时用。④ 日志统计要注意 1 秒粒度的时间戳会把同一秒的多次快照合并，按「行首 `f=<帧号>`」去重才准。
+- Source / 来源: code | test
+- Date / 日期: 2026-11-27
+
+### [Perf] 敌人头顶 BuffCard 是 100+ 敌人时的隐性大头：60Hz 刷新 + 动画帧触发布局 + 离屏照画
+- Evidence / 证据: 用户 A/B（控制台 `HideOverheadUI`）：关闭头顶 UI 后体感明显变顺；`perf_spikes.log` 两段对照（开 UI 120 尖峰/219s，平均 dt 37.2ms、最大 150ms；关闭 34 尖峰/62s，平均 dt 31.4ms、最大 78.2ms，敌人数 170 vs 133 有混杂）。代码：`ui/BuffCard.gd`（原 `_physics_process` 每物理帧刷图标/层数）、`script/entity_ENEMY.gd`（`sprite_2d.frame_changed` 直连 `_queue_overhead_layout` → deferred `get_combined_minimum_size()`）、`scenes/manager/buff_manager_base.gd:_sync_card_layer`。**验收（2026-11-27，优化后、UI 正常显示）**：同场景一回合 133s 内只记录 **8 个尖峰帧（0.06/s）**，其中 5 个在加载/开局（`res` 增量 1567/664、`E=0~4`），**战斗阶段仅 3 个**（dt 65.7 / 33.3 / 49.9ms，E=105 / 119 / 39），对比优化前战斗 0.55/s、最大 150ms ⇒ 战斗尖峰频率约降到 1/10。
+- Notes / 说明: ① **卡片不要用 `_physics_process`**：160 敌 × 1~3 卡 × 60Hz 是纯 canvas 开销；改为 `GameEvents.global_time_count`（10Hz）驱动 `set_value()`，且图标进度 1/128 内、文字相等时都不写。② **动画帧不能直接触发 deferred 布局**：`frame_changed` 每帧发，`get_combined_minimum_size()` 是递归的；改为置脏 `_overhead_dirty`，10Hz 在 `_process` 节流里统一 flush。③ **离屏不画也不排**：10Hz 用主相机中心 + `viewport.size/2/zoom × 1.5` 判在屏内，屏外 `overhead_margin.visible = false` 并跳过布局。④ **全局开关与裁剪要分层**：`Enemy.overhead_ui_globally_hidden`（static，性能条 API 写）+ 每敌 `_overhead_on_screen`，最终 `visible = 两者与`；否则控制台开关和裁剪会互相覆盖 `visible`。⑤ **`_process` 而不是 `time_count`**：`sandbag` 等敌人重写了 `time_count` 且不调 `super`，挂在 `time_count` 上的维护逻辑会漏。⑥ **懒初始化**：`_setup_overhead_display()` 只在 `Enemy._ready` 里调用，而 `sandbag._ready` 没调 `super._ready()` ⇒ `overhead_margin` 永远是 null；在裁剪/可见性/布局函数入口加 `_ensure_overhead_setup()` 兜底（`_setup_overhead_display` 自身幂等）。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-11-27
+
+### [Godot] `SceneTree.create_timer` 默认 `process_always = true`：暂停时倒计时照走（Boss 乱入在暂停页也计时）
+- Evidence / 证据: `scenes/manager/enemy_manager.gd:276`（修前 `await get_tree().create_timer(delay, true, false, true).timeout`）；签名 `create_timer(time_sec, process_always = true, process_in_physics = false, ignore_time_scale = false)`；暂停页 `ui/pause_screen.gd:48` 设 `get_tree().paused = visible`；`resources/level/level.gd:28-29` 乱入延迟 10~25s。探针 `tests/_boss_intrusion_pause_probe.tscn`（本地）：暂停期间默认 timer 会触发、`create_timer(0.2,false,false,false)` 不触发，恢复后继续触发。
+- Notes / 说明: **现象**（user）：TM 在暂停页停留十几秒，听到突袭入场音效；恢复后 Boss 已经入场，而回合才刚开始不到 5 秒。**根因**：乱入延迟用 `create_timer(delay, true, …)`，`process_always=true` ⇒ 暂停期间照走；`ignore_time_scale=true` 还让它无视 `Engine.time_scale`。取消逻辑（`_intrusion_generation`）与回合校验（`PlayerData.now_round`）都在，纯粹是计时器没暂停感知。**修法**：`create_timer(delay, false, false, false)`（暂停冻结、恢复继续、跟随 time_scale；暂停期间 `GameEvents._apply_time_scale()` 本就把 time_scale 压回 1，所以暂停行为不受影响）。**通用教训**：Godot 4 的 `create_timer` 第二个参数默认就是 `true`，**所有玩法倒计时/延迟必须显式写 `false`**；`true` 只留给「暂停也要走」的演出/看门狗。同类审计（本轮未改，属故意常走）：`script/boss_cinematic.gd`、`script/boss_round_controller.gd`、`script/boss_enemy.gd:191`、`goliath.gd`/`erosion_tower_group.gd` 的撤退演出、`scenes/manager/round_manager.gd`。
+- Source / 来源: user | code | test
+- Date / 日期: 2026-11-27
+
+### [Perf] 别按「调用次数」猜成本：激光每帧 10 次物理查询只 0.043ms/帧，弹幕倒序遍历 0.17µs/次
+- Evidence / 证据: 本地探针 `tests/_hotpath_probe.tscn`（不入库，2026-11-27）：**A. 追踪激光** `player_laser_beam._overlapping_areas()` 用真实 beam 场景（10 段）+ 20 个敌人，120 次调用（=1200 次 `intersect_shape`）总耗时 5125µs ⇒ **42.7µs/次调用、60fps 下约 0.043ms/帧**；把敌人挪远（空射、查询照做）41.3µs/次，差别可忽略。**B. 弹幕** `danmaku_emitter._prune_live()` 塞 120 个在飞节点跑 100 次共 **17µs** ⇒ 0.17µs/次。**C. 壁垒** 现有 `tests/barricade_frame_probe.tscn`（24 敌 / 4 目标）：基线 16.67ms，**建墙帧 22.8ms（+6.2ms）**、墙存续期 4 次导航重建帧最大 **21.5ms（+4.9ms）**、其余正常帧 16.64ms（最大 16.9ms）。
+- Notes / 说明: GPT 型清单按「每帧 N 次查询 / 每发一次 O(n) 遍历」判断热点，但**单次成本才是决定因素**：Rapier 的 `intersect_shape` 在 10 段小矩形上约 4.3µs，`_prune_live` 遍历 120 个节点约 0.17µs。结论：**第 2 条（激光命中检测）与第 3 条（弹幕在飞统计）实测都 <0.05ms/帧，不值得改**；原先想的「复用 params + AABB 预筛」「只在接近预算时 prune」都属于收益~0 的改动，不做。**第 1 条（壁垒）是唯一有量级的**（建墙 +6.2ms、拓扑重建 +4.9ms），但都是**每回合一次**、发生在回合开始（无战斗、有演出），玩家基本感知不到；除非以后确实看到开回合卡顿，否则不优化。**第 4 条（感电链候选表）本会话已修**（帧级缓存），剩余 `_nearest_shocked` 线性扫描整条链仅 0.09ms/75 次调用。**通用教训**：优化前先量「单次成本 × 频率」，别被调用次数吓到；量完不达标就明确记录「不做」及理由，避免下一轮重复研究。
+- Source / 来源: code | test
+- Date / 日期: 2026-11-27
+
+### [L10N] ja/ko/ru 本地化的术语、助词与字体坑（2026-12-06）
+- Evidence / 证据: PR #15 合并前核对 5 个 CSV + Gemini 复核 41 条。必修：ja 15 条把「回合」译成 `ウェーブ`（en/ko/ru 均为 Round/라운드/раунд，`button_round` 的 en 也是 Round）；ko 12 条助词错误（`확률가`/`확률와`→`확률이`/`확률과`，`피해이`→`피해가`）；ru `chip_hardened_description` 擅自加主语 `Враги получают щит`（原文是玩家获得护盾）。另有 ja `重複上限`/`重複可`/`付与層数` 与全文 `スタック` 不一致。Galmuri9/11 实测覆盖韩文、西里尔、假名、CJK、越南语；映射 `PIXEL_7→Galmuri9`、`PIXEL_9→Galmuri11` 在 9px 下高度分别约 10/11px，与 Boutique 有 1–2px 行高差，固定高度 Label 需实测。
+- Notes / 说明: ① 术语先对齐 en，再统一各语言：回合=`ラウンド`/`라운드`/`раунд`（不是 `ウェーブ`）；层=`スタック`/`중첩`/`стак`；避免 `重複`/`層数` 混用。② ko 助词按收音：`확률`(ㄹ)→이/과，`피해`(无收音)→가/와，`중첩`(ㅂ)→이/과。③ 翻译时不要凭原文主语补写：`Враги`/`Enemies` 这类添加会反转机制对象。④ 语言下拉的 PopupMenu 必须用 `LocaleFont.get_popup_pixel_font()` 复合字体链，否则 ko/ru 语言名缺字。⑤ `tests/check_localization.py` 的 8 列改动按仓库约定不入库，合并时恢复 main 版；本地验证另存临时版。
+- Source / 来源: code | user
+- Date / 日期: 2026-12-06

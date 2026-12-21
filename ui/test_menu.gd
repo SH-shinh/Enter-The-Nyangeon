@@ -1,4 +1,4 @@
-extends Node
+extends CanvasLayer
 
 
 @export var upgrade_manager: Node
@@ -26,6 +26,7 @@ func _ready():
 	reset_button.mouse_entered.connect(button_sounds)
 	close.mouse_entered.connect(button_sounds)
 	add_card()
+	UIMode.bind_visibility(self)
 
 func open_button():
 	reset_button.mouse_filter = 0
@@ -101,7 +102,7 @@ func _on_reset_pressed() -> void:
 	GameEvents.emit_test_room_button_close()
 	Transition.play_left_start()
 	await Transition.left_end_start
-	if not ExtensionHooks.intercept(ExtensionHooks.local_player_change_gate, [now_player_path, Vector2.ZERO]):
+	if not ExtensionHooks.intercept_named("local_player_change_gate", [now_player_path, Vector2.ZERO]):
 		var player = get_tree().get_first_node_in_group("Player")
 		if player != null:
 			player.queue_free()

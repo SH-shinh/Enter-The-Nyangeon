@@ -6,7 +6,6 @@ extends Node2D
 ## 子类覆写 _on_ready() / _on_skill_active() / _on_skill_end() 实现具体表现。
 
 var as_is_active: bool = false
-var emit_ready: bool = false
 
 func _ready() -> void:
 	GameEvents.round_upgrade.connect(skill_end)
@@ -28,22 +27,27 @@ func network_disable() -> void:
 # 击杀分归属门：只统计"归本机"的击杀（owner_peer=0 单机/本地；联机下等于本机 peer）。
 # 联机时 host 会把客机归属的击杀转回客机本机发此信号，故各端只为自己击杀充能。
 func _on_score_owned(_score: int, owner_peer: int) -> void:
-	if owner_peer != 0 and owner_peer != multiplayer.get_unique_id():
-		return
+	# 无 peer 时不能调 get_unique_id()（引擎会刷 "No multiplayer peer is assigned"）：离线视为本机
+	if owner_peer != 0:
+		if multiplayer == null or multiplayer.multiplayer_peer == null:
+			return
+		if owner_peer != multiplayer.get_unique_id():
+			return
 	cost_count(_score)
 
 func cost_count(_score: int) -> void:
-	if SupportData.now_cost < SupportData.ex_cost:
-		SupportData.now_cost += 1
-	elif not emit_ready:
-		emit_ready = true
-		GameEvents.emit_support_ex_ready()
+	if SupportData.ex_cost <= 0:
+		return
+	SupportData.add_ex_charge(SupportData.get_ex_charge_gain())
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("EX_skill") and SupportData.now_cost >= SupportData.ex_cost:
+	if SupportData.ex_cost > 0 and event.is_action_pressed("EX_skill") \
+			and SupportData.now_cost >= SupportData.ex_cost:
 		skill_active()
 
 func skill_active() -> void:
+	if SupportData.ex_cost <= 0 or SupportData.now_cost < SupportData.ex_cost:
+		return
 	if as_is_active:
 		return
 	as_is_active = true
@@ -54,7 +58,7 @@ func skill_end() -> void:
 	if not as_is_active:
 		return
 	as_is_active = false
-	emit_ready = false
+	SupportData.reset_ex_charge_fraction()
 	SupportData.now_cost = 0
 	_on_skill_end()
 	GameEvents.emit_support_ex_end()

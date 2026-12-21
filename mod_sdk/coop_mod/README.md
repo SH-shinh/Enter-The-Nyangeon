@@ -1,6 +1,248 @@
 # ETN Coop Mod（骨架）
 
-> 当前版本 **0.1.8**（以 `mods/etn_coop/mod.json` 为准）；最低支持本体 **v0.5.1.2-test 及以上**（版本比较忽略 `-test` 等后缀）。自 0.1.8 起 `mod.json` 设 `replace_files:true`，随 mod 覆盖分发两个本体脚本（`ui/round_timer.gd`、`scenes/item/pyroxenes.gd`）——因本体暂不单独发版。
+> 当前发布版本 **0.2.8**（以 `mods/etn_coop/mod.json` 为准），协议 **v13**；最低本体版本声明为 **v0.5.3.1-test**。运行时仍要求本体具备 `enemy_damage_calculating` 前置伤害接口，本体与 Mod 需配套更新；当前不整文件覆盖本体脚本。
+
+## 2026-12-06 0.2.8（连接）：域名 SRV 发现，端口优先、失败回退 SRV
+
+- **地址解析**：玩家只填域名（无端口）时，连接前用 DoH(JSON) 查 `_etn._tcp.<域名>`（wss 用 `_etns._tcp`），按 RFC 2782 选最低优先级、同级加权记录；结果缓存 5 分钟。
+- **端口优先**：`host:port` 先按输入端口直连；建连失败（连接拒绝/超时；不含已连上后 create/join 被拒）且 host 为域名时再查 SRV（绕过缓存），用 SRV 的 host:port 重连。
+- **回退链**：无端口时 SRV 失败 → 回退原地址；有端口时端口失败 + SRV 无记录 → 报错。IP / `localhost` 不查 SRV；SRV 指回刚失败的同一目标不重试。
+- **超时**：端口优先建连 5s，SRV 解析 4s，SRV 后的连接沿用 30s。
+- **DNS**：DoH 端点 aliyun 主 / 360 备；`coop_srv.gd` 用 `HTTPClient` 轮询，不依赖 SceneTree。
+- **wss**：SRV 只负责发现端口，连接仍保留域名做 TLS/SNI（不拆 IP，避免证书校验失败）；既有「域名直连 RST」问题未在本条解决。
+- **版本**：协议、`MOD_VERSION`、`mod.json` 均不变（v13 / 0.2.8）；双端 build 指纹不同仍只警告。
+- **验证**：`etn.nyaneko.org:1`（错误端口）→ SRV → `nyaneko.org:7716` 建房成功；本地 `127.0.0.1:7716` / `localhost:7716` 直连回归通过；IP 失败不查 SRV。
+
+## 2026-11-24 0.2.2：mod 构建不一致警告（版本号提升）
+
+- **版本号**：`MOD_VERSION` 0.2.1 → **0.2.2**（协议仍 v13）；0.2.1 客户端会被拒绝并提示双方版本。
+- **构建指纹**：`build_coop_mod.ps1` 打包后对源文件（相对路径 + 内容）算 SHA-256，前 12 位写入**分发用 mod.json** 的 `build` 字段（源 mod.json 不动，git 保持干净）。
+- **握手**：`_client_hello` 新增末位 `build` 参数；同版本号但 build 不同 → **放行并双向警告**（host toast + 客机 toast + trail `mod_mismatch`），不再静默混连。
+- **版本不一致提示**：`_hello_reject` 增加主机版本参数，客机显示 `主机 X / 你 Y` 的具体文案。
+- **可见性**：F4 HUD 首行显示 `mod=0.2.2 build=xxxxxxxxxxxx`，便于对账。
+## 2026-11-26 0.2.8（可靠性）：选人 / 就绪 / 换角色改成可靠请求
+
+- **统一请求框架** `_req_send/_req_tick/_req_ack`：未握手时保留、断线恢复自动补发、每 500ms 重发、8s 超时留痕；单槽覆盖（只保留最后一次意图）。
+- **选角色 / 就绪 / 换角色** 三个入口全部改走框架，host 端对应处理器带 `token` 并回执（`_selection_ack` / `_select_ready_ack` / `_change_ack`），换人还带失败原因（unsafe_scene / bad_position）。
+- **优先级**：有请求待确认时 `_urgent_until` 窗口内 `buff/visual/coin/char/follow` 一律让路（命中不丢），保证请求不被洪泛排在队尾。
+- **关键修复：重复换场景**。`_server_player_selected` 在 `battle_active` 下每次都会给该 peer 发 `_remote_change_scene`，配合选人重试会**反复重载客机场景**（日志里 "client battle start / first_round_add" 重复出现，fps 掉到个位数）；现在：
+  - host 侧幂等：peer 已 `scene_ready` 或已发过同场景 → 只更新选人记录（`midrun_skip`）；
+  - client 侧幂等：已在同一场景/正在加载 → 只更新 roster（`remote_scene_skip`）。
+- **附带**：视觉存活登记改为按 `instance_id` 去重（原来池化节点每复用一次就多计一份 → 计数永久顶满 240，主机只偶尔看到客机子弹，且计数是 O(n²) 卡顿源）；新增空闲池清扫 `sweep_idle_visuals`。
+- 诊断：diag 新增 `req/req_to/live/vis_gc`。
+## 2026-11-26 0.2.8（真·根因）：mod 自包含修复
+
+- 现象：导出包（非工程目录）里联机半残——无法换角色、主机几乎看不到客机子弹；日志报 `Preload file "res://scenes/effects/coop_revive_frames.res" does not exist`。
+- 根因：复活动画的烘焙资源放在了**本体工程目录** `scenes/effects/`，而 mod 代码用 `preload` 引用它。工程目录能跑，导出包的本体 pck 里没有这个新文件 → `coop_revive_fx.gd` 编译失败 → `coop_net.gd` / `coop_menu.gd` 依赖链断裂。
+- 修复：
+  - 资源移到 **`mods/etn_coop/effects/coop_revive_frames.res`**（打进 `etn_coop.pck`，任何导出包都能读）；
+  - `coop_net.gd` 去掉对 fx 脚本的 `const preload`，改为**懒加载 + 判空**（缺资源只少动画，绝不影响联机）；
+  - `coop_revive_fx.gd` 用 `ResourceLoader.exists()` + `load()`，缺资源静默跳过；
+  - 烘焙脚本输出路径改到 mod 目录；
+  - `build_coop_mod.ps1` 增加**自包含校验**：mod 引用本体目录里的自建资源（`res://scenes/effects/coop_*` 等）直接构建失败并打印路径。
+- 验证：把安装好的 `etn_coop.pck` 加载进干净进程，`FileAccess.file_exists` + `load()` 均能拿到 `SpriteFrames`。
+## 2026-11-26 0.2.8（热修）：buff 待发队列失控
+
+- 现象：客机 maki 大量 DoT 后**无法换角色**、主机**看不到客机子弹**，buff 消失后仍不恢复。
+- 根因：上一版"首次施加必发"是**无条件绕过预算**，且 `_pending_buffs` 以 `net_id|buff` 为 key、**敌人死亡不清**；一局累积数千死 key，每 100ms 全部重发 → `buff_tx` 实测冲到 **1835 KB/s**，把中继单条 TCP 流塞满，换人（可靠）与子弹（unreliable）全部排在后面。
+- 修复：
+  - flush 时剔除**敌人已不存在**的 key，entry 超 1s 未发出直接丢弃；
+  - 队列上限 32（超出丢最旧，`buff_ovf`），单窗最多 2 条"首次优先"，其余严格走预算；
+  - `count` 上限 16→4，发完**不回队**（层上限本就低，避免长期占线）；
+  - 中继 buff 队列同样：失效目标剔除、上限 16、1s 过期；
+  - 硬闸：连续 2 个窗口 `buff_tx > 30 KB/s` → 清空待发队列（`buff_reset`）并留痕。
+- 诊断：`buff_q`（待发 key 数）、`buff_ovf`、`buff_reset`。
+## 2026-11-26 0.2.8（修正）：buff 丢层修复
+
+- 问题：0.2.8 首版把 buff 施加合并/去重，导致**叠层型 buff 丢层**（maki 颜料标记、子弹/燃烧易伤不上）。
+- 根因：`apply_buff` 每次施加 = +1 层；客户端合并成一条后 host 只应用一次；且高频尝试把 buff 桶刷空，首次施加也可能被拒。
+- 修复：
+  - 窗口内合并为**次数**（`count`，上限 16），RPC 带 `count`，host 循环 `apply_buff` `count` 次 → 层数与逐次施加一致；
+  - **满层停发**：镜像 entry `layer >= max_layer` 时不再发送（`buff_skip` 计数）；
+  - **首次施加优先**：桶满也强制发一次，保证第一层必落；
+  - 玩家/召唤物 buff 中继恢复逐次语义，同样按窗口计数合并（RPC 带 `count`）；
+  - 去掉 host 侧 50ms buff 去重（会二次丢层）。
+- 诊断：`tx_cats` 只统计真正发出的字节；新增 `buff_tx`（buff 实际 KB/s）与 `buff_skip`（满层跳过次数）。
+## 2026-11-26 0.2.8：buff 通道收口
+
+- 自测数据：客机 `tx` 59 KB/s、`tx_evt` 42.4、`tx_top=buff`、`tx_gap` 0–5；命中合并（`hit_merge≈160`）与泄漏检测均正常，唯一大头是 buff。
+- **玩家/召唤物 buff 中继去重**：按 `(目标, buff_path)` 记录状态——首次生效/叠层变化/移除必发，同值重复 400ms 内不发，之后 1s 心跳；仍保持"绝不丢"（`dropable=false`）。
+- **敌方 buff 节流**：`_flush_client_buffs` 改为逐 key 500ms 节流（首次立即发，桶满放回队列），把"每命中挂元素"的流量再降一个量级。
+- **诊断**：diag 新增 `tx_cats`（前 3 类别的 KB/s），可直接读出 buff/hit/visual 占比。
+- **版本**：0.2.8。
+## 2026-11-26 0.2.7：客机上行事件治理（buff 合并 / 部件合并 / 分类配额 / 自洪泛闸）
+
+- 数据背景：11-26 两局（`GHJQ`/`S2KS`）客机上行 20→**326 KB/s** 打满链路、`GHJQ` 缓冲 1008 KB；主机上行只有 3–31 KB/s（说明 host→client 已正常，病根在 client→host）。
+- **分类计量**：所有客机→主机事件走 `_tx_evt(category, bytes)`，diag 新增 `tx_evt`（事件总量 KB/s）与 `tx_top`（占比最高类别）。
+- **分类配额**（总预算按类别切分，命中不丢）：`buff 35% / part 15% / visual 20% / char 10% / coin 10% / sfx 5% / proc 5%`。
+- **buff 合并**：`_gate_enemy_buff_apply` 改为 100ms 窗口合并（同目标同 buff 只发最新一次），大幅削减元素流每次命中挂 buff 的流量。
+- **部件命中合并**：`_server_enemy_part_hit` 并入命中窗口（key=`net_id#part`），多部件 BOSS 不再每部件每次命中各发一条。
+- **单发视觉**：`_server_visual_node` 客机侧改走 `_vis_budget_allow`，与批处理共享视觉预算。
+- **无人机伤害合并**：Chihiro 无人机 100ms 窗口内同目标求和后发送。
+- **策反去重**：同目标 100ms 内只发一次。
+- **自洪泛硬闸**：客机 `tx > 1.15×预算` 连续 2 s → `tx_flood` 留痕，并把视觉/角色/硬币配额再减半 3 s（与 ABR 解耦，不依赖 RTT）。
+- **复审补漏（同一 0.2.7 构建内）**：再扫一遍 62 处客机→主机发送点，补上 `_server_character_event`（角色被动，加 10Hz 去重 + `char` 配额）、`_server_effect_follow_batch`（新增 `follow` 配额，超限拉长同步间隔而非丢批）、`_server_summoned_action`（100ms 去重）、特效消失、感电刷新、清弹（只计量不丢）。
+- **只计量不丢**：`support_heal/support_ex/summoned_melee_kb/summoned_upgrade/level_state/medkit/coin_*` 全部走 `_tx_evt(..., dropable=false)`，保证玩法不同步错。
+- **泄漏检测**：diag 新增 `tx_gap`（原始 tx 减去各已登记通道）；>15% 连续 2 窗口记 `tx_gap` 留痕，以后漏预算会立刻暴露。
+- **版本**：0.2.7（双方需同版本，否则握手拒绝）。
+## 2026-11-26 0.2.6：卡顿取证 + BOSS 血条回跳 + 视觉克隆上限
+
+- **BOSS 血条"跳舞"修复**：BOSS/多部件敌人关闭本地血量预测（`boss_like`：BOSS 组 / 场景含 `/boss/` / 有 `body_part`）——只做闪白飘字，血量完全跟随 host 快照；`_predict_enemy_death` 对 BOSS 直接跳过；普通敌人遇到快照"血量回涨"时清空未确认预测（`hpres`）而不是跳涨。
+- **帧尖刺取证**：单帧 >120ms 记 `frame_hitch`（dt/fps/scene），diag 新增 `hitch`；重连记 `rejoin_ms`。
+- **视觉克隆上限**：`MAX_LIVE_VISUALS=240`，超限拒绝新生成（`vcap`）；远端子弹加 4s 兜底寿命（`vbttl`），避免 despawn 丢包导致永久残留。
+- **特效预热**：转场期实例化→释放高频视觉场景（子弹/火焰/爆炸），把资源加载尖刺挪出战斗。
+- **诊断**：diag 新增 `hitch/vcap/vbttl/bpk/hpres/rejoin`。
+- **倒地音效**：联机倒地等价单机死亡，本机播 `GameOver`（`play_sfx_once` 防叠音）。
+- **复活表现**：被救起/升级复活时给 **1 秒无敌**（`invincible_frame.start(1.0)` + `_on_invincible_frame(true)`），并在脚下生成 **0.3s 复活动画**（`coop_revive_fx.gd`：`serina_burst` + `heal_ring` + `heal_plus_big` 按 speed_scale 压到 0.3s，纯本地、不走网络）。
+- **参考库选型**：语义最贴的是 `holy/resurrection`（4.8s）与 `holy/heal`（1.9s），但没有 0.3s 档；因此复用已烘焙的同族资产组合，母题与 `holy/heal` 一致。
+- **版本**：0.2.6（0.2.5 客户端会被拒绝并提示双方版本）。
+## 2026-11-25 0.2.5：事件 RPC 洪泛治理（命中 / 道具 / 被动 / 敌人 / 词条）
+
+- **命中合并**：客机每次命中原本单发一条 RPC（含完整 `_damage_to_dict`），高射速（maki 堆属性）可达 140+ KB/s。现按目标合并到 **100ms 窗口一条**：伤害求和、暴击取或、只去掉 `source_node`（host 的 `_sanitize_for_authority` 本来也不接收该字段）。
+- **回传减半**：host 的 `_remote_hit_feedback` 不再回传给攻击者（对方已本地预测回放）。
+- **事件预算层** `_evt_budget_allow`（预算 × 0.25）：命中不丢只放宽窗口；音效 50ms 去重、子弹消失/角色事件/召唤状态超限丢弃；召唤状态每实体 10Hz；场上效果 `cells` 截断 256；buff/策反施加 50–100ms 去重。
+- **枪口/音效**：`_remote_player_gun_shoot` 限 50ms 一条，`_remote_hit_sfx` 同 key 50ms 去重。
+- **ABR 看门狗**：`tx_rate > 1.3 × 预算` 连续 2 次 → 提前降档（RTT 反馈滞后 1–2s）。
+- **诊断**：diag 新增 `snd_hit/snd_sfx/snd_summ/evt_drop/hit_merge`。
+- **版本**：0.2.5（0.2.4 客户端会被拒绝并提示双方版本）。
+## 2026-11-25 0.2.4：预算模型纠错 / ABR 抗抖 / 旧客户端准入 / 幽灵传送
+
+- **客机预算纠错**：旧实现客机误用 host 公式，单机可发到 **250 KiB/s**；现客机 = `clamp(usable*0.14, 18, 45)`（3 人局 ≈36）。host 每 peer = `(usable - 客机预留)/fanout`（3 人局 ≈93、2 人局 228）。
+- **预算留余量**：`BUDGET_HEADROOM = 0.8`，总出口只用到链路的 80%，避免"按 100% 切预算"被背压反噬。
+- **服务端拒绝旧协议**：`RELAY_MIN_PROTO`（默认 13）；旧客户端建房/加入回 `Outdated mod: require proto>=13`，不再灌满公共链路。
+- **ABR 抗抖**：RTT 用 EWMA + 连续 3 次超阈值（`max(200, baseline*2.5)`）才降档；down ×0.75、up ×1.08、good hold 12s；降档不再清空整帧特效，只裁剪到最新 24 条（`vis_drop_abr`）。
+- **插值上限**：`DELAY_MAX` 0.20 → 0.30、jitter 系数 1.5 → 2.0，高 RTT 不再持续外推。
+- **慢客机分级限流**：level≥1 跳过转发他人状态、快照 1/2 频率；level≥2 快照 1/3 + 只发 ≤900px 敌人。
+- **幽灵传送**：镜像出生打 `coop_pending_snapshot`，`MapBounds` 跳过，首帧 1.5s 后自动解除（不再一帧 28 个从 (0,0) 被拽回）。
+- **致命错误关连接**：服务端回 `outdated/room full/already in room` 时客户端断开并提示，不再挂着重试。
+- **诊断**：diag 新增 `abr_dn/abr_up/visdrop/ovf/dcap`。
+- **版本**：0.2.4（0.2.3 客户端会被拒绝并提示双方版本）。
+## 2026-11-24 0.2.3：修每帧报错刷屏 + PERF 诊断 + 三项安全优化
+
+- **修复（确定 bug）**：`_tick_enemy_rate` 之前第一行就调 `multiplayer.is_server()`，离线（主菜单/单人/重连间隙）时每帧报 `No multiplayer peer is assigned` 并打完整 backtrace，实测 12 秒写出 24 MB 日志。现改为 `_has_peer()` 优先，离线 45 秒实测 **0 条**该错误。
+- **`[PERF]` 诊断**（每 2s，随 diag 输出）：`phys=… process=… snapT=… visT=…`（主线程两回调耗时、快照/视觉批窗口合计）+ `mirrors(enemy/player/summon)`、`selayer`、`effects`、`trail_kb`、`defer`。用于定位"中期掉帧"。
+- **安全优化**：① `_watch_chain_locks` 只扫"玩家→一级子节点"（原为 PlayerRoot 全子树递归）；② `_isolate_mirror_materials` 按场景缓存材质位点，后续只复制这些节点；③ `_flush_visuals` 每帧最多 24 条，超出顺延（`vis_defer` 计数），避免大波次单帧编码/广播尖峰。
+- **版本**：0.2.2 → **0.2.3**（0.2.2 客户端会被拒绝并提示双方版本）。
+## 2026-11-24 0.2.2 补丁 2：选人正确性保险 + 重连突发 + 双房预算
+
+- **选人回滚根因**：`_sync_local_player_scene` 每 0.5 s 用"当前节点场景"覆盖记录，转场完成前会把刚选的角色改回旧角色（hoshino → aris_armed）。现加**选择 5 s 宽限**与"节点必须比选择更新"两道闸，抑制时记 `roster_override_suppressed`。
+- **就绪界面回显**：`coop_ready.gd` 显示"已选择：<角色>"，开战前一眼可核对。
+- **回执与自愈**：host 记录选择后回 `_selection_ack`；客机发现与本地选择不符立即重报（最多 3 次），记 `selection_ack_mismatch`。
+- **开战前对账弹窗**：roster 与本机选择不一致时弹窗——"以我的选择重新上报" / "跟随主机记录"。
+- **进场兜底**：本地玩家场景与选择不符时记 `selection_mismatch` 并每局修复一次。
+- **重连/入场补发分帧**：`_run_resync` 每帧只发一类（敌人/召唤/医疗包/…），不再一次性把客机下行冲爆。
+- **服务端按房间分摊出口预算**：`room_egress_kib = max(80, 整链路 / 房间数)`，房间数变化时广播 `budget`；diag 记 `budget` trail。
+## 2026-11-24 0.2.2 补丁：加入时的 mod 不一致弹窗（进入 / 退出）
+
+- **比对范围**：`etn_coop` 构建指纹 + 其它"已启用且已挂载"的 mod（`id@version`，最多 24 条，超过只带计数）。
+- **时机**：握手时随 `_client_hello(meta)` 上报；host 算差异后随 `_hello_accept(warn)` 回传，客机在**加入那一刻**弹窗。
+- **不阻止进入**：弹窗两个按钮——**进入**（继续，本会话不再弹）/ **退出**（断开并回主菜单）。
+- **host 侧**：仍用 toast + `Trail.mark("mod_mismatch" / "mod_set_mismatch")`，不弹窗。
+- **无头环境**（回归脚本）：不弹窗，记 `join_warning` 并视为进入，避免阻塞自动化。
+- **实现**：新增 [coop_mod_set.gd](mods/etn_coop/net/coop_mod_set.gd)（纯函数：snapshot/diff/summary/meta 编解码）与 [coop_join_warning.gd](mods/etn_coop/ui/coop_join_warning.gd)（ConfirmationDialog 封装）。
+## 2026-11-24 0.2.1 修复批：视觉属性类型 / 调用约定 / 诊断（同版本重打包）
+
+- **Color 属性**：`EFFECT_PROP_NAMES` 里的 `color`/`modulate` 是 Color，旧实现把非 bool/int/Vector2 一律按 float 编码成 `0.0`，解码后 `set("color", 0)` → **客机激光/颜料弹变黑**。现新增 `PROP_T_COLOR`（4×float32）与 `PROP_T_STRING`（字符串表索引），**未知类型直接跳过**，不再写 0 覆盖原值。
+- **激活方法参数**：`spawn_visual_effect` / `spawn_visual_bullet` 之前直接 `call(method)`；`bullet_casing.active_state(origin, aim)` 这类带必填参数的方法会抛 `Expected 2 argument(s)` 并停在 inactive。现改为先查 `get_method_list()` 的必填参数个数，非 0 则跳过并计数（`va`）。
+- **诊断计数**（diag 新增）：`vtx`（发出条目）、`vrx`（收到条目）、`vsp`（成功生成）、`vl`（load 失败）、`vg`（找不到组）、`vd`（sync_id 去重）、`vt`（节流丢弃）、`va`（参数不匹配跳过）。`--coop-visdump` 可打印每个场景的首条完整条目。
+- **角色切换**：同一 peer 场景变化时释放旧镜像并重建；客机缺该角色资源时回退默认模型（不再直接消失）。
+- **换角色数值**：换角色后重抓 `PlayerData.base_*`（`get_player_base_ability` / `update_player_ability`），否则弹匣/射速/伤害/生命会沿用上一个角色。
+- **弹壳**：`bullet_casing.tscn` 标记为**本地专属**，不再广播（客机本来也不需要看别人的抛壳）。
+- **枪口火焰**：`SAFE_VISUAL_SCENE_PREFIXES` 增加 `res://scenes/weapon/`、`res://scenes/enemies/`；池化火焰节点按 `is_idle` 1→0 的激活补发广播（`vfl`）。
+- **Ako 锁链**：效果记录新增 `tn`（目标敌人 net id），由拥有者检测 `locked_enemy` 变化后广播，客机克隆绑定目标并跟随施法者（`tp` 通道内的链路）。
+- **策反视觉**：镜像敌人在 `converted` false→true 时补播 `_start_convert_glitch()`。
+- **出口预算统一**：玩家状态里的 `items` 与 host 扇出也计入预算（超预算跳帧，`unreliable_ordered` 安全）；道具视觉态改为**量化 + 5Hz**（`phase` 32 档 / 动画 20fps / 范围缩放 2 位），修掉"道具多时上行被撑爆、host 被扇出放大到 200+ KB/s、最终 host 被踢"的问题。diag 新增 `snd_items` / `snd_fwd` / `bdrop`。
+- **服务端 host 保护**：host 背压宽限 20s → **60s**（`RELAY_WRITE_GRACE_SEC_HOST`），超软水位打 `[HOST STALL]`，避免一次卡顿结束整房。- **敌人镜像平滑**：15Hz 快照下在 `coop_enemy_proxy` 加节点级渲染平滑（指数收敛 + 限速 5000px/s），传送/重生/大跳变直接吸附；碰撞体随节点移动，命中判定不受影响；diag 新增 `smerr`（窗口内最大平滑误差）。
+- **注意**：属性编码格式变了，同一 0.2.1 的旧包与新包**不能互连**，测试时两个窗口都要换新包。
+
+## 2026-11-24 视觉封包二进制化（feat，协议 v12→v13 / 0.2.1）
+
+- **变更**：新增 [coop_visual_codec.gd](mods/etn_coop/net/coop_visual_codec.gd)，视觉批由 `Array[Dictionary]` 改为 `PackedByteArray`：
+  - 场景路径/方法名/非常规 id 用**每方向惰性字符串表**（首批下发 define，之后只发 u16 索引）；
+  - 位置 0.25 px、旋转 1e-3 rad、缩放 1/256、速度 1/20 的定长量化；
+  - `sync_id`（`"peer_counter"`）编码为 `u16 + u32`；道具属性用 `BULLET_PROP_NAMES` 的 u8 索引。
+- **收益**（`var_to_bytes` 模拟线上 RPC 体积）：单条 464 → **95 B（20%）**；3 条批 1376 → **152 B（11%）**。
+- **预算计费改为真实字节**：`_send_visual_batches` 先编码再按 `packed.size()` 扣令牌桶，`snd_vis` 与线上字节一致（此前用估算，偏保守）。
+- **兼容性**：协议 v13 与 v12 **不互通**，握手会以 `reason=protocol` 拒绝旧客户端；LAN/中继共用同一套编码。
+- **诊断**：diag 新增 `codec_err=`；解码异常计数并写 `Trail.mark("vis_codec", …)`。
+- **测试钩子**：`--coop-devload=<KB/s>` 保留（不生成实体、直接灌视觉批，用于压预算/降载）。
+
+## 2026-11-22 最低本体版本提升到 `v0.5.3.1-test`
+
+- **变更**：两份 manifest 的 `game_version` 由 `v0.5.2.0` 改为 `v0.5.3.1-test`；`MOD_VERSION` 仍 `0.1.26`、协议仍 `v12`。
+- **效果**：`Game.version_number` 低于 `v0.5.3.1` 的本体会在 `ModManager` 挂载阶段产生「要求本体 >= …」告警（**仅告警不阻断**）。`v0.5.3.0` / `v0.5.3.0a-test` / `v0.5.2.x` 都会告警；`v0.5.3.1-test` 与 `v0.5.3.1` 视为满足。
+- **为什么不用改比较器**：`_version_parts` 逐段取前导数字比较，`0.5.3.1` 与 `0.5.3.0` 的第四段 `1 > 0` 天然区分，字母后缀（`a`）则会被 `to_int()` 吞掉、无法区分——所以最低版本必须落在**真实递增的数字段**上，而不是 `0.5.3.0a`。
+- **注意**：清单里的 `-test` 后缀会被比较器忽略（按 `-` 截断），与 `v0.5.3.1` 等价。
+
+## 2026-11-20 金币弹道重做：折线广播携带总时长（feat，协议 v11→v12 / 0.1.25）
+
+- **背景（本体）**：金币从 `Path2D + Curve2D + Tween` 改为 `CoinBallistic` 代码弹道（`scenes/item/parabola_path.gd`，根节点 Node2D），`drop()` 先建弹道状态再 `body.active_state()`；落点必须过 `MapBounds` 外边界 + 壁垒 `NavObstacle` 内部墙（`EnemyNavField`），无壁垒时不建拓扑。
+- **修法（纯 mod）**：`_on_coin_spawned` 改为「coin 父节点 `has_method("get_trajectory")`」判定并**同步**登记（不再 `call_deferred`、不再读 `curve`）；`_register_parabola_coin` 取 `{points(世界折线), duration}` → `rpc("_remote_parabola_coin", net_id, points, duration, value, pick_up, ignore_auto_pick, ignore_coin_mult, personal_pickup)`；客机 `coin_traj[net_id]["dur"]` 用广播时长（`clampf(0.05, 5.0)`，非法回退 `PARABOLA_DURATION`）。顺带修掉旧版「索尼克 1.2s 落币在客机固定按 3s 播」的偏差。
+- **协议/版本**：RPC 参数变化 → `PROTOCOL_VERSION` 11→12、`MOD_VERSION` 与 `mod.json` 0.1.24→0.1.25；旧端会在握手阶段被拒（`protocol` / `mod_version`），联机双方需一起更新。
+- **回归**：`tests/test_coin_ballistic.gd`（本地、不入库）6/6；本体实机 `game_eval`（test_room）：无墙 24 枚全部 `can_pick` 且 0 越界；`EnemyNavField.add_block` 3 格后 30 枚 `solid_bad=0 / unsafe_bad=0`。两份 mod 副本需逐字节一致。
+
+## 2026-11-02 修复：倒地玩家断线重连后仍可操作（fix，不升版）
+
+- **现象**（user）：联机中玩家被打倒（全屏黑白 + 0 血）后断线自动重连，回来仍是 0 血黑白，但可以正常移动/射击。
+- **根因**：① 客机重连收尾 `_finish_reconnect()` → `_freeze_local_player_for_reconnect(false)` 无条件 `player_stop=false`/`can_control=true`，把 `set_downed_state(true)` 设的倒地硬停一起解开；② 本机倒地态不经过 `_remote_player_down_changed()`（首行 `peer_id == 本机` 直接 return，只服务「他人镜像」），`_remote_peer_rejoined()` 只把 `restored["down"]` 写进 `down_peer_ids` 字典，从不落到本地玩家节点；③ 掉线期间 host 的 `_revive_all_downed_for_upgrade()` / 队友救起都走 `_remote_revived` 广播，断线者必然收不到 → 两端状态分叉（本地停在 0 血黑白，host 认为已存活）。
+- **修法（纯 mod，本体零改动）**：① `_freeze_local_player_for_reconnect` 改为「冻结前快照 → 解冻时按快照 + 当前倒地态还原」：冻结前已倒地则解冻后仍 `player_stop=true` 并 `_ensure_motion_down_visible()` 保证黑白遮罩在场，冻结前未倒地则恢复原值；② `_remote_peer_rejoined` 对 `new_id == 本机 id` 调新增 `_reconcile_local_downed_state(host_down)`：host 说 down → 补 `set_downed_state(true)` + 硬停 + 遮罩；host 说 up → `_apply_revive_local(本机, 1.0)` 满血复活并收遮罩（补发错过的复活）；③ 附带 `_refresh_local_peer_identity()`：重连成功后把本地玩家 `peer_id` meta / 本地 proxy 的 peer id 刷成新 id（否则 `_gate_player_buff_apply/remove` 会把打在本机身上的光环 buff 误转发到旧 id 而丢失）。
+- **协议/版本**：**本次不升版本**——无 RPC 契约变化（`restored["down"]` 在 0.1.16 已随 `_remote_peer_rejoined` 发送），`PROTOCOL_VERSION` 保持 v7，`MOD_VERSION` 与 `mod.json` 保持 `0.1.16`，新旧端可互通。
+- **回归**：`tests/coop_reconnect_downed_checks.gd`（本地、不入库，静态契约 `failures=0`）；`tests/run_coop_recovery_checks.py --cases downed_rejoin rejoin3 upgrade`（`downed_rejoin` 为本地新增用例，不入库）。
+
+## 2026-11-01 镜像受击无敌帧时长跟随拥有端（feat，协议 v6→v7 / 0.1.16）
+
+- **现象**：本体新增玩家词条「易跌倒」把受击无敌帧从 0.5s 缩到 0.1s（`PlayerHealthComponent` 另提供 mult/add/override 接口，供未来道具与技能改时长），但联机远端镜像受击时固定用镜像场景默认 0.5s（`_remote_player_hurt` 里 `timer.start()` 无参）——别人看你受击后还在闪「无敌」，与实际 0.1s 就能再被打不一致。
+- **修法（纯 mod，本体判定不变）**：玩家伤害本就是每端本地权威（`coop_visual_sync._open_player_damage_hole` 给敌方视觉弹开 `enemy_bullet`(128) 层伤害洞），词条数值两端天然生效；本次只对齐表现——`_on_local_player_hurt()` 用新增 `_local_iframe_duration(player)` 取拥有端 `health_component.invincible_frame_duration()`，经 `_remote_player_hurt(peer_id, iframe_duration)` / `_server_player_hurt(iframe_duration)` 传递；接收端 `timer.start(clampf(duration, 0.001, 5.0))`（非有限值或 `<=0` 直接忽略）。本体 `player.gd` 的代码驱动闪烁随后自动按该时长循环。
+- **协议/版本**：RPC 参数变化 → `PROTOCOL_VERSION` 6→7、`MOD_VERSION` 与 `mod.json` 0.1.15→0.1.16；旧 0.1.15 端会在握手阶段被拒绝（`protocol` / `mod_version`），联机双方需一起更新。
+- **回归**：`tests/coop_hurt_duration_checks.gd`（本地、不入库，静态契约检查）`failures=0`；`coop_net.gd` 源码经 `GDScript.reload()` 编译通过（0 错误）。
+
+## 2026-10-25 侵蚀之塔链拖 / 远端激光脱节修复（fix，不升版）
+
+- **现象**：联机 Ako 链锁侵蚀之塔后整组塔被拖动；塔移动后客机端激光留在原地（伤害洞也在原地）。房主/客机两种角色都能复现，属于 host 权威路径统一汇到同一处，不是本体缺陷。
+- **根因**：塔组根是聚合 `Node2D`（无 `frozen`、不在 `BOSS`/`Enemy` 组），链命中子塔后 `_resolve_enemy_net_id` 回溯到它；host `_apply_ako_lock` 写 `frozen` 触发 GDScript 运行时错误并中断函数，但错误前锁记录已登记 → `_tick_ako_locks` 把整组塔夹到 Ako 120px 内。客机激光是 `on_projectile_spawned` 的一次性特效克隆，只在生成时定位。
+- **修法（纯 mod，本体零改动）**：`_apply_ako_lock` 对 `enemy.get("frozen") == null` 的聚合实体返回 false 且不登记；host 本机入口与 `_server_ako_event` 按返回值收回链（`_ako_release_owner_chain`），`_tick_ako_locks` 加不可冻结防御分支。`laser_launcher` 特效 entry 附 `an`(宿主 net_id)+`ap`(相对 net entity 根的路径)，客机解析镜像发射器并逐帧把克隆 `global_position` 贴过去（只锚位置、旋转仍自驱）。`PROTOCOL_VERSION` 保持 **v6**，两份 mod 副本同步。
+- **回归**：新增 `tests/coop_laser_anchor_checks.gd`（本地、不入库）；`tests/coop_visual_follow_checks.gd` 与 `tests/run_coop_difficulty_start_checks.py` 通过。发布时单独做 `chore(coop): 发布版本升至 0.1.15`（`MOD_VERSION` + `mod.json` + 版本文档），联机双方一起更新；不升版时新旧 0.1.14 握手无法区分。
+
+## 0.1.14 联机难度面板开战修复（2026-10-24）
+
+- **现象**：联机选完人后卡在难度选择界面——房主点关卡不转场、不进关卡，客机停在「等待房主选择」；移动端反馈最集中（难度面板只有 ESC 取消、没有屏幕返回键，手机无法退出）。
+- **根因**：`coop_difficulty.gd` 以自身作为 `level_select`，但未声明 `ui/level_button.gd:_on_timer_timeout` 会写的 `transition_started`；GDScript 对不存在属性的赋值是运行时错误并中断当前函数 → 转场与 `GameEvents.change_scene` 都不执行。
+- **修法**：补 `var transition_started: bool = false`（与 `ui/level_select.gd:17` 对齐）；两份 mod 副本同步。不涉及 RPC 契约，协议保持 **v6**；`MOD_VERSION` 0.1.13→0.1.14 仅作发布标记，旧 PCK 会因握手版本号不等被拒绝，联机双方需一起更新。
+- **回归**：`tests/run_coop_difficulty_start_checks.py`（从源码打包 PCK、隔离 user://、headless 走 `level_button → Timer → change_scene`；修复前 `checks=5 failures=2` 并复现 `ui/level_button.gd:151` 的 SCRIPT ERROR，修复后 `failures=0`）；单机难度页 `python tests/run_ui_ux_checks.py --godot <Godot路径> --level-focus-only` 37 项通过。
+
+## 0.1.13 远端镰刀残留修复（2026-10-24）
+
+- 协议升级为 **v6**：持续视觉 follow 载荷新增可选 `h`（空闲/隐藏）条目；联机双方必须使用兼容的新版，旧 PCK 需重新构建并双方更新。
+- **根因**：池化道具特效（镰刀等）每次激活都复用同一 `net_effect_id` 重播 spawn，而接收端不按 eid 复用节点、也不在 idle 时通知远端 → 拥有者每回收/再激活一次，远端就多一个不再回收的可见克隆（直到池上限 24）。
+- **修法（mod）**：`CoopVisualSync.spawn_visual_effect` 同 eid 优先复用 `_by_effect_id` 中的同一克隆（失效/待删先剔除）；新增 `idle_effect(eid)`：隐藏但**保留** eid→节点映射，不写 `_ended_effect`；`_acquire_effect` 跳过被其它 eid 占用的节点。`coop_net._flush_follow_states` 对实现 `network_get_visual_state` 且 idle 的节点按 `FOLLOW_IDLE_RESYNC_MSEC=500` 节流广播 `{eid, h}`（首帧立即发、丢包重发自愈；光束仍走 reliable despawn），`_sanitize_follow_entry` 在坐标校验前分流 `h`，`_apply_remote_follow` 收到 `h` 调 `idle_effect`。
+- **修法（本体）**：`murky_hand_scythe_icon.network_apply_visual_state` 收到活跃状态时若处于 idle 则恢复 `is_idle=0`/`visible=true` 并吸附到目标位置，避免迟到的 idle 包把远端克隆永久隐藏。
+- **验证**：单元探针 `tests/coop_visual_follow_checks.gd`（复用/隐藏/恢复/消毒）；双进程 LAN `tests/run_coop_scythe_visual_checks.py`（隔离 user://）3 轮 idle/shoot 后远端克隆数恒为 1、同一实例复用、idle 隐藏/激活恢复；同一用例对旧 PCK 复现 `count=2→3→4`（确认回归能捕获原 bug）。
+- **最低支持本体提升为 `v0.5.2.0`**（2026-10-24）：manifest `game_version` 由 `v0.5.1.4` 改为 `v0.5.2.0`；`-test` 后缀按数字段忽略，当前 `v0.5.2.0-test` 视为满足。仅清单声明变化，`MOD_VERSION` 当时仍 `0.1.13`、协议仍 `v6`；随后由 0.1.14（见上节）正式发布。
+
+## 0.1.12 腐化同步（2026-10-20）
+
+- 协议升级为 **v5**：玩家状态包新增 `corruption`（腐化值），远端队友头顶血条右侧显示紫色腐化段；旧 PCK 需重新构建并双方更新。
+- 镜像赋值顺序固定为 `max_hp → corruption → max_t_hp → t_hp → hp`；sanitize 将 hp 钳制到腐化后的有效上限（`max(1, max_hp - corruption)`）。
+
+## 伤害修复与兼容（2026-10-14，原标 0.1.12）
+
+- SUPERSEDED: 2026-10-14 用户要求回滚发布版本号，本体恢复为 `v0.5.1.3`，联机 Mod 恢复为 `0.1.10`；以下修复保留，尚未提交上游的协议变更统一为 v4（原计划 v5）。同日再改定：本体发布版本升为 `v0.5.1.4`（导出文件名同步 0.5.1.4），联机 Mod 仍 `0.1.10`。2026-10-20 再改定：联机 Mod 升为 `0.1.11`，最低本体版本提升为 `v0.5.1.4`（协议保持 v4）。
+
+- 伤害先在归属端按命中时构筑/目标快照计算 `resolved_damage`，再由房主检查目标存活、阵营及无敌状态并扣血；房主不重复乘承伤或自身被动，结算后 proc 仍只回传归属端。独立部件和自管理子弹走同一契约。
+- 本体新增 `enemy_damage_calculating` 前置阶段，角色/藏品增伤改挂该阶段。临时追加的 modifier 和组件倍率按命中消费，不累积到穿透弹下一目标；真实伤害跳过数值修饰并清理暂存倍率。
+- 旧本体没有前置接口时 entry 给出警告并停止注入。当前协议 v6 不兼容上游旧协议 v3，所有玩家需重新构建/更新官方 Mod；不要仅更新 ZIP 而保留旧本体。发布版本标记回滚不改变这些接口要求。
+- 中继在最终 client_ready 前补齐最新成员公告，解决多个客机同时加入的身份缺口；未知 sender 拒收边界保持。
+- 外推改为衰减速度的积分，120ms 后保持末端位置及零速度；无回退。
+- `run_damage_contract_checks.py` 验证真实角色/藏品与 wire roundtrip，`run_coop_recovery_checks.py --cases damage` 验证实际双进程扣血、部件、生命周期与 proc 去重。旧 PCK 会使新伤害场景明确失败。
+
+## 0.1.11 修复与兼容（2026-10-13）
+
+- 协议升级为 **v4**，新增身份恢复广播与金币倍率同步；联机双方必须使用兼容的新版，旧 PCK 需重新构建并更新。
+- 选人开始后拒绝新加入、允许已有 token 重连；恢复所有端的玩家/召唤物归属、支援、名字、道具和倒地状态，并迁移各阶段就绪表。
+- 已继续的玩家重连后重报升级就绪；取消开房/开战/换场和延迟关闭使用会话代次与原 peer 校验。
+- 共享金币按拾取者倍率结算；房主使用原始币值与已同步的有限倍率，忽略总额虚报并去重。倍率沿用客机属性自报模型。
+- 中继限制单帧为 `16 MiB + 4` 字节（与 CoopRelayPeer 包契约一致），限制接收缓冲并覆盖 HTTP、未入房、残帧及写入等待期限；全部 WebSocket 连接纳入心跳清理。
+- 专项回归：`python tests/run_coop_recovery_checks.py`；中继输入预算：`python -m unittest discover -s tests -p test_relay_limits.py`。均只使用隔离用户目录或本机回环地址。
 
 联机以 **mod 形式注入**，本体零改动（仅通过 `ExtensionHooks` 挂接）。当前进度：**传输层 + 玩家/敌人/召唤物同步 + 敌人伤害权威 + 子弹与爆炸/特效广播 + 金币共享 + 倒地救援/团队流程 + 场景切换广播 + 主菜单 COOP 按钮（置于 QUIT 之上）+ 联机覆盖层（option 菜单式布局，页签复用 `option_button.tscn` 绿色高亮，4 语）+ 开房后自动进准备房（测试房作为准备房）+ 开始球/选人/就绪/房主难度流程 + 玩家 ID 常驻顶部 + LAN 全员选定握手 + 出生点居中 + 测试场菜单 get_player 修复 + 玩家 ID 输入/持久化 + 头顶名牌同步 + 房间聊天室（右侧小窗，回车/手机按钮 + 升级页按钮）**。
 
@@ -73,6 +315,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 
 中继服务端随 SDK 附带：`server/relay_server.py`（纯 Python 3.10+ asyncio 实现 WebSocket 握手/分帧，无第三方依赖；`PORT` 环境变量改端口，默认 `0.0.0.0:7716`；`RELAY_DEBUG=1` 输出协议日志）。启动：`python mod_sdk/coop_mod/server/relay_server.py`。协议对接点见 `coop_relay_peer.gd`。默认地址 `127.0.0.1:7716`。
 
+- **建房 / 入房超时（2026-11-05）**：一次 Relay 建房/入房要过四段独立时钟，服务端侧全部可用环境变量覆盖（改完重启进程生效，不设即用默认），客户端侧是 GDScript 常量（改需重打包 mod）。
+
+  | 阶段 | 计时方 | 默认 | 可调 |
+  |---|---|---|---|
+  | DNS + TCP + WS 握手 | 客户端 | 30 s | `coop_relay_peer.gd:12` `CONNECT_TIMEOUT_MSEC`（常量） |
+  | 读 HTTP Upgrade 头 | 服务端 | **30 s** | `HTTP_HANDSHAKE_TIMEOUT_SEC`（2026-11-05 由 10 s 放宽） |
+  | WS 建好 → `join_room` 被接受 | 服务端 | 35 s | `JOIN_TIMEOUT_SEC` |
+  | 发出建房/入房帧 → `room_created`/`join_admitted` | 客户端 | 30 s | `coop_relay_peer.gd:11` `JOIN_HANDSHAKE_TIMEOUT_MSEC`（常量） |
+  | `join_room` 已接受 → `client_ready` | 服务端 | 30 s | `ADMIT_TIMEOUT_SEC` |
+  | 全程无数据兜底 | 服务端 | 20 s | `PEER_TIMEOUT_MSEC` |
+  | 准备房 RPC hello | 客户端 / 房主 | 30 s / 30 s | `coop_net.gd:40` / `:38`（常量） |
+
+  **约束：服务端窗口必须 ≥ 客户端窗口**。服务端先断时，客机只能看到 `STATE_CLOSED` → `Relay connection failed`（`coop_relay_peer.gd:84-91`），拿不到任何原因。弱网要再放宽就成对改，例如「客户端 60 s + 服务端 `HTTP_HANDSHAKE_TIMEOUT_SEC=60`、`JOIN_TIMEOUT_SEC=90`」。
+  其它可调环境变量：`RELAY_BIND_ADDRESS`、`ROOM_TIMEOUT_MS`、`HEARTBEAT_INTERVAL_SEC`、`MAX_ROOMS`、`MAX_TOTAL_CLIENTS`、`MAX_CLIENTS_PER_ROOM`、`RELAY_WRITE_HARD_WATER`、`RELAY_WRITE_GRACE_SEC`、`JOIN_FAIL_WINDOW_SEC`、`MAX_JOIN_FAILS_PER_PEER`、`MAX_JOIN_FAILS_PER_IP`、`JOIN_BLOCK_SEC`。
+
 - 游戏内：`COOP` 面板 → “Relay” 区填服务器地址与房间号 → `Relay Host` / `Relay Join`；状态栏显示连接与房间号（host 创建后打印 `RELAY_ROOM_CODE=<4位码>`）。
 - 中继页「**服务器列表**」按钮 → 打开**子菜单**（触摸可上下拖拽滚动）：内置 MC 式「已保存的服务器」（名称+地址），默认含 Saki 服务器（`mc.yqst.top:32085`）。子菜单内填 名称+地址 → 「保存」加入（同地址则更新名称）；点条目**仅填入主面板地址并关闭子菜单**，`删除` **二次确认**后移除；`关闭` 按钮 / 点背板 / Esc 退出。持久化于 `coop_settings.relay_servers`（`user://etn_coop_settings.cfg`），首次运行注入默认项。
 - 无头自测：
@@ -89,7 +346,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - 传输：LAN(ENet) 主机/加入；中继(WebSocket) 客户端（服务端见 `server/relay_server.py`）。
 - 玩家同步：各端在 `first_round_add` 时交换 roster，互相生成对方角色（移出 `Player` 组、加入 `RemotePlayer`），挂 `CoopPlayerProxy`（禁用输入/相机/UI/碰撞/信号、按快照插值位置/朝向/动画/血量）；本机以 ~20Hz 上报状态，经服务端转发。
 - 敌人同步（服务端权威）：host 在 `on_enemy_spawned` 登记 net_id 并广播；client 生成镜像（挂 `CoopEnemyProxy`，禁物理、按快照插值位置/速度/血量）；host 以 ~8Hz 发快照；死亡经 `is_dead` → despawn 广播；client 镜像不本地判死。
+- 敌人「非死亡移除」同步（2026-10-25）：host 登记敌人时额外挂 `tree_exiting`（`_connect_enemy_despawn` → `_on_server_enemy_exiting`）；离树时若该 net_id 仍映射到这个节点，就 `_forget_enemy_net_id` + `rpc("_despawn_enemy_remote")`。覆盖乱入 Boss 的 FEVER 超时离场、`round_end`/`game_over` 清场等「直接 `queue_free`、不 emit `is_dead`」的路径——此前客机镜像连同自带 `BossHP` 会整局残留。普通死亡仍由 `_on_server_enemy_dead` 先抹掉映射、节点之后才离树，故该回调对普通死亡早退，不截断客机死亡动画；池化普通敌人走 `idle_state()` 不离树，不会误触发。
 - 敌人伤害权威：client 的子弹命中经 `enemy_damage_interceptor` 转交 host（序列化 DamageData 字段），host 结算并快照回传；client 不本地结算（镜像血量只来自快照）。
+- **菜刀伤害数字一致（2026-10-15）**：沿用既有 `resolved_damage` 计算，主机从结算回调取得命中伤害用于飘字，记分仍按有效扣血计算，避免菜刀斩杀在两端显示为 `99999` 与剩余生命值。`python tests/run_coop_item_visual_checks.py --damage` 验证 LAN/Relay 同次命中的数字、斩杀、沙袋回血与记分。
 - 子弹广播：任意端的本地弹道经 `on_projectile_spawned` 按帧批量广播（scene/位置/朝向/缩放/速度/kill_time）；其它端用 `CoopVisualSync` 生成**纯视觉弹**（从本体池移除、清零碰撞、禁伤害、自带 kill_time 回池）；`on_projectile_despawned` 广播**提前终止**（撞墙/命中）让对方立即消失，`ended` 集合防迟到复活。
 - 爆炸/特效广播：`on_projectile_spawned` 中**无 velocity** 的作用域走特效通道（scene/位置/朝向/缩放/所属组 + **白名单属性** `explosion_range/damage_mult/range_mult/scale_mult/is_crit/color/modulate/bullet_scale`），对方生成不池化、超时释放的纯视觉特效（禁伤害）。
 - 敌人→玩家伤害：client 的**敌方视觉弹**对本地玩家开放"伤害洞"（置 `enemy_bullet` 层 + monitorable、合成 enemy DamageData），玩家 HurtBox 正常结算；镜像敌人物理/AI 停用，不会二次开火。
@@ -101,15 +360,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - 倒地队友方位箭头（`ui/coop_downed_indicator.gd`，纯本地表现、无网络字段）：`CanvasLayer` 挂在 `get_tree().root`，每帧遍历 `CoopNet.player_by_peer_id` 中 `is_downed==true` 的远端镜像——**屏幕外**才显示（屏幕坐标夹到边缘 + 箭头指向 + 名字标签，红/白呼吸脉冲），**屏内隐藏**（交给其头顶 `HELP!`），**本地玩家自己倒地时不显示**。名字经 `CoopNet.get_display_name_for(peer_id)`（自定义名/默认 `PlayerN`）；相机取本地 `get_viewport().get_camera_2d()`，与本体 `ui/Arrow.gd` 同一套屏幕坐标数学。
 - Boss：`boss_round_start/end` 由 host 广播；本体 `GameEvents.boss_event(name, data)` 事件总线（`goliath` 的 `random/strafe/big_gun_end`、`hit_wall` 与 `idle/run/shoot_ready/shoot/charge/turret_ready` 动画态，`erosion_tower` 的 `stop_shoot`/`tower_dead` 与 `idle/attack/defense/enter/death` 动画态）经 host 广播并在 client 重发；**goliath / erosion_tower 镜像**监听 `boss_event` 回放动画态（仅表现、带 `_net_visual_replaying` 重入保护，不重复攻击）。塔的攻击：**子弹**经 `ProjectileSpawner` 随子弹广播、**激光**经 `laser_launcher.active_state` 的 `notify_local` 走特效通道，且 client 的敌方激光视觉副本会开**伤害洞**（`laser_bullet.open_network_player_damage_hole`：只命中 `player_box` 层、只对本地玩家）——因此激光在其它端**可见且可伤害本地玩家**。另提供通用 `CoopNet.instance.broadcast_boss_pattern_event(net_id, data)` + `boss_pattern_event_received`。
 - Boss 死亡动画/音效（2026-10-09）：host 死亡运镜广播 + 客机镜像回放。goliath `boss_death_anim` 补 `_net_boss_visual("boss_death_anim")`；erosion 子塔 `_on_network_boss_event` 允许「自身或父（塔组）带 `network_remote_enemy`」；塔组自身死亡演出经新 `erosion_tower_group_visual` 广播回放。Boss 镜像回收延后（`BOSS_DEATH_DESPAWN_SEC=4s`），死亡动画 method 轨 `_coin_drops` 对镜像「不本地生成金币 + 播完自释放」，mod 兜底 despawn——修复此前「客机在死亡运镜开头就被 `_despawn_enemy_remote` 删掉、无死亡动画/音效」。goliath/塔组入场原本已由镜像 `active_state()` 播放，无需改动。
+- 乱入 Boss 离场清理（2026-10-25）：`boss_intruder_escape()` / `_clear_boss_intruders()` 不 emit `is_dead`，走上面「非死亡移除同步」（host `tree_exiting` → `_despawn_enemy_remote`）；`main.enemy_clear_unit()` 跳过 `"BOSS"` 组，没有这条通道客机就会残留。
 - 支援 HUD 与镜像全局组污染（2026-10-09）：本体 `SupportData.game_add_support` 改为优先本地玩家 `get_first_node_in_group("Player").game_ui`（取不到再回退 `get_first_node_in_group("GameUI")`）；mod 远端 proxy `_disable_local_nodes` 把镜像 `GameUI`/`Camera2D` 移出 `"GameUI"`/`"PlayerCamera"` 组，避免客机支援 EX 条挂到隐藏镜像 UI、以及 `lifebuoy`/`yukari_doll` 联机取错相机。
 - 角色专属通道：玩家状态携带 `character_state:int` + `heading:Vector2`；本体 `script/player.gd` 默认**汇总子节点（PS）**的 `get/apply_network_character_state`；已接 `aris_armed`（悬浮喷气 `is_hovering`）与 `mashiro` PS（蓄力发光）；其它角色/PS 覆写同名方法即自动同步。跟随 sprite 的**持续**视觉（位置/偏移）另走**逐帧**钩子 `apply_network_character_visual(sprite_y, delta)`（`coop_player_proxy._apply_visual_state` 每帧调用；`character_state` 只在变化时回调，承载不了连续位移）。
 - 受伤类道具清弹（救生圈 `lifebuoy`）：本体 `lifebuoy.gd` 触发时经新增 `ExtensionHooks.on_enemy_bullet_clear(pos, radius)` 通知 mod；mod 本机即时按半径清 `group EnemyBullet`（普通弹 `bullet_clear`、导弹 `enemy_missile_1` 无 `bullet_clear` → `idle_state`），非 host 再 `rpc_id(1, "_server_enemy_bullet_clear", pos, radius)` 请求 host 权威清理——host 清真子弹经既有 `on_projectile_despawned`(`net_visual_id`) 广播 `_despawn_visual_bullet`，各端一致消失。带 `source_faction==ENEMY_SIDE` 过滤 + `_rate_allow_tokens` + 归属校验（`player_by_peer_id` 距触发点 ≤400）；**不清**激光/狙击/爆炸 AoE（三者不在 `EnemyBullet` 组）。本体侧另修 `lifebuoy.tscn` 的 `Area2D.collision_mask` `65536`→`128`（恢复单机清普通弹）。
 - 场景切换广播：host 调 `change_scene` 时广播 `_remote_change_scene(path, roster)`，client 跟随并用各自选择的角色场景实例化（`_server_player_selected` 上报选择）。
 - 主菜单 COOP 按钮 + 覆盖层：经 `ExtensionHooks.populate_menu_buttons` 注入 `res://ui/menu_button.tscn`（`button_id="coop"`，**扫描 `game_quit` 索引后 `move_child` 置于 QUIT 之上**）；点击发 `GameEvents.menu_button("coop")` → entry 打开 `ui/coop_menu.tscn` 覆盖层（挂菜单 `CanvasLayer` 下）。
-  - 覆盖层为 **option 菜单式布局**：左侧 `LAN` / `RELAY` 页签**实例化本体 `res://ui/option_button.tscn`**，放在 `Node2D` 下的 `VBoxContainer` 中（自上而下 `LAN`→`RELAY`，宽 97 对齐本体 option 按钮；`button_id="coop_lan"/"coop_relay"`，高亮条改为绿色 `Color(0.0, 0.837, 0.295)`；受容器管理，覆盖层可见时才排序）。因 `option_button` 根为 `MOUSE_FILTER_IGNORE` 且未选中时高亮 `ColorRect` 宽度为 0，运行时把页签根设为 `STOP`、其子节点与 `VBoxContainer` 设为 `IGNORE`，让整块页签成为唯一命中目标（否则未选中页签无悬停/点击）；右侧 `Panel` 内容顶部常驻「玩家 ID」行（`Label` + `LineEdit %PlayerIdInput` + `Button %PlayerIdConfirm`，所有页签可见），下方含 Host/Join + 本机 IP、Relay 服务器/房间号/创建/加入 + `Saki 服务器` 快捷填充、底部状态点 + 状态文案。
-  - 顶部为滚动横幅（`coop_icon.png` + `res://shaders/scrolling_bkgd.gdshader`，绿色 tint）；进场/退场照搬联机版：整页 `coop_in`/`coop_out`（`anchor_left/right` 左右擦除）+ 内容面板 `panel_option_in/out`（滑入 (146,48) 并回弹）。
+  - 覆盖层为 **option 菜单式布局**：左侧 `LAN` / `RELAY` / `OPTION` 页签**实例化本体 `res://ui/option_button.tscn`**，放在 `Node2D` 下的 `VBoxContainer` 中（宽 118；页签文字用共享 `option_button.text`，不再额外挂 `lan_label`/`relay_label`/`option_label`；`button_id="coop_lan"/"coop_relay"/"coop_option"`，高亮条改为绿色 `Color(0.0, 0.837, 0.295)`；受容器管理，覆盖层可见时才排序）。因 `option_button` 根为 `MOUSE_FILTER_IGNORE` 且未选中时高亮 `ColorRect` 宽度为 0，运行时把页签根设为 `STOP`、其子节点与 `VBoxContainer` 设为 `IGNORE`，让整块页签成为唯一命中目标（否则未选中页签无悬停/点击）；右侧 `Panel` 内容顶部常驻「玩家 ID」行（`Label` + `LineEdit %PlayerIdInput` + `Button %PlayerIdConfirm`，所有页签可见），下方含 Host/Join + 本机 IP、Relay 服务器/房间号/创建/加入、底部状态点 + 状态文案。
+  - 顶部为滚动横幅（`coop_icon.png` + `res://shaders/scrolling_bkgd.gdshader`，绿色 tint）；进场/退场照搬联机版：整页 `coop_in`/`coop_out`（`anchor_left/right` 左右擦除）+ 内容面板 `panel_option_in/out`（滑入 (146,32) 并回弹）。
   - 页签点击由 `option_button` 自身播放 `selected` 并发 `GameEvents.menu_button("coop_lan"/"coop_relay")`，覆盖层据此切模式；取消选中用 `play_backwards("on_select")` 而非 `on_out`——因为 `option_button` 的 `on_out`/`RESET` 把 `.:position` 写死为 (24,40)，会破坏容器排版（`on_select` 只动 `offset_transform_position`，不碰 `position`）。
   - 适配点：`NetworkManager.*` → `CoopNet.instance.*`；联机版的 `Game.is_ui_cancel/is_ui_accept/is_gamepad_event` 在本 mod 内本地实现；本体 `return.tscn` 的 `pause_press` 行为被改写为「关闭覆盖层」；覆盖层关闭时 `visible=false`（开启时根 Control `mouse_filter=STOP` 整屏拦截）。
+  - **2026-10-18 卡片化**：右侧改为标题 + `PageScroll`（Player ID 卡片 + 当前页）+ 固定状态栏；LAN 页 `LanSplit` 左 272（Connection / Share address 卡片）、右 190（LAN rooms 常驻列表，点击房间直接加入），Relay / OPTION 使用卡片与紧凑字号（分区 12 / 行 13 / LAN 分栏行 12 / 按钮与输入 11 / 说明 IP 9）。`PageScroll`、竖向滚动条和动态房间按钮都必须登记进 `_build_interactive_controls()`；`coop_option` 自带 `coop_theme.tres`，本体 option 的 COOP 页同步获得卡片与像素控件样式。仅保留状态色（扫描琥珀/连接绿/失败红/离线灰）、IP 青和扫描点动画；分区标题与 COOP 题头恢复灰/白 regular，数值白 regular。扫描状态每 `0.38s` 循环 `1→2→3` 个点。ESC 通过 `_input` 的 `_handle_cancel_input()` 关闭覆盖层；服务器子菜单打开时先只关子菜单，删除确认框打开时交给弹窗处理。
   - 联机流程入口：开房成功（LAN `host_game` / Relay `relay_room_created`）后 `CoopNet` 自动 `enter_lobby()` 进入准备房（测试房），不再有 `Start`/`Test Room` 按钮。选人→就绪→房主难度→进关卡见下文「准备房流程」。
   - 本地化：`i18n/coop_i18n.gd` 运行时构建 **zh_CN/en/pt/vi_VN** 四语 `coop_*` 翻译并 `TranslationServer.add_translation`，无需改本体 CSV。
 - 对齐联机版的生成/流程（**纯 mod 侧，不改本体**）：
@@ -151,7 +412,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **LAN 房间发现**（`net/coop_lan_discovery.gd`，常驻于 `CoopNet`）：独立 UDP，`DISCOVERY_PORT=24592`；host 开服后每 1s 广播 JSON（`{magic:ETN_COOP, pv, name, port, players, max, mode, game_version}`），**只发不收、绑临时端口**；client 在 LAN 页自动 `browse_start()` 收包、按 `ip:port` 去重、`2.5s` 超时剔除。`ui/coop_menu.gd` 在 `JoinRow` 下动态构建房间列表（点击即填 IP 并加入）。同机自测兜底：额外单播一份到 `127.0.0.1:24592`。
 - **版本/协议握手**（`coop_net.gd`）：`PROTOCOL_VERSION` + `MOD_VERSION` + `Game.version_number`；client 连接后 `rpc_id(1,"_client_hello",...)`，host 校验，不一致 `_hello_reject(reason)` 并**延迟 0.5s 再踢**（立即 disconnect 会丢可靠包）；`_on_peer_connected` 不再立即发 lobby/roster，改由握手通过后 `_accept_peer` 执行；未握手连接 5s 超时踢除。i18n `coop_version_mismatch`。版本比较（`_versions_equal`）按**数字段**进行、**忽略 `-test` 等后缀**，故 `v0.5.1.2-test` 与 `v0.5.1.2` 视为同版本、可互通。**2026-10-08 加固**：`PROTOCOL_VERSION` 1→2（RPC 契约变更即递增）；host 现在**真正校验 `MOD_VERSION`**（此前 README 声称但代码漏项）；客机发 `_client_hello` 后 `HELLO_ACCEPT_TIMEOUT_MSEC=30000` 内收不到 `_hello_accept`/有效 `_hello_reject` → 关闭并提示 `coop_status_handshake_timeout`（**2026-10-11 由 6000 放宽到 30000，见下**）；`_hello_reject(reason: String = "")` 默认参兼容旧房主 0 参 reject。**中继重复加入**：客户端 `create_relay_room`/`join_relay_room` 有 in-flight 防抖（`is_connect_in_flight()`）+ 菜单按钮锁定，`coop_relay_peer._close` 先发 `leave_room`；服务端 `server/relay_server.py` 维护 `Room.pending`、同 token 覆盖去重、`alloc_peer_id` 复用空出的 id、容量含 pending、只对已准入 peer 广播 `peer_disconnected`。**2026-10-11 移动流量下放宽握手超时**：手机流量 WS/TCP 握手常 >10s，原先 mod 自加的时间过短会把慢握手提前掐断（`CONNECT_TIMEOUT_MSEC=10000` 先触发）→ 统一放宽到 **30s**：`coop_relay_peer.gd` 的 `CONNECT_TIMEOUT_MSEC`/`JOIN_HANDSHAKE_TIMEOUT_MSEC` 与 `coop_net.gd` 的 `HELLO_ACCEPT_TIMEOUT_MSEC`（客机）/`HELLO_TIMEOUT_MSEC`（房主踢未握手，须 ≥ 客机端）均 30000。另修一处缺口：原先 `_join_handshake_started_msec` 只在收到 `join_prepared` 时才起算，导致「WS 已 open 但 `room_created`/`join_prepared` 一直不来」无超时会永久卡在 CONNECTING——现在**发送建/入房控制帧时即起算**，`room_created`/`join_admitted` 清除。（联机版参考实现 `Enter-The-Nyangeon-Co-op` 对 WS 连接/握手**无任何超时**，旧版 `ETN_coop_0.4.1.3` 只有入房段 15s。）
 - **实时战绩面板（可编辑场景）**：`ui/coop_scoreboard.tscn`（+ 行模板 `ui/coop_scoreboard_row.tscn`，脚本 `ui/coop_scoreboard.gd`）。按住 `coop_scoreboard`（运行时注册，默认 `Tab`/手柄 Back）显示，居中、无压暗底，行按伤害降序。**静态布局（面板/标题/表头/列宽/字体/颜色/位置）全在 `.tscn` 里，可直接在编辑器手动调整**；脚本只负责输入、按 `CoopNet.team_stats` 实例化行并填 `%Name/%Kills/%Damage/%Coins`（大数缩写规则：**伤害 ≥1000 起**；**击杀 ≥10万、金币 ≥100万** 才用 **K/M/B/T**——低于阈值显示完整数字；1 位小数去尾零 + 进位保护，如 `999950→1M`。阈值按列宽估算：击杀列 60px、金币列 70px，`BoutiqueBitmap9x9 @ font_size 8` 数字约 4.8px/位）。**移动端联动 + 左移避让（2026-10-08）**：移动端无 `coop_scoreboard` 按键，改为**点开聊天（输入态 `is_composing()`）时一起显示战绩**（对方消息触发的 peek 不触发，避免干扰）；当聊天窗显示时（`is_window_visible()`），战绩栏整层经 `CanvasLayer.offset` 按两者实际尺寸**左移**——用 `_center.size` + `_panel.size` 推未偏移右缘，右缘不越过聊天窗左缘（留 `CHAT_GAP=6px`，重叠 ≤0 不移动），**双端均生效**。聊天接口 `is_composing()`/`is_window_visible()`/`get_window_rect()` 由 `coop_chat.gd` 提供。
-- **战绩数据（host 权威）**：按 peer 累计 `team_stats={kills,damage,coins}`——伤害在 `_on_server_enemy_damage_taken`（本地命中）与 `_server_enemy_hit`（客机转发命中，`suppress_feedback=true` 不发 `damage_taken` 故需单列）两处累加；击杀在 `_on_server_enemy_dead` 按 `last_attacker_by_net_id` 归属；每 1s `_remote_team_stats` 广播。i18n `coop_sb_*`。**行生命周期（2026-10-08）**：① **加入即建行**——`_accept_peer`（握手通过）与 `_on_first_round_add`（host）调 `_ensure_team_stat(pid)` + `_broadcast_team_stats()`，准备房有玩家进来即出现 0 行（周期广播 `battle_active` 在准备房已为 true，数值实时更新）；② **房主正式开始清零**——`_broadcast_roster()`（房主选关/开战唯一出口）调 `_reset_team_stats()`：清空 `team_stats` 后按当前 `multiplayer.get_peers()` 重建**全员 0 行**并广播，准备房/测试房累计不带入正式关卡；③ 掉线仍**保留行**（`:882` 注释，配合重连；不重连的幽灵行会在下次正式开始清零时按当前 peers 重建而消失）。
+- **战绩数据（host 权威）**：按 peer 累计 `team_stats={kills,damage,coins}`——伤害在 `_on_server_enemy_damage_taken`（本地命中）与 `_server_enemy_hit`（客机转发命中，`suppress_feedback=true` 不发 `damage_taken` 故需单列）两处累加；击杀在 `_on_server_enemy_dead` 按 `last_attacker_by_net_id` 归属；每 1s `_remote_team_stats` 广播。i18n `coop_sb_*`。**行生命周期（2026-10-08）**：① **加入即建行**——`_accept_peer`（握手通过）与 `_on_first_round_add`（host）调 `_ensure_team_stat(pid)` + `_broadcast_team_stats()`，准备房有玩家进来即出现 0 行（周期广播 `battle_active` 在准备房已为 true，数值实时更新）；② **房主正式开始清零**——`_broadcast_roster()`（房主选关/开战唯一出口）调 `_reset_team_stats()`：清空 `team_stats` 后按当前 `multiplayer.get_peers()` 重建**全员 0 行**并广播，准备房/测试房累计不带入正式关卡；③ 掉线仍**保留行**（`net/coop_net.gd:1030` 注释，配合重连；不重连的幽灵行会在下次正式开始清零时按当前 peers 重建而消失）。
   - **金币 = 各玩家「各自获取」**（不再显示全员相同的共享总额）：`_broadcast_team_stats` 不再把 `coins` 覆盖为共享总额。归属来源两类——① **共享金币拾取**归**拾取者**：host 在 `_do_shared_coin_pickup` 记 `get_unique_id()`，client 拾取经 `_server_pickup_coin` 记 `get_remote_sender_id()`（经 `_add_team_coins`）；② **个人金币加成**（满血医疗箱转金币 / coin_return / chocolate_coin / atlantis medal / 策反清场结算）都经既有 `GameEvents.player_coins_get` 发出 → `_on_local_coins_get` 上报 host 归属本人。二者靠 `_applying_shared_coin` 抑制标记区分：`_apply_shared_coin_local` 发 `player_coins_get` 前打标记、发后清除，故共享拾取不会被个人通道重复计入（**零本体改动**）。
 - **自测**：`--coop-devdiscover`（只浏览进程，打印 `dev-discover rooms=N`）；`--coop-devbadver`（模拟版本不一致，验证被拒）；`dev status` 附 `team=`。
 - **调试窗口开关（OPTION 页，供手机无 F4）**：`ui/coop_menu.tscn` 的 OPTION 页**拉杆下方**新增 `RowDebugHud`（`Label` + 复用 `res://ui/option_toggle.tscn` 开关，样式同本体 FullScreen/Shake/VSync：18×18、不横向拉伸、无 ON/OFF 文本），持久化到 `coop_settings` 的 `[debug] debug_hud`；`entry` 启动即按存档 `set_shown`。菜单经组 `CoopNetDebugHud` 查找 HUD。F4 / `--coop-devhud` 仍保留。
@@ -224,7 +485,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 
 ### 假人复活（预置沙包）不能当永久死亡
 - **现象**：客机击杀测试房沙包后，客机镜像直接消失；主机沙包仍在并回满血。
-- **根因**：沙包 `scenes/enemies/sandbag.gd:on_dead()` → `stats.spawn_hp()`（`script/EnemyStats.gd:134-136`，复位 `dead_lock`）**回满血复活**，且 `on_dead` 为 `call_deferred`；而 `_on_server_enemy_dead` 在 `is_dead` 一触发就立即 `erase` net_id + `rpc("_despawn_enemy_remote")`，**发生在复活之前** → 客机镜像被删、主机 net_id 已丢且 `is_dead`（ONE_SHOT）未重连。
+- **根因**：沙包 `scenes/enemies/sandbag.gd:on_dead()` → `stats.spawn_hp()`（`script/EnemyStats.gd:139-141`，复位 `dead_lock`）**回满血复活**，且 `on_dead` 为 `call_deferred`；而 `_on_server_enemy_dead` 在 `is_dead` 一触发就立即 `erase` net_id + `rpc("_despawn_enemy_remote")`，**发生在复活之前** → 客机镜像被删、主机 net_id 已丢且 `is_dead`（ONE_SHOT）未重连。
 - **修法**：`_on_server_enemy_dead` 先发死亡演出，`await get_tree().process_frame ×2` 后判 `enemy.stats.hp > 0`：**复活** → 保留 net_id + `_connect_enemy_dead()` 重连、不发 despawn（快照把满血同步给客机）；否则真死 → 原 despawn。`is_dead` 连接抽出 `_connect_enemy_dead()` 复用。
 - **实测**（`--coop-devpreplaced` 客机致命 999）：两端 `count=10 hp#0=35`（客机镜像不消失、两端回满血）；无 `SCRIPT ERROR`。正常（非致命）命中同步仍一致。
 
@@ -295,7 +556,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 
 ### #1 敌人命中预测（客机）
 - **`net/coop_enemy_proxy.gd`（重写）**：维护 `auth_hp` 与 `pending_damage` 列表；`note_predicted_damage(amount)` 即时下调镜像显示血量并返回预测值；`apply_snapshot` 用 host 快照校正/确认 pending；若镜像被预测死亡而快照仍 `hp>0`，`_revive_local_mirror()` 复活（清 `predicted_dead`、`active_state`）。仍按快照速度驱动位置与 `graphics.scale.x` 朝向。
-- **`net/coop_net.gd`**：`_get_predicted_enemy_damage`（叠 `global_hurt_damage`）、`_predict_enemy_death`；`_intercept_enemy_damage` / `_gate_projectile_self_hit` 在命中瞬间 `_replay_hit_feedback`（闪白+飘字）+ `_predict_enemy_death`，随后才转发 host。
+- **`net/coop_net.gd`**：`_get_predicted_enemy_damage`（当前未使用）、`_predict_enemy_death`；`_intercept_enemy_damage` / `_gate_projectile_self_hit` 在命中瞬间 `_replay_hit_feedback`（闪白+飘字）+ `_predict_enemy_death`，随后才转发 host。
 - **回声去重**：`_remote_hit_feedback(net_id, actual, cfg, attacker, predicted)`；`_server_enemy_hit` 发 `predicted=true`（攻击者已本地预测，跳过）、`_on_server_enemy_damage_taken` 发 `predicted=false`（DOT/自然伤害仍回放）。
 
 ### #6 远程表现（纯视觉）
@@ -320,6 +581,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 ### 视觉清单（`net/coop_item_visuals.gd`）
 - **A 常驻图标**：follow 15 / hat 8 / rail 6 / muzzle 4（id→`<id>_icon.tscn`），挂到**镜像子树内**的对应标记（follow 因镜像 Follow 已移出全局组，按字段查找）。实例化后 `_sanitize_groups` 把图标内嵌挂点移出全局组。
 - **内部视觉 7**：`cathedral_candle/energy_supplement/ginseng_doll/kitchen_knife/spiked_shell/life_jacket/little_kei`，`set_script(null)` + 递归剥玩法（Area2D/CollisionShape2D/Timer/Label），`net/coop_visual_driver.gd` 做最小位置驱动。
+- **动态显示同步（2026-10-14）**：菜刀随远端瞄准旋转，世界原点也是合法目标；小小凯伊同步绕行/范围/朝向，救生衣、人形参、特制营养剂同步触发动画和护盾状态。视觉副本使用独立材质/动画库并过滤玩法轨道。
+- **菜刀转向平滑（2026-10-15）**：瞄准点与玩家位置共用快照插值时间，镜像准星、身体和武器统一使用采样目标，避免菜刀只在收包时跳动。无需增加发包频率或修改协议；回归在 60 FPS 连续扫动准星，检查远端刀刃的停帧比例、角度步长及对准误差。
+- **外观唯一性与重建**：按 peer + item_id 复用外观；动态快照可补建缺失副本，镜像重建后恢复缓存。现有房主迁移路径同时迁移道具缓存。
+- **兼容与道具回归**：协议 v6，双方需配套更新，Mod 发布版本为 `0.1.14`（最低本体 `v0.5.2.0`）。`python tests/run_coop_item_visual_checks.py --godot <Godot 路径>` 检查 LAN/Relay 双端道具显示及重复外观。
 - **持久身体**：`utaha_turret`（已由召唤同步覆盖）；`shiroko_drone`/`robotic_vacuum_cleaner` 经 `_hook_visual_roots` 检测后接入召唤通道（`PERSISTENT_BODY_SCENES` + `_register_persistent_body`），仅视觉镜像 + 变换同步。
 - **B 生成型**：`_hook_visual_roots` 扩到 `EquipLayer/FloorLayer`；`player_bullet_launcher` 跳过。
 
@@ -353,7 +618,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **属性重置**：`ui/AbilityBox` 用全局组 `Player` 缓存本机玩家；`spawn_remote_player` 原先"先入树再移出 `Player` 组"，入树窗口内容易被缓存到镜像（显示镜像基础属性）。改：**入树前** `p.remove_from_group("Player")` + `add_to_group("RemotePlayer")`。实测镜像 `in Player group? false`、`PlayerGroupSize=1`。
 
 ## 修复：测试房角色卡换人未同步
-- `ui/character_test_card.gd` 的角色卡选人原先直接替换本地玩家，绕过 `local_player_change_gate` → mod 不广播换人。改为与 `character_test_menu`/`test_menu` 一致：`if not ExtensionHooks.intercept(ExtensionHooks.local_player_change_gate, [player_path, Vector2.ZERO]): ...`。修复后其它端镜像即时更新，无需按重置。
+- `ui/character_test_menu.gd`（`ui/test_menu.gd` 同款接线）的角色卡选人原先直接替换本地玩家，绕过 `local_player_change_gate` → mod 不广播换人。改为 `if not ExtensionHooks.intercept(ExtensionHooks.local_player_change_gate, [player_path, Vector2.ZERO]): ...`。修复后其它端镜像即时更新，无需按重置。
 
 ## 召唤物/道具：转向 + 开火表现同步
 - **转向**：本体 `turret_summoned.gd` / `shiroko_drone_icon_2.gd` 实现 `get_network_visual_rotation`/`apply_network_visual_rotation`；`coop_summoned_proxy` 本就优先用它们同步（无需改代理）。镜像端炮台随敌人转向、无人机螺旋桨/机身朝目标转动。
@@ -365,6 +630,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **敌人**：镜像不再本地跑 AI/开火（`active_state()` 后显式停 root 物理 + StateMachine）；快照带 `state` 位，代理端 `transition_state` 驱动镜像动画。
 - **玩家镜像**：状态包带 `max_hp`（血条正确）；身体瞄准旋转；`player_gun_shoot` → 镜像重放开火后坐。
 - **池化道具特效**：新增 `ExtensionHooks.on_visual_activated`，镰刀/火场/毒环/冰环在每次激活时广播（不再只首次）。
+- **参数化视觉（2026-11-08，颜料弹首个接入）**：`on_visual_activated` 支持第二参数 `params: Dictionary`；节点实现 `network_apply_visual(params)` 时 mod 会带上参数广播（`_sanitize_visual_params` 白名单），接收端 `spawn_visual_effect` 调 `network_apply_visual`；`SAFE_VISUAL_SCENE_PREFIXES` 增 `res://scenes/effects/`、`SAFE_VISUAL_METHODS` 增 `network_apply_visual`；实现该方法的节点跳过 child_entered_tree 的无参广播。颜料弹远端到达后在本地铺同色 `floor_paint`（纯表现）。
+- **异常颜料/地面颜料/Serina 回血（2026-11-08）**：`anomaly_paint`/`floor_paint` 接 `network_apply_visual`（element/color，广播节流 100/120ms）；Serina 每秒回血用 `on_support_heal` 在远端 `Aura` 克隆补播（host 转发、发送端不回显）；协议 v9、`MOD_VERSION` 0.1.18。
+- **Serina 重做后 EX 视觉（2026-11-08）**：远端支援光环克隆显式调 `Aura.play(镜像玩家)`（场景已无 AnimationPlayer，旧 `new_animation` 分支失效），结束 `Aura.stop()` 后延迟 0.35s 释放保留收拢；旧分支保留兼容。
 - **召唤**：炮台装弹动画走 `on_summoned_action("reload")`；扫地机补 `get/apply_network_visual_rotation`。
 - **敌人部件**：镜像生成后激活 `body_part`。
 - **Boss**：`goliath`/`erosion_tower_group` 镜像端跳过相机/暂停演出（避免镜像本地 pause），只播动画。
@@ -403,7 +671,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 ## 敌人部件（body_part）：hp / 闪白 / 碎裂 / 预测同步
 - **背景**：部件（`EnemyPart`）此前**完全没同步**——部件镜像没有 `net_id` meta，伤害拦截直接放行，客机打部件只在本地镜像掉血，host 真实部件也各算各的。
 - **识别**：镜像部件打 `coop_owner_net_id`/`coop_part_index` meta；`_net_entity_of` 优先返回部件节点。
-- **客机命中（与根同款即时预测）**：`_handle_part_hit` → `_get_predicted_enemy_damage` + `_replay_hit_feedback`（闪白；部件无飘字节点故无飘字）+ 乐观扣血/预测碎裂 → `rpc_id(1,"_server_enemy_part_hit",...)`。
+- **客机命中（与根同款即时预测）**：`_handle_part_hit` → `_replay_hit_feedback`（闪白；部件无飘字节点故无飘字）+ 乐观扣血/预测碎裂 → `rpc_id(1,"_server_enemy_part_hit",...)`。（原述的 `_get_predicted_enemy_damage` 当前未使用。）
 - **host 权威**：`_server_enemy_part_hit` 用 `take_damage(data,true,false)`（不抑制 → host 原生闪白/受击音 + `damage_taken`）；`_connect_enemy_parts` 连部件 `damage_taken` → 广播 `_remote_enemy_part_hp(net_id,idx,hp,true)`（host 自身打 + 客机转发的单一广播点）。
 - **镜像应用**：写 `predicted_hp`、撤销/触发 `predicted_dead`；`hp<=0` → `stats.hp=0` + `idle_state`（碎裂）；否则写 hp + 限流 `_hurt_flash`；`active_state()` 会重置满血，须在其后再写 hp。
 - **晚加入**：`_enemy_part_hps` 随 `_spawn_enemy_remote(...,part_hps)` 一次性下发（`register_enemy_spawn` / `_send_existing_enemies_to_peer`）。
@@ -495,7 +763,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **选人阶段守卫**：`_server_player_selected` 在 `_select_flow_active` 时**只记录** `selected_player_scene_by_peer`，不再自动 `_broadcast_roster`（否则选完人立刻开战、跳过难度）。
 - **就绪**：`report_select_ready(bool)` → host `_set_select_ready`；全员就绪 → `_maybe_finish_select()` 广播 `_remote_select_all_ready`（非 host 转「等待房主选择」）。
 - **ESC 分层语义**：① 选人层（房主尚未选角色）按 `ESC` → `abort_select_to_lobby()`：取消整轮选人、全员回准备房并**解除暂停**；客机在选人层按 `ESC` 仅被吞掉（不弹本体暂停菜单）。② 已就绪遮罩按 `ESC` → 仅取消**本人**就绪、回选人层（世界保持暂停）；全员就绪后客机锁定。③ 难度面板按 `ESC` → `cancel_select()` 广播 `_remote_select_cancelled`，全员清 ready、回选人层（世界保持暂停）。
-- **进关卡**：难度按钮走本体 `level_button` → `GameEvents.change_scene(main, player)` → `_gate_change_scene` 的 `ALL_READY` 分支（先解除暂停）`_broadcast_roster()` 放行；`level_state` 现含 `game_mode` 数组（`_build/_apply_level_state`）。
+- **进关卡**：难度按钮走本体 `level_button` → `GameEvents.change_scene(main, player)` → `_gate_change_scene` 的 `ALL_READY` 分支（先解除暂停）`_broadcast_roster()` 放行；`level_state` 现含 `game_mode` 数组（`_build/_apply_level_state`）。⚠️ `coop_difficulty.gd` 以自身作为 `level_select`，**必须声明 `transition_started`**（`ui/level_button.gd:_on_timer_timeout` 会直接写它；缺失时是运行时错误并中断回调，表现为点难度后卡在难度界面）。2026-10-24 已修，回归见 `tests/run_coop_difficulty_start_checks.py`。
 - **`_on_character_confirmed` 顺序**：`report_local_selection` → 隐藏并延迟释放选人层 → `_open_ready` → **最后** `report_select_ready`。否则房主作为最后就绪者时，同步触发的 `select_all_ready` 会先开难度面板、随后才叠上「已就绪」把它盖住（已就绪 layer 101 < 难度 102，且 `_close_ready` 立即 `visible=false`）。
 
 ### 界面（新增）
@@ -579,7 +847,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **dev**：`--coop-devcine`（host 强制一次黑幕过场；客机打印 `dev_cinematic_state` 看 `active/paused/marker` 的进入与释放）、`--coop-devfever`（host 强制 FEVER；打印两端 `dev_fever_state` 的 local/remote 计数）。
 
 ## 抛物线金币（coin_box）+ 角色专属状态 + Hina QTE 联机化
-- **coin_box 抛物线（纯 mod）**：host `_on_coin_spawned` 检测到 coin 的父节点是 `PathFollow2D`（抛物线 body）时 `call_deferred` 一帧（等 `drop()` 建好 `curve`）→ `_register_parabola_coin` 读 `parabola.curve` baked 点转世界坐标 → `rpc("_remote_parabola_coin", net_id, points, value, pick_up)`。客机建 coin 镜像（`can_pick=false`）+ `coin_traj`，`_physics_process` 按**墙钟**沿折线采样驱动飞行，落地才 `can_pick=true`；拾取仍走 `_gate_coin_pickup → host 共享`。清理：`_despawn_coin_remote`/`_do_shared_coin_pickup`/`_server_pickup_coin`/`_reset_player_sync` 清 `coin_traj`。
+- **coin_box 抛物线（纯 mod）**：host `_on_coin_spawned` 检测到 coin 的父节点是 `PathFollow2D`（抛物线 body）时 `call_deferred` 一帧（等 `drop()` 建好 `curve`）→ `_register_parabola_coin` 读 `parabola.curve` baked 点转世界坐标 → `rpc("_remote_parabola_coin", net_id, points, value, pick_up, ignore_auto_pick, ignore_coin_mult, personal_pickup)`。客机建 coin 镜像（`can_pick=false`）+ `coin_traj`，`_physics_process` 按**墙钟**沿折线采样驱动飞行，落地才 `can_pick=true`；拾取仍走 `_gate_coin_pickup → host 共享`。清理：`_despawn_coin_remote`/`_do_shared_coin_pickup`/`_server_pickup_coin`/`_reset_player_sync` 清 `coin_traj`。
 - **角色专属状态（int `cstate`，镜像只视觉回放）**：在玩家直接子节点实现 `get/apply_network_character_state`。**铁律：`apply_*` 只写视觉节点，绝不走会发 gameplay 信号的 setter**。
   - Aris（`aris_ps`）：`state = round(k*255)`；apply 直接写 `GraphicsGun/HeatBar.bar.value`/`visible`（+过热动画），**不写 `gun_heat.k`**。
   - Chinatsu（`chinatsu_ps`）：`state = charge & 0xF`；apply 只更新 `ChargeCount/Label.text`。
@@ -588,6 +856,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\mod_sdk\build_coop_mod.ps1
 - **Kasumi 钻头（M5 角色事件）**：钻头是**瞬态**近战（`kasumi_melee.kick_start` 临时实例化），走 `player.broadcast_character_event(&"kasumi_drill", {pos,scale_x,now_t,dur})`；镜像在 `kasumi_ps.apply_network_character_event` 生成**纯视觉**钻头（`set_script(null)` + 关 `Area2D2`，播 `drill_anim`，短暂后释放）。
 - **Hina QTE 联机化（本体 `hina_ps.gd`，`is_lan_session` 门控）**：LAN 下 QTE **不再 `Engine.time_scale` 全局慢放**（会拖慢本机、房主端还会饿死网络节奏），改为**等比慢放 QTE 动画**（`qte_bar/AnimationPlayer.speed_scale = 0.07`，bar 移动本就是 `qte_anim` 的 `bar:position` 轨道）；`check_qte`/`qte_false`/`_exit_tree` 恢复 `speed_scale=1`。单机行为不变。
 - **dev**：`--coop-devparabola`（host 生成一枚抛物线金币，打印两端轨迹/位置）、`--coop-devhina`（打印 `Engine.time_scale` 应恒 1 与 QTE 动画 `speed_scale`）。
+- **SUPERSEDED: 2026-11-20（0.1.25 / 协议 v12）**：上面这条 coin 抛物线同步已被「`get_trajectory()` + `duration`」取代——本体 `parabola_path` 改为 Node2D 代码弹道，host 在 `on_coin_spawned` 同步广播折线与实际总时长，客机不再固定 3s；详见顶部 2026-11-20 一节。
 
 ## 延迟小字（两个聊天按钮下方）
 - **位置**：主 HUD 聊天按钮（代码构建 `CoopChatButton`，挂 `$GameUI/AmmoPosition`）正下方用**代码构建**的 `_ping_label`（兄弟节点、`PING_POS = BTN_POS + (-10, 32)`）；升级页聊天按钮 `%UpgradeChatButton` 下方是**场景节点** `%UpgradePingLabel`（`coop_chat.tscn`，编辑器可调）。二者均只在 **LAN + 本地玩家有效**（升级小字另需升级阶段）时显示。

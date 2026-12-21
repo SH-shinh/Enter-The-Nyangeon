@@ -6,6 +6,9 @@ extends RefCounted
 const LOCALES: Array[String] = ["zh_CN", "en", "pt", "vi_VN"]
 
 const MESSAGES: Dictionary = {
+	"coop_status_extension_preparing": {"zh_CN": "正在准备组网…", "en": "Preparing network…", "pt": "Preparando a rede…", "vi_VN": "Đang chuẩn bị mạng…"},
+	"coop_status_extension_ready": {"zh_CN": "组网已就绪，正在建立游戏连接", "en": "Network ready; establishing game connection", "pt": "Rede pronta; conectando ao jogo", "vi_VN": "Mạng sẵn sàng; đang kết nối trò chơi"},
+	"coop_status_extension_failed": {"zh_CN": "组网失败，请检查连接设置", "en": "Network setup failed; check connection settings", "pt": "Falha na rede; verifique as configurações", "vi_VN": "Thiết lập mạng thất bại; kiểm tra cài đặt"},
 	"coop_title": {"zh_CN": "联机", "en": "CO-OP", "pt": "CO-OP", "vi_VN": "CO-OP"},
 	"coop_mode_lan": {"zh_CN": "局域网", "en": "LAN", "pt": "LAN", "vi_VN": "LAN"},
 	"coop_mode_lan_label": {"zh_CN": "公网/局域网", "en": "Internet/LAN", "pt": "Internet/LAN", "vi_VN": "Internet/LAN"},
@@ -16,14 +19,14 @@ const MESSAGES: Dictionary = {
 	"coop_mode_subtitle_dedicated": {"zh_CN": "专用服务器（暂不可用）", "en": "Dedicated server (unavailable)", "pt": "Servidor dedicado (indisponível)", "vi_VN": "Máy chủ riêng (không khả dụng)"},
 	"coop_host": {"zh_CN": "开服", "en": "HOST", "pt": "HOSPEDAR", "vi_VN": "TẠO PHÒNG"},
 	"coop_join": {"zh_CN": "加入", "en": "JOIN", "pt": "ENTRAR", "vi_VN": "THAM GIA"},
-	"coop_host_lan_ip_placeholder": {"zh_CN": "主机地址（IP / 域名）", "en": "Host address (IP / domain)", "pt": "Endereço do host (IP / domínio)", "vi_VN": "Địa chỉ chủ phòng (IP / tên miền)"},
+	"coop_host_lan_ip_placeholder": {"zh_CN": "IP / 域名", "en": "IP / domain", "pt": "IP / domínio", "vi_VN": "IP / tên miền"},
 	"coop_lan_port": {"zh_CN": "端口", "en": "Port", "pt": "Porta", "vi_VN": "Cổng"},
 	"coop_share_address": {"zh_CN": "分享地址", "en": "Share address", "pt": "Compartilhar endereço", "vi_VN": "Chia sẻ địa chỉ"},
 	"coop_addr_lan": {"zh_CN": "局域网", "en": "LAN", "pt": "LAN", "vi_VN": "LAN"},
 	"coop_addr_public": {"zh_CN": "公网", "en": "Internet", "pt": "Internet", "vi_VN": "Internet"},
 	"coop_addr_public_unavailable": {"zh_CN": "公网地址暂不可用，请手动填入公网 IP 或改用中继", "en": "Public address unavailable; enter your public IP manually or use relay", "pt": "Endereço público indisponível; informe o IP público ou use relay", "vi_VN": "Địa chỉ công khai không khả dụng; nhập IP công khai hoặc dùng relay"},
 	"coop_copied": {"zh_CN": "地址已复制", "en": "Address copied", "pt": "Endereço copiado", "vi_VN": "Đã sao chép địa chỉ"},
-	"coop_manual_ip_placeholder": {"zh_CN": "公网地址（IP / 域名[:端口]）", "en": "Public address (IP / domain[:port])", "pt": "Endereço público (IP / domínio[:porta])", "vi_VN": "Địa chỉ công khai (IP / tên miền[:cổng])"},
+	"coop_manual_ip_placeholder": {"zh_CN": "公网 IP / 域名", "en": "Public IP / domain", "pt": "IP público / domínio", "vi_VN": "IP / tên miền công khai"},
 	"coop_manual_ip_clear": {"zh_CN": "清除", "en": "Clear", "pt": "Limpar", "vi_VN": "Xóa"},
 	"coop_manual_ip_invalid": {"zh_CN": "公网 IP 无效", "en": "Invalid public IP", "pt": "IP público inválido", "vi_VN": "IP công khai không hợp lệ"},
 	"coop_upnp_failed_hint": {"zh_CN": "UPnP 自动映射失败，请手动填入公网 IP（或在路由器转发端口 / 改用中继）", "en": "UPnP mapping failed; enter your public IP manually (or forward the port / use relay)", "pt": "Falha no UPnP; informe o IP público manualmente (ou encaminhe a porta / use relay)", "vi_VN": "Ánh xạ UPnP thất bại; hãy nhập IP công khai thủ công (hoặc chuyển tiếp cổng / dùng relay)"},
@@ -42,10 +45,12 @@ const MESSAGES: Dictionary = {
 	"coop_lan_note": {"zh_CN": "同一局域网内可直接连接；房主在「选项」开启 UPnP 后，客机填公网 IP:端口即可跨网直连。", "en": "Connect directly within the same LAN; if the host enables UPnP in OPTION, clients can connect over the internet with the public IP:port.", "pt": "Conecte-se na mesma LAN; se o host ativar UPnP em OPÇÕES, clientes podem conectar pela internet com IP:porta público.", "vi_VN": "Kết nối trực tiếp trong cùng LAN; nếu chủ phòng bật UPnP trong TÙY CHỌN, người khác có thể kết nối qua internet bằng IP:cổng công khai."},
 	# LAN 房间发现
 	"coop_lan_scanning": {"zh_CN": "正在扫描局域网…", "en": "Scanning LAN...", "pt": "Procurando na LAN...", "vi_VN": "Đang quét LAN..."},
+	"coop_lan_scanning_base": {"zh_CN": "正在扫描局域网", "en": "Scanning LAN", "pt": "Procurando na LAN", "vi_VN": "Đang quét LAN"},
 	"coop_lan_rooms": {"zh_CN": "局域网房间", "en": "LAN rooms", "pt": "Salas LAN", "vi_VN": "Phòng LAN"},
 	"coop_lan_no_rooms": {"zh_CN": "未发现房间", "en": "No rooms found", "pt": "Nenhuma sala encontrada", "vi_VN": "Không tìm thấy phòng"},
 	# 版本/协议握手
 	"coop_version_mismatch": {"zh_CN": "版本不一致，无法联机", "en": "Version mismatch, cannot join", "pt": "Versão incompatível", "vi_VN": "Phiên bản không khớp"},
+	"coop_session_started": {"zh_CN": "本局已开始选人，请等待下一局后加入", "en": "Selection has started. Please join the next game.", "pt": "A seleção começou. Entre na próxima partida.", "vi_VN": "Đã bắt đầu chọn nhân vật. Hãy tham gia ván tiếp theo."},
 	"coop_status_host_version_old": {"zh_CN": "房主版本过旧，请让对方更新联机 mod", "en": "Host version is outdated; ask them to update the coop mod", "pt": "Versão do host desatualizada; peça para atualizar", "vi_VN": "Chủ phòng cũ; hãy nhờ họ cập nhật mod"},
 	"coop_status_handshake_timeout": {"zh_CN": "联机握手超时，可能版本不匹配", "en": "Handshake timed out (possible version mismatch)", "pt": "Tempo de handshake esgotado (versão incompatível?)", "vi_VN": "Quá hạn bắt tay (có thể lệch phiên bản)"},
 	# 实时战绩面板
@@ -59,14 +64,14 @@ const MESSAGES: Dictionary = {
 	"coop_option_upnp": {"zh_CN": "UPnP 自动端口映射", "en": "UPnP auto port mapping", "pt": "Mapeamento UPnP automático", "vi_VN": "Ánh xạ cổng UPnP tự động"},
 	"coop_on": {"zh_CN": "开", "en": "ON", "pt": "LIG", "vi_VN": "BẬT"},
 	"coop_off": {"zh_CN": "关", "en": "OFF", "pt": "DES", "vi_VN": "TẮT"},
-	"coop_relay_server_placeholder": {"zh_CN": "中继服务器地址", "en": "Relay server address", "pt": "Endereço do servidor relay", "vi_VN": "Địa chỉ máy chủ relay"},
+	"coop_relay_server_placeholder": {"zh_CN": "域名或 IP[:端口]", "en": "Domain or IP[:port]", "pt": "Domínio ou IP[:porta]", "vi_VN": "Tên miền hoặc IP[:cổng]"},
 	"coop_create_room": {"zh_CN": "创建房间", "en": "CREATE ROOM", "pt": "CRIAR SALA", "vi_VN": "TẠO PHÒNG"},
 	"coop_room_code_empty": {"zh_CN": "房间号：-", "en": "Room: -", "pt": "Sala: -", "vi_VN": "Phòng: -"},
 	"coop_room_code_creating": {"zh_CN": "正在创建房间…", "en": "Creating room...", "pt": "Criando sala...", "vi_VN": "Đang tạo phòng..."},
 	"coop_room_code_value": {"zh_CN": "房间号：%s", "en": "Room: %s", "pt": "Sala: %s", "vi_VN": "Phòng: %s"},
 	"coop_room_code_placeholder": {"zh_CN": "房间号", "en": "Room code", "pt": "Código da sala", "vi_VN": "Mã phòng"},
 	"coop_join_room": {"zh_CN": "加入房间", "en": "JOIN ROOM", "pt": "ENTRAR NA SALA", "vi_VN": "VÀO PHÒNG"},
-	"coop_relay_note": {"zh_CN": "跨网络需自建中继服务器。", "en": "Cross-network needs a relay server.", "pt": "Rede externa requer servidor relay.", "vi_VN": "Khác mạng cần máy chủ relay."},
+	"coop_relay_note": {"zh_CN": "自建中继；域名自动查 SRV，端口优先。", "en": "Self-hosted relay; bare domain uses SRV, explicit port first.", "pt": "Relay próprio; domínio usa SRV, porta explícita primeiro.", "vi_VN": "Relay tự dựng; tên miền dùng SRV, cổng ưu tiên trước."},
 	# 已保存的中继服务器列表
 	"coop_saved_servers": {"zh_CN": "已保存的服务器", "en": "Saved servers", "pt": "Servidores salvos", "vi_VN": "Máy chủ đã lưu"},
 	"coop_server_list": {"zh_CN": "服务器列表", "en": "Server list", "pt": "Lista de servidores", "vi_VN": "Danh sách máy chủ"},
@@ -134,6 +139,9 @@ const MESSAGES: Dictionary = {
 	# 选项页：其它联机玩家攻击反馈频率
 	"coop_mode_option": {"zh_CN": "选项", "en": "OPTION", "pt": "OPÇÕES", "vi_VN": "TÙY CHỌN"},
 	"coop_mode_subtitle_option": {"zh_CN": "其它联机玩家攻击反馈频率", "en": "Other players' attack feedback frequency", "pt": "Frequência de feedback dos outros jogadores", "vi_VN": "Tần suất phản hồi đòn của người khác"},
+	"coop_section_connection": {"zh_CN": "连接", "en": "Connection", "pt": "Conexão", "vi_VN": "Kết nối"},
+	"coop_section_remote": {"zh_CN": "其他玩家", "en": "Other players", "pt": "Outros jogadores", "vi_VN": "Người chơi khác"},
+	"coop_section_display": {"zh_CN": "显示与网络", "en": "Display & Network", "pt": "Exibição e rede", "vi_VN": "Hiển thị và mạng"},
 	"coop_option_remote_effect": {"zh_CN": "其它玩家特效", "en": "Others' effects", "pt": "Efeitos dos outros", "vi_VN": "Hiệu ứng người khác"},
 	"coop_option_remote_flash": {"zh_CN": "其它玩家闪白", "en": "Others' hit flash", "pt": "Flash dos outros", "vi_VN": "Chớp trắng người khác"},
 	"coop_option_remote_text": {"zh_CN": "其它玩家飘字", "en": "Others' damage text", "pt": "Texto de dano dos outros", "vi_VN": "Số sát thương người khác"},
@@ -165,10 +173,32 @@ const MESSAGES: Dictionary = {
 	"coop_chat_placeholder": {"zh_CN": "输入消息…", "en": "Type a message...", "pt": "Digite uma mensagem...", "vi_VN": "Nhập tin nhắn..."},
 	# MOD 面板描述（以中文原句为键；pt/vi 未给，install() 自动回落 en）
 	"由荻某人的ETN联机版移植，SH移植并添加部分内容。": {"zh_CN": "由荻某人的ETN联机版移植，SH移植并添加部分内容。", "en": "Ported from 荻某人's ETN co-op version; ported and partially extended by SH."},
+	# mod 构建/版本不一致警告（同版本号不同构建很常见：改过内容重打包）
+	# 加入时的 mod 不一致弹窗（进入 / 退出）
+	# 选人保险弹窗
+	"coop_relay_outdated": {"zh_CN": "服务端要求更新 mod 后才能联机", "en": "Server requires a newer mod version", "pt": "O servidor exige uma versão mais nova do mod", "vi_VN": "Máy chủ yêu cầu phiên bản mod mới hơn"},
+	"coop_selected_character": {"zh_CN": "已选择：%s", "en": "Selected: %s", "pt": "Selecionado: %s", "vi_VN": "Đã chọn: %s"},
+	"coop_selection_mismatch_title": {"zh_CN": "角色选择不一致", "en": "Character mismatch", "pt": "Personagem diferente", "vi_VN": "Nhân vật không khớp"},
+	"coop_selection_mismatch_body": {"zh_CN": "主机记录的角色：%s\n你选择的角色：%s", "en": "Host recorded: %s\nYour choice: %s", "pt": "Registrado no host: %s\nSua escolha: %s", "vi_VN": "Chủ phòng ghi nhận: %s\nBạn chọn: %s"},
+	"coop_selection_resend": {"zh_CN": "以我的选择重新上报", "en": "Report my choice", "pt": "Enviar minha escolha", "vi_VN": "Gửi lựa chọn của tôi"},
+	"coop_selection_follow": {"zh_CN": "跟随主机记录", "en": "Follow host", "pt": "Seguir o host", "vi_VN": "Theo chủ phòng"},	"coop_join_warn_title": {"zh_CN": "mod 不一致", "en": "Mod mismatch", "pt": "Mod diferente", "vi_VN": "Mod không khớp"},
+	"coop_join_warn_intro": {"zh_CN": "与主机的 mod 不一致，继续联机可能出现异常：", "en": "Your mods differ from the host; issues may occur:", "pt": "Seus mods diferem do host; podem ocorrer problemas:", "vi_VN": "Mod của bạn khác chủ phòng; có thể gặp lỗi:"},
+	"coop_join_warn_build": {"zh_CN": "联机 mod 构建不一致（主机 %s / 你 %s）", "en": "Co-op mod build mismatch (host %s / you %s)", "pt": "Build do mod co-op diferente (host %s / você %s)", "vi_VN": "Bản dựng mod co-op khác (chủ phòng %s / bạn %s)"},
+	"coop_join_warn_mods": {"zh_CN": "mod 列表不一致：%s", "en": "Mod list mismatch: %s", "pt": "Lista de mods diferente: %s", "vi_VN": "Danh sách mod khác: %s"},
+	"coop_join_enter": {"zh_CN": "进入", "en": "Enter", "pt": "Entrar", "vi_VN": "Vào"},
+	"coop_join_exit": {"zh_CN": "退出", "en": "Leave", "pt": "Sair", "vi_VN": "Thoát"},	"coop_mod_build_mismatch": {"zh_CN": "你的 mod 与主机构建不一致（主机 %s / 你 %s），可能出现异常，建议使用同一安装包", "en": "Your mod build differs from the host (%s / you %s). Issues may occur; use the same package.", "pt": "Seu mod é diferente do host (%s / você %s). Pode haver problemas; use o mesmo pacote.", "vi_VN": "Mod của bạn khác chủ phòng (%s / bạn %s). Có thể gặp lỗi; hãy dùng cùng gói."},
+	"coop_mod_build_mismatch_host": {"zh_CN": "玩家 %s 的 mod 构建与主机不一致", "en": "Player %s has a different mod build than the host", "pt": "O jogador %s tem um mod diferente do host", "vi_VN": "Người chơi %s có mod khác chủ phòng"},
+	"coop_version_mismatch_detail": {"zh_CN": "mod 版本不一致（主机 %s / 你 %s），请更新到同一版本", "en": "Mod version mismatch (host %s / you %s). Update to the same version.", "pt": "Versão do mod diferente (host %s / você %s). Atualize para a mesma versão.", "vi_VN": "Phiên bản mod không khớp (chủ phòng %s / bạn %s). Hãy cập nhật cùng phiên bản."},
 }
 
 
+static var _installed: bool = false
+
+
 static func install() -> void:
+	if _installed:
+		return
+	_installed = true
 	for loc in LOCALES:
 		var t := Translation.new()
 		t.locale = loc
@@ -176,4 +206,6 @@ static func install() -> void:
 			var entry: Dictionary = MESSAGES[key]
 			var text: String = str(entry.get(loc, entry.get("en", "")))
 			t.add_message(StringName(key), StringName(text))
-		TranslationServer.add_translation(t)
+		# 经 ModAPI 注册（ModManager 记账，便于统一管理与后续回收）；异常情况下退回直接注册
+		if not ModAPI.register_translation(t):
+			TranslationServer.add_translation(t)

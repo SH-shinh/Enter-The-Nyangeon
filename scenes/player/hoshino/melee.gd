@@ -41,8 +41,12 @@ func melee_shake():
 	GameEvents.emit_shake_screen( 3, 35, 0.025 )
 
 func control_reset():
-	if player.can_control == false:
-		player.can_control = true
+	# 回合边界对称复位：旧实现只恢复 can_control，can_jump/计时器残留会把下一回合的跳跃锁住。
+	player.can_control = true
+	player.can_jump = true
+	now_time = 0
+	reset_time = 0
+	can_comboo = true
 
 func time_count():
 	if now_time > 0:
@@ -134,7 +138,7 @@ func apply_melee_damage_data():
 func add_damage_data():
 	if !body_group.is_empty():
 		SoundManager.play_sfx("HurtSounds2")
-		ExtensionHooks.notify(ExtensionHooks.on_hit_sfx, ["HurtSounds2", global_position])
+		ExtensionHooks.notify_named("on_hit_sfx", ["HurtSounds2", global_position])
 		for i in body_group:
 			if i == null or not is_instance_valid(i):
 				continue
@@ -165,7 +169,7 @@ func _on_area_2d_body_entered(body):
 		GameEvents.emit_player_melee_hit_enemy(body)
 		body.emit_signal("is_hurt")
 		SoundManager.play_sfx("HurtSounds2")
-		ExtensionHooks.notify(ExtensionHooks.on_hit_sfx, ["HurtSounds2", global_position])
+		ExtensionHooks.notify_named("on_hit_sfx", ["HurtSounds2", global_position])
 	
 	if body.is_in_group("Summoned"):
 		
@@ -175,4 +179,4 @@ func _on_area_2d_body_entered(body):
 		
 		body.stats.emit_signal("is_hurt")
 		SoundManager.play_sfx("HurtSounds2")
-		ExtensionHooks.notify(ExtensionHooks.on_hit_sfx, ["HurtSounds2", global_position])
+		ExtensionHooks.notify_named("on_hit_sfx", ["HurtSounds2", global_position])

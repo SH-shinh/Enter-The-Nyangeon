@@ -27,6 +27,15 @@ signal round_end
 signal round_num_changed(now_round_num: int)
 signal boss_round_start
 signal boss_round_end
+# Boss 遭遇/Boss 回合新事件（稳定载荷；旧 boss_round_start/end 继续保留给已有 mod）
+signal boss_spawned(boss, card)
+signal boss_joined(boss, entry)
+signal boss_defeated(boss)
+signal boss_phase_changed(boss, phase)
+signal boss_encounter_started(entry, plan)
+signal boss_encounter_ended(entry, result)
+signal boss_round_settled(result)
+signal boss_trigger_fired(entry, trigger_name)
 # 非用户暂停锁：演出/升级期间锁住用户暂停菜单（true=锁），避免外部 get_tree().paused 写入与暂停界面可见性失配
 signal pause_lock(locked: bool)
 signal fever_time_start
@@ -84,7 +93,6 @@ signal enemy_spawn
 
 signal shake_screen(length: int,shake_range: float,freq: float)
 
-signal transition_start
 
 signal ability_upgrade_added(upgrade: AbilityUpgrade, current_upgrade: Dictionary)
 signal on_refresh
@@ -94,6 +102,7 @@ signal on_selected
 
 signal scoreboard_select(select_name: String, type_name: String)
 
+signal enemy_damage_calculating(final_damage: int, damage_data: DamageData, body_path: NodePath)
 signal enemy_damage_taken(final_damage: int, damage_data: DamageData, body_path: NodePath) #公共敌人DamageData事件
 signal enemy_damage_taken_dead(final_damage: int, damage_data: DamageData, body_path: NodePath) #公共敌人死亡事件
 signal enemy_heal_taken(final_damage: int, damage_data: HealthChangeData, body_path: NodePath) #公共敌人治疗事件
@@ -105,6 +114,8 @@ signal enemy_critical_hurt(enemy_body: Node)
 signal enemy_body(body: Node ,bullet_body: Node) #子弹击中敌人
 signal enemy_dead_position(dead_position: Vector2)
 signal enemy_buff_added(enemy_buff: Buff, current_buff: Dictionary)
+## 敌人被施加感电（含满层/直写刷新）时发出：震撼弹等联动道具监听。
+signal enemy_shock_applied(enemy: Node)
 signal enemy_fire_hurt(enemy_body: Node)
 signal enemy_explosion_hurt(enemy_body: Node)
 signal enemy_poison_hurt(enemy_body: Node)
@@ -181,9 +192,13 @@ signal floor_layer_group_add(floor_node: Node)
 
 signal gamemode_conflicting(gamemode_group: Array)
 
+# 场地阻挡布局变化：壁垒建墙/清墙、客机镜像墙落地后发出。
+# 召唤物据此复检自己是否被新墙埋住（terrain_blocks_changed 不带参数，监听方自行查询 EnemyNavField）。
+signal terrain_blocks_changed
+
 func change_scene(path: String, player: String):
 	clear_slow()
-	if ExtensionHooks.intercept(ExtensionHooks.change_scene_gate, [path, player]):
+	if ExtensionHooks.intercept_named("change_scene_gate", [path, player]):
 		return
 	change_scene_requested.emit(path, player)
 	var tree := get_tree()
@@ -255,7 +270,7 @@ func emit_round_upgrade_closing():
 	round_upgrade_closing.emit()
 
 func emit_round_upgrade_end():
-	if ExtensionHooks.intercept(ExtensionHooks.round_upgrade_end_gate, []):
+	if ExtensionHooks.intercept_named("round_upgrade_end_gate", []):
 		return
 	round_upgrade_end.emit()
 
@@ -270,6 +285,30 @@ func emit_boss_round_start():
 
 func emit_boss_round_end():
 	boss_round_end.emit()
+
+func emit_boss_spawned(boss, card):
+	boss_spawned.emit(boss, card)
+
+func emit_boss_joined(boss, entry):
+	boss_joined.emit(boss, entry)
+
+func emit_boss_defeated(boss):
+	boss_defeated.emit(boss)
+
+func emit_boss_phase_changed(boss, phase: int):
+	boss_phase_changed.emit(boss, phase)
+
+func emit_boss_encounter_started(entry, plan: Dictionary):
+	boss_encounter_started.emit(entry, plan)
+
+func emit_boss_encounter_ended(entry, result: Dictionary):
+	boss_encounter_ended.emit(entry, result)
+
+func emit_boss_round_settled(result: Dictionary):
+	boss_round_settled.emit(result)
+
+func emit_boss_trigger_fired(entry, trigger_name: StringName):
+	boss_trigger_fired.emit(entry, trigger_name)
 
 func emit_pause_lock(locked: bool):
 	pause_lock.emit(locked)
@@ -329,6 +368,9 @@ func emit_on_selected():
 	on_selected.emit()
 
 #敌人事件信号
+func emit_enemy_damage_calculating(final_damage: int, damage_data: DamageData, body_path: NodePath):
+	enemy_damage_calculating.emit(final_damage, damage_data, body_path)
+
 func emit_enemy_damage_taken(final_damage: int, damage_data: DamageData, body_path: NodePath):
 	enemy_damage_taken.emit(final_damage, damage_data, body_path)
 
@@ -356,6 +398,9 @@ func emit_enemy_dead_position(dead_position: Vector2):
 
 func emit_enemy_buff_added(enemy_buff: Buff, current_buff: Dictionary):
 	enemy_buff_added.emit(enemy_buff, current_buff)
+
+func emit_enemy_shock_applied(enemy: Node):
+	enemy_shock_applied.emit(enemy)
 
 func emit_enemy_fire_hurt(enemy: Node):
 	enemy_fire_hurt.emit(enemy)
@@ -559,11 +604,14 @@ func emit_round_end():
 		clear_slow()
 		round_end.emit()
 
+func force_emit_round_end():
+	round_switch = false
+	clear_slow()
+	round_end.emit()
+
 func emit_fever_time_start():
 	fever_time_start.emit()
 
-func emit_transition_start():
-	transition_start.emit()
 
 func emit_spawn_start():
 	spawn_start.emit()
@@ -587,7 +635,7 @@ func  emit_floor_layer_group_add(floor_node: Node):
 	floor_layer_group_add.emit(floor_node)
 
 func emit_game_over(player_dead: bool):
-	if ExtensionHooks.intercept(ExtensionHooks.game_over_gate, [player_dead]):
+	if ExtensionHooks.intercept_named("game_over_gate", [player_dead]):
 		return
 	clear_slow()
 	game_over.emit(player_dead)
@@ -614,6 +662,10 @@ func emit_map_s_warring():
 
 func emit_map_w_warring():
 	map_w_warring.emit()
+
+# 场地阻挡布局已生效（发信号前调用方必须已 invalidate EnemyNavField，保证监听方查到的是新墙）
+func emit_terrain_blocks_changed():
+	terrain_blocks_changed.emit()
 
 #镜头信号
 func emit_camera_move(mark: Marker2D, black_frame: bool):

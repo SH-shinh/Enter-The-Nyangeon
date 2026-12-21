@@ -12,7 +12,6 @@ const NetDebugHudScript := preload("res://mods/etn_coop/ui/net_debug_hud.gd")
 const ScoreboardScene := preload("res://mods/etn_coop/ui/coop_scoreboard.tscn")
 const ChatScene := preload("res://mods/etn_coop/ui/coop_chat.tscn")
 const MenuButtonScene := preload("res://ui/menu_button.tscn")
-const OptionButtonScene := preload("res://ui/option_button.tscn")
 const CoopOptionPageScene := preload("res://mods/etn_coop/ui/coop_option_page.tscn")
 const CoopI18n := preload("res://mods/etn_coop/i18n/coop_i18n.gd")
 const MENU_FONT := preload("res://fonts/BoutiqueBitmap9x9_1.9.ttf")
@@ -35,6 +34,9 @@ func _dev_on_netcheck(lines: PackedStringArray) -> void:
 
 
 func _ready() -> void:
+	if not GameEvents.has_signal("enemy_damage_calculating"):
+		push_warning("[etn_coop] 当前联机 Mod 需要本体的前置伤害接口，请同时更新本体")
+		return
 	CoopI18n.install()
 	_coop = CoopNetScript.new()
 	_coop.name = "CoopNet"
@@ -63,6 +65,7 @@ func _ready() -> void:
 	get_tree().root.add_child(_downed_indicator)
 	ExtensionHooks.populate_menu_buttons = Callable(self, "_populate_menu_buttons")
 	ExtensionHooks.populate_option_pages = Callable(self, "_populate_option_pages")
+	ExtensionHooks.return_pressed_gate = Callable(self, "_gate_return_pressed")
 	GameEvents.menu_button.connect(_on_menu_button)
 	_coop.get("character_select_requested").connect(_on_character_select_requested)
 	print("[etn_coop] entry ready: hooks installed; F4 net HUD / F10 host / F11 join 127.0.0.1 / F12 leave")
@@ -134,23 +137,8 @@ func _populate_option_pages(menu_box: Node, button_box: Node) -> void:
 	page.name = "CoopOptionPage"
 	menu_box.add_child(page)
 
-	var btn = OptionButtonScene.instantiate()
+	var btn := ModAPI.create_option_tab("option_coop", "COOP", false)
 	btn.name = "CoopOptionButton"
-	btn.set("button_id", "option_coop")
-	var label := Label.new()
-	label.name = "coop_option"
-	label.text = "COOP"
-	label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	label.add_theme_font_override("font", MENU_FONT)
-	label.add_theme_font_size_override("font_size", 19)
-	label.add_theme_color_override("font_color", Color(0, 0, 0, 1))
-	label.add_theme_color_override("font_shadow_color", Color(1, 1, 1, 1))
-	label.add_theme_color_override("font_outline_color", Color(1, 1, 1, 1))
-	label.add_theme_constant_override("shadow_offset_x", 0)
-	label.add_theme_constant_override("shadow_offset_y", 3)
-	label.add_theme_constant_override("outline_size", 4)
-	label.add_theme_constant_override("shadow_outline_size", 2)
-	btn.add_child(label)
 	button_box.add_child(btn)
 
 	# 初始隐藏（未被选中）——option.gd 打开时依赖各页 menu_hide 状态
@@ -171,6 +159,14 @@ func _open_overlay() -> void:
 	_overlay.call("on_coop_selected")
 
 
+# 本体返回按钮的接管点：联机覆盖层打开时只关闭覆盖层，不触发暂停。
+func _gate_return_pressed() -> bool:
+	if _overlay != null and is_instance_valid(_overlay) and bool(_overlay.get("on_coop")):
+		_overlay.call("out_coop_selected")
+		return true
+	return false
+
+
 func _on_character_select_requested() -> void:
 	if _overlay != null and is_instance_valid(_overlay) and _overlay.get("on_coop"):
 		_overlay.call("out_coop_selected")
@@ -189,10 +185,12 @@ func _handle_dev_args() -> void:
 	var mode := ""
 	var target := ""
 	var devbattle := false
+	var devbarricade := false
 	var devenemy := false
 	var devhit := false
 	var devbullet := false
 	var deveffect := false
+	var devload := 0
 	var devcoin := false
 	var devsummon := false
 	var devdown := false
@@ -225,6 +223,7 @@ func _handle_dev_args() -> void:
 	var devnetlag: float = 0.0
 	var devsim: String = ""
 	var devsimreport := false
+	var devvisdump := false
 	var devautoquit: float = 0.0
 	var devsnapbatch: int = 0
 	var devdiscover := false
@@ -262,6 +261,8 @@ func _handle_dev_args() -> void:
 			relay_target = a.substr("--coop-relay-join=".length())
 		elif a == "--coop-devbattle":
 			devbattle = true
+		elif a == "--coop-devbarricade":
+			devbarricade = true
 		elif a == "--coop-devenemy":
 			devenemy = true
 		elif a == "--coop-devhit":
@@ -270,6 +271,9 @@ func _handle_dev_args() -> void:
 			devbullet = true
 		elif a == "--coop-deveffect":
 			deveffect = true
+		elif a.begins_with("--coop-devload="):
+			# 本地压测：不生成实体，按目标速率直接灌视觉批（验证出口预算/降载）
+			devload = int(a.trim_prefix("--coop-devload="))
 		elif a == "--coop-devcoin":
 			devcoin = true
 		elif a == "--coop-devsummon":
@@ -334,6 +338,8 @@ func _handle_dev_args() -> void:
 			devsim = a.substr("--coop-devsim=".length())
 		elif a == "--coop-devsimreport":
 			devsimreport = true
+		elif a == "--coop-visdump":
+			devvisdump = true
 		elif a.begins_with("--coop-devautoquit="):
 			devautoquit = float(a.substr("--coop-devautoquit=".length()))
 		elif a.begins_with("--coop-devsnapbatch="):
@@ -428,6 +434,9 @@ func _handle_dev_args() -> void:
 		return
 	if devautoquit > 0.0:
 		_auto_quit_after(devautoquit)
+	if devvisdump:
+		_coop.call("dev_set_vis_dump", true)
+		print("[etn_coop] vis dump enabled")
 	if devmenu:
 		_open_overlay()
 		await get_tree().process_frame
@@ -540,6 +549,8 @@ func _handle_dev_args() -> void:
 		if devenemy and mode == "host":
 			_coop.call("register_existing_enemies")
 			print("[etn_coop] dev registered %d enemies" % _coop.enemy_by_net_id.size())
+		if devbarricade and mode == "host":
+			await _dev_start_barricade()
 		if devdown and mode == "host":
 			for i in 12:
 				await get_tree().create_timer(0.5).timeout
@@ -561,12 +572,28 @@ func _handle_dev_args() -> void:
 			await get_tree().create_timer(2.5).timeout
 			var h1: int = int(_coop.call("dev_local_hp"))
 			print("[etn_coop] dev self-laser hp before=%d after=%d" % [h0, h1])
+		if mode == "host" and devbullet:
+			for i in 5:
+				_coop.call("dev_spawn_bullet")
+				await get_tree().create_timer(0.3).timeout
+			print("[etn_coop] dev host spawned 5 bullets")
+		if mode == "host" and deveffect:
+			for i in 3:
+				_coop.call("dev_spawn_effect")
+				await get_tree().create_timer(0.3).timeout
+			print("[etn_coop] dev host spawned 3 effects")
+		if devload > 0:
+			# 本地压测：host/join 都可灌，用来验证出口预算与降载
+			_coop.call("dev_start_flood", devload)
+			print("[etn_coop] dev flood started %d KB/s" % devload)
 		if mode == "join":
 			var waited: float = 0.0
 			while not _coop.battle_active and waited < 15.0:
 				await get_tree().create_timer(0.2).timeout
 				waited += 0.2
 			await get_tree().create_timer(0.5).timeout
+			if devbarricade:
+				await _dev_wait_barricade_mirror()
 			var before: int = int(_coop.call("dev_enemy_hp", 1))
 			if devhit:
 				_coop.call("dev_hit_enemy", 1, 30)
@@ -626,6 +653,9 @@ func _handle_dev_args() -> void:
 		print("[etn_coop] dev-drop state=%s" % str(_coop.call("dev_reconnect_state")))
 		await get_tree().create_timer(5.0).timeout
 		print("[etn_coop] dev-drop after state=%s" % str(_coop.call("dev_reconnect_state")))
+		if devbarricade:
+			# 重连后必须还能拿到 host 的壁垒快照，而不是停在断线前的旧 mirror。
+			await _dev_wait_barricade_mirror()
 	if devpause:
 		await get_tree().create_timer(1.0).timeout
 		_coop.call("dev_pause_probe")
@@ -1038,3 +1068,33 @@ func _handle_dev_args() -> void:
 		_coop.call("close_connection", true)
 	await get_tree().process_frame
 	get_tree().quit()
+
+## dev 测试入口：host 真实建一次壁垒，coop 走 walls_built/RPC；client 等到镜像后打印格数。
+func _dev_start_barricade() -> void:
+	var root := get_tree().get_first_node_in_group("FieldModRoot")
+	if root == null:
+		root = get_tree().current_scene
+	if root == null:
+		print("[etn_coop] dev-barricade host no FieldModRoot")
+		return
+	var scene := load("res://scenes/field_mods/barricade.tscn") as PackedScene
+	var chip := load("res://resources/game_mode/chip_barricade.tres") as GameMode
+	if scene == null or chip == null:
+		print("[etn_coop] dev-barricade host scene/chip missing")
+		return
+	var effect = scene.instantiate()
+	root.add_child(effect)
+	await effect.start(chip)
+	_coop.call("_attach_barricade_effect", effect)
+	var data: Dictionary = effect.get_wall_data()
+	print("[etn_coop] dev-barricade host cells=%d" % (data.get("cells", PackedVector2Array()) as PackedVector2Array).size())
+
+func _dev_wait_barricade_mirror() -> void:
+	for i in 20:
+		await get_tree().create_timer(0.5).timeout
+		var mirror = _coop.get("_barricade_mirror")
+		if mirror != null and is_instance_valid(mirror):
+			var data: Dictionary = mirror.get_wall_data()
+			print("[etn_coop] dev-barricade client cells=%d" % (data.get("cells", PackedVector2Array()) as PackedVector2Array).size())
+			return
+	print("[etn_coop] dev-barricade client mirror=null")

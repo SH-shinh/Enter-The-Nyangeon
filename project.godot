@@ -33,12 +33,16 @@ PoolManager="*res://scenes/manager/PoolManager.gd"
 SupportData="*res://script/support_data.tscn"
 ExtraDamage="*res://script/extra_damage_manager.gd"
 MapBounds="*res://script/map_bounds.gd"
+MapChunks="*res://script/map_chunks.gd"
 LocaleFont="*res://script/locale_font.gd"
 CoinManager="*res://scenes/manager/coin_manager.gd"
 _mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
 ModManager="*res://script/mod_manager.gd"
 ExtensionHooks="*res://script/extension_hooks.gd"
+ThreatAggro="*res://script/threat_aggro.gd"
 DebugPerformanceMonitor="*res://ui/debug_performance_monitor.tscn"
+CRTOverlay="*res://ui/crt_overlay.tscn"
+GlitchClock="*res://script/glitch_clock.gd"
 
 [debug]
 
@@ -207,6 +211,12 @@ aim_down={
 "events": [Object(InputEventJoypadMotion,"resource_local_to_scene":false,"resource_name":"","device":-1,"axis":3,"axis_value":1.0,"script":null)
 ]
 }
+hare_aim={
+"deadzone": 0.5,
+"events": [Object(InputEventMouseButton,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"button_mask":0,"position":Vector2(0, 0),"global_position":Vector2(0, 0),"factor":1.0,"button_index":2,"canceled":false,"pressed":false,"double_click":false,"script":null)
+, Object(InputEventJoypadButton,"resource_local_to_scene":false,"resource_name":"","device":-1,"button_index":8,"pressure":0.0,"pressed":false,"script":null)
+]
+}
 
 [input_devices]
 
@@ -214,7 +224,7 @@ pointing/emulate_mouse_from_touch=false
 
 [internationalization]
 
-locale/translations=PackedStringArray("res://ETN_player_localization.en.translation", "res://ETN_player_localization.zh_CN.translation", "res://ETN_item_localization.en.translation", "res://ETN_item_localization.zh_CN.translation", "res://ETN_localization.en.translation", "res://ETN_localization.zh_CN.translation", "res://ETN_shop_localization.en.translation", "res://ETN_shop_localization.zh_CN.translation", "res://ETN_support_localization.en.translation", "res://ETN_support_localization.zh_CN.translation", "res://ETN_item_localization.pt.translation", "res://ETN_localization.pt.translation", "res://ETN_player_localization.pt.translation", "res://ETN_shop_localization.pt.translation", "res://ETN_support_localization.pt.translation", "res://ETN_localization.vi_VN.translation", "res://ETN_player_localization.vi_VN.translation", "res://ETN_shop_localization.vi_VN.translation", "res://ETN_support_localization.vi_VN.translation", "res://ETN_item_localization.vi_VN.translation")
+locale/translations=PackedStringArray("res://ETN_player_localization.en.translation", "res://ETN_player_localization.zh_CN.translation", "res://ETN_item_localization.en.translation", "res://ETN_item_localization.zh_CN.translation", "res://ETN_localization.en.translation", "res://ETN_localization.zh_CN.translation", "res://ETN_shop_localization.en.translation", "res://ETN_shop_localization.zh_CN.translation", "res://ETN_support_localization.en.translation", "res://ETN_support_localization.zh_CN.translation", "res://ETN_item_localization.pt.translation", "res://ETN_localization.pt.translation", "res://ETN_player_localization.pt.translation", "res://ETN_shop_localization.pt.translation", "res://ETN_support_localization.pt.translation", "res://ETN_localization.vi_VN.translation", "res://ETN_player_localization.vi_VN.translation", "res://ETN_shop_localization.vi_VN.translation", "res://ETN_support_localization.vi_VN.translation", "res://ETN_item_localization.vi_VN.translation", "res://ETN_localization.ja.translation", "res://ETN_localization.ko.translation", "res://ETN_localization.ru.translation", "res://ETN_item_localization.ja.translation", "res://ETN_item_localization.ko.translation", "res://ETN_item_localization.ru.translation", "res://ETN_player_localization.ja.translation", "res://ETN_player_localization.ko.translation", "res://ETN_player_localization.ru.translation", "res://ETN_shop_localization.ja.translation", "res://ETN_shop_localization.ko.translation", "res://ETN_shop_localization.ru.translation", "res://ETN_support_localization.ja.translation", "res://ETN_support_localization.ko.translation", "res://ETN_support_localization.ru.translation")
 
 [layer_names]
 
@@ -241,7 +251,6 @@ locale/translations=PackedStringArray("res://ETN_player_localization.en.translat
 [physics]
 
 2d/physics_engine="Rapier2D"
-common/physics_interpolation=true
 
 [rendering]
 
@@ -250,3 +259,10 @@ renderer/rendering_method.web="forward_plus"
 textures/vram_compression/import_etc2_astc=true
 viewport/hdr_2d=true
 anti_aliasing/screen_space_roughness_limiter/enabled=false
+
+[shader_globals]
+
+glitch_clock={
+"type": "float",
+"value": 0.0
+}

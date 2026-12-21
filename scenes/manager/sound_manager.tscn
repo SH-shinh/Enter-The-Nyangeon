@@ -40,6 +40,7 @@
 [ext_resource type="AudioStream" uid="uid://b314uj2v2b0of" path="res://sounds/voice/midori/Midori_Formation_In_2.ogg" id="27_xeds2"]
 [ext_resource type="AudioStream" uid="uid://bwcqhlgmlmqr4" path="res://sounds/voice/midori/Midori_Tactic_Victory_1.ogg" id="28_rdc76"]
 [ext_resource type="AudioStream" uid="uid://b3ldxe6o4vnbr" path="res://sounds/168707__qubodup__tank-firing.wav" id="28_vuuyk"]
+[ext_resource type="AudioStream" uid="uid://bhvq7amq0vimg" path="res://sounds/armor_break.wav" id="29_848ts"]
 [ext_resource type="AudioStream" uid="uid://bn4isyh7bq3hv" path="res://sounds/voice/midori/Midori_Tactic_Victory_2.ogg" id="29_pfdop"]
 [ext_resource type="AudioStream" uid="uid://b5iknhfth6kac" path="res://sounds/powerup03.wav" id="30_bgxan"]
 [ext_resource type="AudioStream" uid="uid://cdyo2vba83iw2" path="res://sounds/voice/midori/Midori_Tactic_Defeat_1.ogg" id="30_ki2kk"]
@@ -66,6 +67,7 @@
 [ext_resource type="AudioStream" uid="uid://mj51meuitlgv" path="res://sounds/voice/aris/Aris_Tactic_Defeat_1.ogg" id="41_rww5l"]
 [ext_resource type="AudioStream" uid="uid://bish4j6b1iobe" path="res://sounds/voice/aris/Aris_Tactic_Defeat_2.ogg" id="42_6qaaf"]
 [ext_resource type="AudioStream" uid="uid://6tn6kb2wqbf6" path="res://sounds/laser_beam.wav" id="42_xatox"]
+[ext_resource type="AudioStream" uid="uid://u65v2eehfhs5" path="res://sounds/blip.wav" id="43_j27j0"]
 [ext_resource type="AudioStream" uid="uid://dwhj454to6gek" path="res://sounds/voice/utaha/Utaha_Formation_In_1.ogg" id="46_n7abv"]
 [ext_resource type="AudioStream" uid="uid://bc262qn7s7whb" path="res://sounds/voice/utaha/Utaha_Formation_In_2.ogg" id="47_ncccv"]
 [ext_resource type="AudioStream" uid="uid://bchjeso7ejcc7" path="res://sounds/voice/utaha/CH0182_Tactic_Victory_1.ogg" id="48_m53uw"]
@@ -211,6 +213,38 @@
 [ext_resource type="AudioStream" uid="uid://7t6p4l4ppubr" path="res://sounds/voice/chinatsu/Chinatsu_Cafe_monolog_2.ogg" id="171_848ts"]
 [ext_resource type="AudioStream" uid="uid://dwywku5g3oll8" path="res://sounds/voice/chinatsu/CH0163_Tactic_Defeat_1.ogg" id="172_1lc1w"]
 [ext_resource type="AudioStream" uid="uid://dyfien3qmac4r" path="res://sounds/voice/chinatsu/CH0163_Tactic_Defeat_2.ogg" id="173_sans8"]
+[ext_resource type="AudioStream" uid="uid://4mqp0sj78r8c" path="res://sounds/corruption_spread_sounds.wav" id="174_corrsp"]
+[ext_resource type="AudioStream" uid="uid://h7wp5luvcj1x" path="res://sounds/voice/maki/Maki_Formation_In_1.ogg" id="178_n3ooq"]
+[ext_resource type="AudioStream" uid="uid://b4d01lb4md1jd" path="res://sounds/voice/maki/Maki_Formation_In_2.ogg" id="179_xto0y"]
+[ext_resource type="AudioStream" uid="uid://bcjfiga267g3m" path="res://sounds/voice/maki/Maki_Tactic_Victory_1.ogg" id="180_mp3m2"]
+[ext_resource type="AudioStream" uid="uid://4dune4borbt6" path="res://sounds/voice/maki/Maki_Tactic_Victory_2.ogg" id="181_5d1g4"]
+[ext_resource type="AudioStream" uid="uid://da2nfuex7b7px" path="res://sounds/voice/maki/Maki_Tactic_Defeat_1.ogg" id="182_qqs1v"]
+[ext_resource type="AudioStream" uid="uid://b356e6pcfrhy7" path="res://sounds/voice/maki/Maki_Tactic_Defeat_2.ogg" id="183_014vp"]
+[ext_resource type="AudioStream" uid="uid://b1inyye4hjytl" path="res://sounds/EMP_blast.wav" id="184_emp"]
+[ext_resource type="AudioStream" uid="uid://f5rwk8jyjgat" path="res://sounds/voice/chihiro/CH0160_Formation_In_1.ogg" id="185_7hxjp"]
+[ext_resource type="AudioStream" uid="uid://ceju0xgmsonud" path="res://sounds/voice/chihiro/CH0160_Formation_In_2.ogg" id="186_fexne"]
+[ext_resource type="AudioStream" uid="uid://cy1x471486d3k" path="res://sounds/voice/chihiro/CH0160_CommonSkill.ogg" id="187_gfo1e"]
+[ext_resource type="AudioStream" uid="uid://cslaxhxb4sgbx" path="res://sounds/voice/chihiro/CH0160_MemorialLobby_1.ogg" id="188_oi1kr"]
+[ext_resource type="AudioStream" uid="uid://bsbf17v5k6c4a" path="res://sounds/voice/chihiro/CH0160_Cafe_monolog_2.ogg" id="189_ahekd"]
+[ext_resource type="AudioStream" uid="uid://62r2a7x2m55h" path="res://sounds/voice/chihiro/CH0160_Cafe_monolog_3.ogg" id="190_48n30"]
+[ext_resource type="AudioStream" uid="uid://tf75iftameu3" path="res://sounds/voice/hare/Hare_Formation_In_1.ogg" id="197_haeax"]
+[ext_resource type="AudioStream" uid="uid://c4uf4a4bc6y5d" path="res://sounds/voice/hare/Hare_Formation_In_2.ogg" id="198_dqxq5"]
+[ext_resource type="AudioStream" uid="uid://cplaa0lstv6jd" path="res://sounds/voice/hare/Hare_Battle_TSA_2.ogg" id="199_1ej3t"]
+[ext_resource type="AudioStream" uid="uid://dtc5uphvw05ce" path="res://sounds/night_vision.wav" id="200_night"]
+[ext_resource type="AudioStream" uid="uid://c78lyg5e0i4s" path="res://sounds/voice/hare/Hare_ExSkill_Level_2.ogg" id="200_ytenp"]
+[ext_resource type="AudioStream" uid="uid://bjs4g3ajwg5ny" path="res://sounds/voice/hare/Hare_Cafe_monolog_2.ogg" id="201_887ra"]
+[ext_resource type="AudioStream" uid="uid://l3u4a2uv4pik" path="res://sounds/night_vision_reverse.wav" id="201_nightrev"]
+[ext_resource type="AudioStream" uid="uid://dwgvlmdqky5xi" path="res://sounds/menu-selection-click.wav" id="202_menuclick"]
+[ext_resource type="AudioStream" uid="uid://dpur1xfr30e1y" path="res://sounds/voice/hare/Hare_Cafe_monolog_3.ogg" id="202_vjlrm"]
+[ext_resource type="AudioStream" uid="uid://v2t5v1goocfk" path="res://sounds/laser3.wav" id="203_laser3"]
+[ext_resource type="AudioStream" uid="uid://dcjvm3soqffv5" path="res://sounds/voice/kotama/Kotama_Formation_In_1.ogg" id="203_o1y6t"]
+[ext_resource type="AudioStream" uid="uid://bb7lne6d13pev" path="res://sounds/ice-spell.wav" id="204_icespell"]
+[ext_resource type="AudioStream" uid="uid://coefd80uayhlj" path="res://sounds/voice/kotama/Kotama_Formation_In_2.ogg" id="204_possn"]
+[ext_resource type="AudioStream" uid="uid://bwqb7uaro17sv" path="res://sounds/voice/kotama/Kotama_ExSkill_3.ogg" id="205_4qng2"]
+[ext_resource type="AudioStream" uid="uid://c6nystaurcfvi" path="res://sounds/cloud-poof.wav" id="205_smoke"]
+[ext_resource type="AudioStream" uid="uid://ck7wk1k161sut" path="res://sounds/voice/kotama/Kotama_Growup_3.ogg" id="206_86ski"]
+[ext_resource type="AudioStream" uid="uid://2bxhiuocmrak" path="res://sounds/voice/kotama/Kotama_Cafe_monolog_2.ogg" id="207_6b6vj"]
+[ext_resource type="AudioStream" uid="uid://cx1ilni76sc85" path="res://sounds/voice/kotama/Kotama_Cafe_monolog_3.ogg" id="208_5jv8b"]
 
 [sub_resource type="Animation" id="Animation_4rqlr"]
 resource_name = "1s"
@@ -271,6 +305,31 @@ script = ExtResource("1_fvbol")
 
 [node name="SFX" type="Node" parent="." unique_id=672496890]
 
+[node name="HareLockIn" type="AudioStreamPlayer" parent="SFX" unique_id=657841779]
+stream = ExtResource("200_night")
+volume_db = 5.0
+pitch_scale = 2.0
+bus = &"SFX"
+
+[node name="HareLockOut" type="AudioStreamPlayer" parent="SFX" unique_id=922388062]
+stream = ExtResource("201_nightrev")
+pitch_scale = 2.5
+bus = &"SFX"
+
+[node name="HareLockOn" type="AudioStreamPlayer" parent="SFX" unique_id=103779517]
+stream = ExtResource("202_menuclick")
+bus = &"SFX"
+
+[node name="Laser3" type="AudioStreamPlayer" parent="SFX" unique_id=651965665]
+stream = ExtResource("203_laser3")
+volume_db = -6.0
+bus = &"SFX"
+
+[node name="EMP_blast" type="AudioStreamPlayer" parent="SFX" unique_id=535393]
+stream = ExtResource("184_emp")
+volume_db = -3.0
+bus = &"SFX"
+
 [node name="HurtSounds" type="AudioStreamPlayer" parent="SFX" unique_id=605111533]
 stream = ExtResource("2_d30cq")
 volume_db = 2.0
@@ -304,6 +363,10 @@ bus = &"SFX"
 [node name="ExplosionSounds3" type="AudioStreamPlayer" parent="SFX" unique_id=1529593901]
 stream = ExtResource("6_3x7h5")
 volume_db = 2.0
+bus = &"SFX"
+
+[node name="CorruptionSpawn" type="AudioStreamPlayer" parent="SFX" unique_id=227522940]
+stream = ExtResource("174_corrsp")
 bus = &"SFX"
 
 [node name="GunSounds3" type="AudioStreamPlayer" parent="SFX" unique_id=1670236268]
@@ -391,6 +454,11 @@ bus = &"SFX"
 stream = ExtResource("17_omv7x")
 bus = &"SFX"
 
+[node name="SmokeSounds" type="AudioStreamPlayer" parent="SFX" unique_id=1074261248]
+stream = ExtResource("205_smoke")
+volume_db = -6.0
+bus = &"SFX"
+
 [node name="UISounds1" type="AudioStreamPlayer" parent="SFX" unique_id=802385921]
 stream = ExtResource("18_v8auv")
 volume_db = -1.0
@@ -415,6 +483,10 @@ bus = &"SFX"
 stream = ExtResource("21_phc8b")
 volume_db = -8.0
 pitch_scale = 2.5
+bus = &"SFX"
+
+[node name="ArmorBreak" type="AudioStreamPlayer" parent="SFX" unique_id=751217686]
+stream = ExtResource("29_848ts")
 bus = &"SFX"
 
 [node name="CannonSounds1" type="AudioStreamPlayer" parent="SFX" unique_id=1145385167]
@@ -491,6 +563,16 @@ bus = &"SFX"
 
 [node name="EquipSounds8" type="AudioStreamPlayer" parent="SFX" unique_id=371931944]
 stream = ExtResource("42_xatox")
+volume_db = -4.0
+bus = &"SFX"
+
+[node name="BlipSounds1" type="AudioStreamPlayer" parent="SFX" unique_id=94675837]
+stream = ExtResource("43_j27j0")
+volume_db = -4.0
+bus = &"SFX"
+
+[node name="IceSpell" type="AudioStreamPlayer" parent="SFX" unique_id=1204477123]
+stream = ExtResource("204_icespell")
 volume_db = -4.0
 bus = &"SFX"
 
@@ -1074,6 +1156,110 @@ bus = &"VOICE"
 
 [node name="LoseVoice2" type="AudioStreamPlayer" parent="VOICE/chinatsu" unique_id=1538713763]
 stream = ExtResource("173_sans8")
+bus = &"VOICE"
+
+[node name="maki" type="Node" parent="VOICE" unique_id=1114046778]
+
+[node name="SelectVoice1" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=568080288]
+stream = ExtResource("178_n3ooq")
+bus = &"VOICE"
+
+[node name="SelectVoice2" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=1219402163]
+stream = ExtResource("179_xto0y")
+bus = &"VOICE"
+
+[node name="WinVoice1" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=1640615580]
+stream = ExtResource("180_mp3m2")
+bus = &"VOICE"
+
+[node name="WinVoice2" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=380856128]
+stream = ExtResource("181_5d1g4")
+bus = &"VOICE"
+
+[node name="LoseVoice1" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=1010320686]
+stream = ExtResource("182_qqs1v")
+bus = &"VOICE"
+
+[node name="LoseVoice2" type="AudioStreamPlayer" parent="VOICE/maki" unique_id=741860838]
+stream = ExtResource("183_014vp")
+bus = &"VOICE"
+
+[node name="chihiro" type="Node" parent="VOICE" unique_id=1826821876]
+
+[node name="SelectVoice1" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=1030232507]
+stream = ExtResource("185_7hxjp")
+bus = &"VOICE"
+
+[node name="SelectVoice2" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=1123815496]
+stream = ExtResource("186_fexne")
+bus = &"VOICE"
+
+[node name="WinVoice1" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=254336775]
+stream = ExtResource("187_gfo1e")
+bus = &"VOICE"
+
+[node name="WinVoice2" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=1902951534]
+stream = ExtResource("188_oi1kr")
+bus = &"VOICE"
+
+[node name="LoseVoice1" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=1397670762]
+stream = ExtResource("189_ahekd")
+bus = &"VOICE"
+
+[node name="LoseVoice2" type="AudioStreamPlayer" parent="VOICE/chihiro" unique_id=2100655685]
+stream = ExtResource("190_48n30")
+bus = &"VOICE"
+
+[node name="hare" type="Node" parent="VOICE" unique_id=1642256107]
+
+[node name="SelectVoice1" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=1219524473]
+stream = ExtResource("197_haeax")
+bus = &"VOICE"
+
+[node name="SelectVoice2" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=1281429268]
+stream = ExtResource("198_dqxq5")
+bus = &"VOICE"
+
+[node name="WinVoice1" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=551481814]
+stream = ExtResource("199_1ej3t")
+bus = &"VOICE"
+
+[node name="WinVoice2" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=139015021]
+stream = ExtResource("200_ytenp")
+bus = &"VOICE"
+
+[node name="LoseVoice1" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=131866684]
+stream = ExtResource("201_887ra")
+bus = &"VOICE"
+
+[node name="LoseVoice2" type="AudioStreamPlayer" parent="VOICE/hare" unique_id=63796072]
+stream = ExtResource("202_vjlrm")
+bus = &"VOICE"
+
+[node name="kotama" type="Node" parent="VOICE" unique_id=719943760]
+
+[node name="SelectVoice1" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=140089918]
+stream = ExtResource("203_o1y6t")
+bus = &"VOICE"
+
+[node name="SelectVoice2" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=69146081]
+stream = ExtResource("204_possn")
+bus = &"VOICE"
+
+[node name="WinVoice1" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=1672252543]
+stream = ExtResource("205_4qng2")
+bus = &"VOICE"
+
+[node name="WinVoice2" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=409208021]
+stream = ExtResource("206_86ski")
+bus = &"VOICE"
+
+[node name="LoseVoice1" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=24806443]
+stream = ExtResource("207_6b6vj")
+bus = &"VOICE"
+
+[node name="LoseVoice2" type="AudioStreamPlayer" parent="VOICE/kotama" unique_id=1338012522]
+stream = ExtResource("208_5jv8b")
 bus = &"VOICE"
 
 [node name="Talk" type="Node" parent="." unique_id=313735976]

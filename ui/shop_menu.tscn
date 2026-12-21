@@ -59,6 +59,10 @@
 [ext_resource type="Theme" uid="uid://bxrwumqxp32a3" path="res://rounded_corner_theme.tres" id="35_jofky"]
 [ext_resource type="Texture2D" uid="uid://dnpwbduwig0ak" path="res://ui/support_text.png" id="35_w2w4j"]
 [ext_resource type="Texture2D" uid="uid://cj8og3c8hrv1j" path="res://sprites/player_support/kei/luminous_nova.png" id="36_gdyli"]
+[ext_resource type="Resource" path="res://resources/shop/character/maki.tres" id="37_maki"]
+[ext_resource type="Resource" path="res://resources/shop/character/chihiro.tres" id="38_chihiro"]
+[ext_resource type="Resource" path="res://resources/shop/character/hare.tres" id="39_hare"]
+[ext_resource type="Resource" path="res://resources/shop/character/kotama.tres" id="40_kotama"]
 [ext_resource type="PackedScene" uid="uid://baierg5jhv2n3" path="res://ui/support_ui/upgrade_button.tscn" id="41_xiemr"]
 [ext_resource type="FontFile" uid="uid://dixmxc0ljvfh6" path="res://fonts/BoutiqueBitmap9x9_1.9.ttf" id="43_4eamn"]
 
@@ -2398,7 +2402,7 @@ _data = {
 
 [node name="ShopMenu" type="Node2D" unique_id=1899480662]
 script = ExtResource("1_d2ib0")
-shop_card_group = Array[ExtResource("2_h024o")]([ExtResource("11_ysb2t"), ExtResource("12_uw1ws"), ExtResource("13_10tbx"), ExtResource("14_imcjv"), ExtResource("15_2jkwd"), ExtResource("8_dla8c"), ExtResource("9_8k4v4"), ExtResource("10_hay7x"), ExtResource("11_k6nqj"), ExtResource("12_6le7t"), ExtResource("13_smosc"), ExtResource("14_f4laa"), ExtResource("15_0mvhp"), ExtResource("16_vpr4p"), ExtResource("17_a4d41"), ExtResource("18_6jag8"), ExtResource("19_cpg42"), ExtResource("18_5itsc")])
+shop_card_group = Array[ExtResource("2_h024o")]([ExtResource("11_ysb2t"), ExtResource("12_uw1ws"), ExtResource("13_10tbx"), ExtResource("14_imcjv"), ExtResource("15_2jkwd"), ExtResource("8_dla8c"), ExtResource("9_8k4v4"), ExtResource("10_hay7x"), ExtResource("11_k6nqj"), ExtResource("12_6le7t"), ExtResource("13_smosc"), ExtResource("14_f4laa"), ExtResource("15_0mvhp"), ExtResource("16_vpr4p"), ExtResource("17_a4d41"), ExtResource("18_6jag8"), ExtResource("19_cpg42"), ExtResource("18_5itsc"), ExtResource("37_maki"), ExtResource("38_chihiro"), ExtResource("39_hare"), ExtResource("40_kotama")])
 shop_item_group = Array[ExtResource("8_8bwha")]([ExtResource("9_3er8o"), ExtResource("10_et1q5"), ExtResource("11_b54nf"), ExtResource("13_kxh12"), ExtResource("14_61471"), ExtResource("15_vp58u"), ExtResource("23_tqe4p"), ExtResource("24_mcwt0"), ExtResource("25_dn1mp"), ExtResource("26_ehjgb"), ExtResource("12_rth1c"), ExtResource("16_af6j8")])
 
 [node name="ColorRect" type="ColorRect" parent="." unique_id=1323578705]
@@ -2862,7 +2866,12 @@ theme_override_fonts/font = ExtResource("43_4eamn")
 theme_override_font_sizes/font_size = 12
 text = "button_confirm"
 horizontal_alignment = 1
-autowrap_mode = 2
+vertical_alignment = 1
+script = ExtResource("99_autotx")
+base_font_size = 12
+base_size_x = 115.0
+base_size_y = 14.0
+min_font_size = 8
 
 [node name="lock" type="Label" parent="Node2D/Node2D2/support_shop/support_main/ColorRect/lock_texture" unique_id=927362593]
 layout_mode = 0
@@ -2881,7 +2890,12 @@ theme_override_fonts/font = ExtResource("43_4eamn")
 theme_override_font_sizes/font_size = 15
 text = "button_unlock"
 horizontal_alignment = 1
-autowrap_mode = 2
+vertical_alignment = 1
+script = ExtResource("99_autotx")
+base_font_size = 15
+base_size_x = 115.0
+base_size_y = 18.0
+min_font_size = 8
 
 [node name="ColorRect2" type="ColorRect" parent="Node2D/Node2D2/support_shop/support_main/ColorRect" unique_id=324399798]
 layout_mode = 0
@@ -2997,7 +3011,7 @@ offset_left = 5.0
 offset_top = 45.0
 offset_right = 119.0
 offset_bottom = 62.0
-theme_override_constants/separation = 1
+theme_override_constants/separation = 3
 alignment = 2
 
 [node name="pa_value" type="Label" parent="Node2D/Node2D2/support_shop/exp/lv_icon/PanelContainer/Node2D/HBoxContainer" unique_id=735163716]
@@ -3014,6 +3028,7 @@ theme_override_fonts/font = ExtResource("6_imrhj")
 theme_override_font_sizes/font_size = 10
 text = "+100%"
 horizontal_alignment = 2
+vertical_alignment = 1
 
 [node name="pa_id" type="Label" parent="Node2D/Node2D2/support_shop/exp/lv_icon/PanelContainer/Node2D/HBoxContainer" unique_id=180010315]
 unique_name_in_owner = true
@@ -3029,6 +3044,12 @@ theme_override_fonts/font = ExtResource("6_imrhj")
 theme_override_font_sizes/font_size = 10
 text = "子弹伤害"
 horizontal_alignment = 2
+vertical_alignment = 1
+script = ExtResource("99_autotx")
+base_font_size = 10
+base_size_x = 76.0
+base_size_y = 17.0
+min_font_size = 7
 
 [node name="Label2" type="Label" parent="Node2D/Node2D2/support_shop/exp/lv_icon/PanelContainer/Node2D" unique_id=944462695]
 offset_left = 6.0
@@ -3189,7 +3210,12 @@ theme_override_constants/shadow_outline_size = 2
 theme_override_fonts/font = ExtResource("6_imrhj")
 theme_override_font_sizes/font_size = 10
 text = "作为召唤物登场协助作战，继承50%子弹伤害。"
-autowrap_mode = 1
+autowrap_mode = 3
+script = ExtResource("99_autotx")
+base_font_size = 10
+base_size_x = 260.0
+base_size_y = 33.0
+min_font_size = 7
 
 [node name="Node2D" type="Node2D" parent="Node2D/Node2D2/support_shop/skill" unique_id=1384191210]
 position = Vector2(140, 277)
@@ -3224,7 +3250,12 @@ theme_override_constants/shadow_outline_size = 2
 theme_override_fonts/font = ExtResource("6_imrhj")
 theme_override_font_sizes/font_size = 10
 text = "使用后8s内在自身周围内一定范围提升子弹伤害。（玩家120%，召唤物25%）"
-autowrap_mode = 1
+autowrap_mode = 3
+script = ExtResource("99_autotx")
+base_font_size = 10
+base_size_x = 260.0
+base_size_y = 48.0
+min_font_size = 7
 
 [node name="Node2D" type="Node2D" parent="Node2D" unique_id=1689980379]
 

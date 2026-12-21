@@ -77,7 +77,7 @@ func is_on_ready():
 func idle_state():
 	reset_physics_interpolation()
 	if is_idle == 0:
-		ExtensionHooks.notify(ExtensionHooks.on_projectile_despawned, [self])
+		ExtensionHooks.notify_named("on_projectile_despawned", [self])
 	is_idle = 1
 	set_physics_process(false)
 	get_end = false
@@ -190,7 +190,7 @@ func add_collision_bullet(_end_point: Vector2):
 
 func count_bullet_speed():
 	hit_box.damage_data = damage_data
-	animation_player.speed_scale = clamp(0.1, 0.001 * speed, 1)
+	animation_player.speed_scale = clamp(0.001 * speed, 0.1, 1)
 	animation_player.play("shoot")
 
 func _on_area_2d_body_entered(body):

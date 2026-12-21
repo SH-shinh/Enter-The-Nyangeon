@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="Buff" load_steps=4 format=3]
+
+[ext_resource type="Texture2D" uid="uid://b0xfu7q3a14rk" path="res://sprites/buff_icon/ammo_debuff.png" id="1_icon"]
+[ext_resource type="Script" path="res://resources/buff/buff.gd" id="2_script"]
+[ext_resource type="PackedScene" path="res://resources/buff/components/bad_ammo_component.tscn" id="3_component"]
+
+[resource]
+script = ExtResource("2_script")
+id = "chip_bad_ammo_buff"
+icon = ExtResource("1_icon")
+name = "劣质弹药"
+remove_by_layer = false
+description = ""
+is_debuff = true
+source_refcount = true
+modifiers = Array[Dictionary]([{"key": "bullet_cost_mult", "mode": "mult", "source": "amount", "amount": 2.0}, {"key": "bullet_recoil_mult", "mode": "add", "source": "amount", "amount": 0.5}])
+component_scene = ExtResource("3_component")

@@ -45,6 +45,11 @@ func _ready():
 	if long_hair:
 		GameEvents.screen_changed.connect(hair_line_changed)
 
+## 跟随型召唤物生成落点：玩家附近的安全点（避开其它召唤物）。
+static func spawn_point_for(from: Node) -> Vector2:
+	return SummonSpawnScript.near_player(from, Summoned.HOME_RADIUS,
+		SummonSpawnScript.summon_positions(from), Summoned.HOME_MIN_SEPARATION)
+
 func time_count():
 	direction = get_direction_to_player()
 
@@ -149,6 +154,10 @@ func get_direction_to_player():
 	return Vector2.ZERO
 
 func jump_start():
+	# 眩晕中不跟随玩家跳跃，也不吃跳跃闪避。
+	if is_stunned():
+		is_jump_request = false
+		return
 	is_jump_request = true
 	hurt_box.set_dodge(true)
 
@@ -158,9 +167,36 @@ func jump_end():
 	hurt_box.set_dodge(false)
 
 func follow_player_jump(_position: Vector2):
+	# 眩晕期间完全不跟随玩家跳跃（连延迟都不排）。
+	if is_stunned():
+		return
 	var rand_time = randf_range(0.1, 0.4)
 	jump_dely.wait_time = rand_time
 	jump_dely.start()
+
+## 眩晕开始：取消跳跃（含空中被打断），强制落地并清掉跳跃闪避。
+func on_stun_start() -> void:
+	is_jump_request = false
+	if jump_dely != null:
+		jump_dely.stop()
+	if jump_anim != null:
+		jump_anim.stop()
+	sprite_2d.position.y = -17
+	velocity = Vector2.ZERO
+	if hurt_box != null:
+		hurt_box.set_dodge(false)
+
+## 瞬移（回合开始归位 / 出墙复检）后强制落地并清跳跃闪避，避免在新位置悬空或残留无敌表现。
+func on_teleported() -> void:
+	is_jump_request = false
+	if jump_dely != null:
+		jump_dely.stop()
+	if jump_anim != null:
+		jump_anim.stop()
+	if sprite_2d != null:
+		sprite_2d.position.y = -17
+	if hurt_box != null:
+		hurt_box.set_dodge(false)
 
 func invincibility_frames():
 	# 普通无敌帧：挡普通子弹/近战与接触，但不动 monitorable → 激光等来源侧检测仍命中。
@@ -230,7 +266,7 @@ func network_play_action(action: String, dur: float = -1.0) -> void:
 
 # 拥有者开火 → 通知 mod 广播（子弹本体已由 ProjectileSpawner 广播，这里只同步枪口表现）
 func _on_gun_shoot(_bullet: Node) -> void:
-	if is_idle == 1 or not ExtensionHooks.on_summoned_action.is_valid():
+	if is_idle == 1 or not ExtensionHooks.is_hook_active("on_summoned_action"):
 		return
 	var sfx_key: String = ""
 	if gun.get("sound_id") != null:
@@ -246,4 +282,4 @@ func _on_gun_shoot(_bullet: Node) -> void:
 	var dur: float = -1.0
 	if gun.get("shoot_timer") != null:
 		dur = float(gun.get("shoot_timer").wait_time)
-	ExtensionHooks.notify(ExtensionHooks.on_summoned_action, [self, "shoot", sfx_key, fx_scene, fx_pos, fx_rot, dur])
+	ExtensionHooks.notify_named("on_summoned_action", [self, "shoot", sfx_key, fx_scene, fx_pos, fx_rot, dur])

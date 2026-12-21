@@ -19,6 +19,9 @@ var host: Node
 var _components: Dictionary = {}
 var _event_subs: Dictionary = {}
 var _refresh_dirty: bool = false
+## 重施冷却记忆：buff id -> 上次成功施加的 msec。不随 entry 过期清除，
+## 否则「0.5s 眩晕过期后立刻再施加」会绕过冷却，短控仍可能接近永久。
+var _reapply_last: Dictionary = {}
 
 func _ready():
 	body = get_parent()
@@ -78,8 +81,17 @@ func _audience_ok(buff: Buff) -> bool:
 		return true
 	return buff.audience == Faction.of_entity(body)
 
+## 重施冷却是否仍在：与 apply_buff 内的判定同源（只读 _reapply_last，不消费也不记账）。
+## 供「联动 handler」（如震撼弹监听 enemy_shock_applied）在走 BuffRouter 前提前短路：
+## 被冷却拒绝的施加本来就不改任何状态，跳过等价，但能省掉每次的路由 + hook + manager 解析。
+func is_reapply_blocked(buff: Buff) -> bool:
+	if buff == null or buff.reapply_cooldown <= 0.0:
+		return false
+	var last_ms := int(_reapply_last.get(buff.id, 0))
+	return last_ms > 0 and Time.get_ticks_msec() - last_ms < int(buff.reapply_cooldown * 1000.0)
+
 func apply_buff(buff: Buff, value: Array, source_id: String = "", applier_stats: Dictionary = {}, applier_peer: int = 0):
-	if ExtensionHooks.intercept(ExtensionHooks.enemy_buff_apply_gate, [self, buff, value, source_id]):
+	if ExtensionHooks.intercept_named("enemy_buff_apply_gate", [self, buff, value, source_id]):
 		return
 	if not _can_apply():
 		return
@@ -87,6 +99,12 @@ func apply_buff(buff: Buff, value: Array, source_id: String = "", applier_stats:
 		return
 	if not _audience_ok(buff):
 		return
+	# 重施冷却：短控/短增益被高频来源重复施加时只忽略本次（不刷新时长、不叠层）。
+	# 记在 manager 上而非 entry 里，buff 过期移除后冷却仍然有效；放行即占冷却（含满层/无效施加）。
+	if buff.reapply_cooldown > 0.0:
+		if is_reapply_blocked(buff):
+			return
+		_reapply_last[buff.id] = Time.get_ticks_msec()
 	var entry: Dictionary
 	if current_buff.has(buff.id):
 		entry = current_buff[buff.id]
@@ -106,9 +124,13 @@ func apply_buff(buff: Buff, value: Array, source_id: String = "", applier_stats:
 			return
 		if _uses_source_caps(buff):
 			if not _add_source_layer(entry, source_id, value):
+				# 该来源已满层：时长已刷新，仍算一次「施加感电」。
+				_notify_enemy_shock_applied(buff)
 				return
 		else:
 			if entry["layer"] >= entry["max_layer"]:
+				# 满层：时长已刷新，仍算一次「施加感电」。
+				_notify_enemy_shock_applied(buff)
 				return
 			entry["layer"] += 1
 		_sync_card_layer(entry)
@@ -131,8 +153,16 @@ func apply_buff(buff: Buff, value: Array, source_id: String = "", applier_stats:
 	_on_buff_applied(entry)
 	_apply_ability(entry, 1)
 	buff_applied.emit(buff, current_buff)
+	_notify_enemy_shock_applied(buff)
 	# 联机：host 侧把 host 发起的敌人 buff 广播（客户机镜像应用）
-	ExtensionHooks.notify(ExtensionHooks.on_enemy_buff_applied, [self, buff, value, source_id, applier_stats, applier_peer])
+	ExtensionHooks.notify_named("on_enemy_buff_applied", [self, buff, value, source_id, applier_stats, applier_peer])
+
+## 敌人侧感电「施加或满层/直写刷新」事件：供震撼弹等联动道具使用。
+## 满层与来源满层时 apply_buff 会提前 return，所以这两条路径要各自补发一次；
+## 绕过 apply_buff 的直写刷新（如 chihiro_ps.release_static）由调用方自行补发。
+func _notify_enemy_shock_applied(buff: Buff) -> void:
+	if buff != null and buff.id == "shock_dot" and _host_kind() == BuffStatMap.ENEMY:
+		GameEvents.emit_enemy_shock_applied(body)
 
 # ---------------- 来源独立上限 ----------------
 # 覆写返回 true 后，层数按来源（道具）分别累计：每个来源各自有上限，
@@ -183,6 +213,24 @@ func _decay_source_layer(entry: Dictionary) -> void:
 func remove_buff(buff: Buff):
 	if current_buff.has(buff.id):
 		_remove_buff_entry(buff.id)
+
+
+## 按层数扣除（释放消耗等）：不足则整条移除。
+func remove_layers(buff: Buff, count: int) -> void:
+	if buff == null or not current_buff.has(buff.id) or count <= 0:
+		return
+	var entry: Dictionary = current_buff[buff.id]
+	var n: int = mini(count, int(entry["layer"]))
+	if n <= 0:
+		return
+	entry["layer"] -= n
+	_remove_ability(entry, n)
+	if int(entry["layer"]) <= 0:
+		_remove_buff_entry(buff.id)
+	else:
+		_sync_card_layer(entry)
+		_update_card(entry)
+		buff_layer_changed.emit(buff, entry)
 
 # 按来源移除：source_refcount 清该来源 1 层；per_source_layers 移除该来源全部层数。
 func remove_source(buff: Buff, source_id: String):
@@ -446,7 +494,7 @@ func _remove_buff_entry(id: String):
 	_deactivate_component(entry)
 	_clear_card(entry)
 	_on_entry_removed(id)
-	ExtensionHooks.notify(ExtensionHooks.on_enemy_buff_removed, [body, id])
+	ExtensionHooks.notify_named("on_enemy_buff_removed", [body, id])
 	current_buff.erase(id)
 	buff_expired.emit(entry["resource"])
 
@@ -481,10 +529,15 @@ func _sync_card_layer(entry: Dictionary):
 	if entry["buff_card"] == null:
 		return
 	# source_refcount：卡片显示"当前来源数"（仅展示；效果仍只算 1 层）
+	var new_layer: int
 	if entry["resource"] != null and entry["resource"].source_refcount:
-		entry["buff_card"].layer = max(1, entry["sources"].size())
+		new_layer = max(1, entry["sources"].size())
 	else:
-		entry["buff_card"].layer = entry["layer"]
+		new_layer = int(entry["layer"])
+	# 层数没变就不写：卡片 Icon/Label 的写入是 canvas 侧开销。
+	if int(entry["buff_card"].layer) == new_layer:
+		return
+	entry["buff_card"].layer = new_layer
 
 func _clear_card(entry: Dictionary):
 	if entry["buff_card"] != null:

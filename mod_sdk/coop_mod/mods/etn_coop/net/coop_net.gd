@@ -7,6 +7,10 @@ extends Node
 ## 跨脚本访问：const Cooper = preload(...); Cooper.instance。
 
 const TransportScript := preload("res://mods/etn_coop/net/coop_network_transport.gd")
+# 中继 peer 的静态版本字段：只用于建/入房时上报版本（服务端按版本聚合带宽统计）
+const RelayPeerScript := preload("res://mods/etn_coop/net/coop_relay_peer.gd")
+const ExtensionsScript := preload("res://mods/etn_coop/net/coop_extensions.gd")
+var extensions = ExtensionsScript.new()
 const PlayerProxyScript := preload("res://mods/etn_coop/net/coop_player_proxy.gd")
 const EnemyProxyScript := preload("res://mods/etn_coop/net/coop_enemy_proxy.gd")
 const VisualSyncScript := preload("res://mods/etn_coop/net/coop_visual_sync.gd")
@@ -14,21 +18,29 @@ const SummonedProxyScript := preload("res://mods/etn_coop/net/coop_summoned_prox
 const SettingsScript := preload("res://mods/etn_coop/net/coop_settings.gd")
 const NameTagScript := preload("res://mods/etn_coop/net/coop_name_tag.gd")
 const ItemVisuals := preload("res://mods/etn_coop/net/coop_item_visuals.gd")
+const ItemState := preload("res://mods/etn_coop/net/coop_item_state.gd")
 const MotionDownScript := preload("res://mods/etn_coop/ui/motion_down_screen.gd")
 const ReconnectOverlayScript := preload("res://mods/etn_coop/ui/coop_reconnect_overlay.gd")
 const SnapshotBuffer := preload("res://mods/etn_coop/net/coop_snapshot_buffer.gd")
+const ModSetScript := preload("res://mods/etn_coop/net/coop_mod_set.gd")
+const JoinWarningScript := preload("res://mods/etn_coop/ui/coop_join_warning.gd")
+const SonicDropScript := preload("res://resources/buff/components/sonic_coin_drop_component.gd")
 const LanDiscoveryScript := preload("res://mods/etn_coop/net/coop_lan_discovery.gd")
 const UpnpScript := preload("res://mods/etn_coop/net/coop_upnp.gd")
+const Trail := preload("res://mods/etn_coop/net/coop_trail.gd")
 const RoomFont := preload("res://fonts/BoutiqueBitmap7x7_1.7.ttf")
 const PAUSE_ROOM_OFFSET_Y: float = 40.0
+const FIELD_NET_DEBUG: bool = false
 
 const DEFAULT_PLAYER_SCENE: String = "res://scenes/player/momoi/momoi.tscn"
 const LOBBY_SCENE: String = "res://scenes/main/test_room.tscn"
 const DEFAULT_BATTLE_SCENE: String = "res://scenes/main/main.tscn"
 const MENU_SCENE: String = "res://scenes/main/menu_screen.tscn"
 # 协议/版本握手：不一致直接拒绝。RPC 契约变更时必须递增 PROTOCOL_VERSION。
-const PROTOCOL_VERSION: int = 3
-const MOD_VERSION: String = "0.1.10"
+const PROTOCOL_VERSION: int = 13
+const MOD_VERSION: String = "0.2.8"
+# 构建指纹（由 build_coop_mod.ps1 写入 mod.json 的 build 字段；开发态为空）
+var _mod_build: String = ""
 const HELLO_TIMEOUT_MSEC: int = 30000
 # 客机：发出 _client_hello 后等待 _hello_accept 的上限；超时视为握手失败（旧房主/版本不匹配）
 const HELLO_ACCEPT_TIMEOUT_MSEC: int = 30000
@@ -40,8 +52,12 @@ const RECONNECT_MAX_RETRY_MSEC: int = 5000
 
 # 房主存活心跳：房主每 HOST_HEARTBEAT_INTERVAL 广播一次；客户端超过 HOST_TIMEOUT_MSEC 未收到
 # 即判定房主离开（ENet 在本机/断网时不一定及时触发 server_disconnected）。
+# 2026-10-25：8s→12s，并要求连续 HOST_MISS_LIMIT 次缺失才判定——劣化链路（虚拟局域网丢包/抖动）
+# 下 8s 单次判定会把「房主主线程卡一下（换关加载）」误判成房主离开，触发无谓的重连/迁移风暴。
 const HOST_HEARTBEAT_INTERVAL: float = 1.0
-const HOST_TIMEOUT_MSEC: int = 8000
+const HOST_TIMEOUT_MSEC: int = 12000
+const HOST_MISS_LIMIT: int = 3
+const HOST_MISS_CHECK_MSEC: int = 1000
 
 # 准备房流程阶段
 enum FlowPhase { IDLE, LOBBY, SELECT, ALL_READY, BATTLE }
@@ -51,10 +67,18 @@ var auto_enter_lobby: bool = true
 var _flow_phase: int = FlowPhase.IDLE
 var _select_flow_active: bool = false
 # 房主离开（LAN/Relay）：正在执行「提示 + 过场回主菜单」，用于去重与防止重复触发
+# 由新会话入口（host_game/join_game/create_relay_room/join_relay_room/close_session）清除，
+# 不随 close_connection 的 _reset_run_state 清除（否则退房协程中途标志被抹掉 → 重复转场）。
 var _returning_to_menu_due_to_close: bool = false
+# 会话纪元：只在「开新房/加入/结束会话」时递增，用于让退房协程在自身 close_connection 后仍有效。
+# 不能用 _session_generation —— close_connection 也会递增它，退房流程自己调 close 会把自己作废。
+var _session_epoch: int = 0
 # 房主存活心跳（客户端侧）
 var _last_heartbeat_send_msec: int = 0
 var _last_host_packet_msec: int = 0
+# 连续判定「缺失房主包」的次数与上次判定时刻（见 HOST_MISS_LIMIT）
+var _host_miss_count: int = 0
+var _host_miss_check_msec: int = 0
 # 客机握手：发出 _client_hello 的时刻（0 = 未发/已完成）与是否已收到 _hello_accept
 var _hello_sent_msec: int = 0
 var _hello_acked: bool = false
@@ -89,6 +113,7 @@ const MAX_NET_STAT: int = 1000000000
 const MAX_NET_ID_LEN: int = 64
 const MAX_SUPPORT_ID_LEN: int = 32
 const MAX_NET_SOURCE_ID_LEN: int = 64
+const MAX_CHIHIRO_DRONE_DAMAGE: int = 99999
 # 反滥用：每 peer 同屏召唤物上限 / 每 peer RPC 频率窗口
 const MAX_SUMMONS_PER_PEER: int = 32
 const MAX_SUMMON_UPGRADE_AMOUNT: int = 32   # 单次升级喂经验上限（sanitize）
@@ -104,18 +129,22 @@ const SAFE_PLAYER_PREFIX: String = "res://scenes/player/"
 # 视觉通道（客机→host）专用场景白名单：只允许纯表现类场景，排除 enemies/player/manager/main 等 gameplay 场景
 const SAFE_VISUAL_SCENE_PREFIXES: Array[String] = [
 	"res://scenes/bullet/", "res://scenes/debuff/", "res://scenes/update_item/",
-	"res://scenes/item/", "res://script/explosion", "res://script/small_explosion",
-	"res://script/spawn_anim.tscn", "res://mods/",
+	"res://scenes/item/", "res://scenes/effects/", "res://script/explosion", "res://script/small_explosion",
+	"res://script/floor_paint.tscn", "res://script/spawn_anim.tscn", "res://mods/",
+	# 武器/敌人开火火焰：客机→host 的枪口火焰走这条校验，没有它会被静默拒绝
+	"res://scenes/weapon/", "res://scenes/enemies/",
 	# 少数不在上述目录的合法视觉源（精确路径）
 	"res://scenes/player/mashiro/cross_bullet.tscn", "res://scenes/player/smoke.tscn",
 	"res://script/bullet_launcher.tscn", "res://script/bullet_launcher_2.tscn",
 ]
+# 纯本机表现、不参与联机广播的场景（弹壳只在自己屏幕可见，不需要同步别人的抛壳）
+const LOCAL_ONLY_VISUAL_SUFFIXES: Array[String] = ["bullet_casing.tscn"]
 # 视觉节点允许挂载的父组（排除 EnemiesRoot/PlayerRoot，避免客机把 gameplay 场景塞进逻辑根）
 const SAFE_VISUAL_GROUPS: Array[String] = [
 	"SELayer", "ForegroundLayer", "BulletRoot", "EquipLayer", "FloorLayer", "CoinRoot",
 ]
 # 视觉节点允许调用的方法（发送侧实际只用到这些）
-const SAFE_VISUAL_METHODS: Array[String] = ["", "active_state", "smoke_anim"]
+const SAFE_VISUAL_METHODS: Array[String] = ["", "active_state", "smoke_anim", "network_apply_visual"]
 # 召唤通道（客机→host）专用场景白名单：只允许真正的召唤物/持久身体场景，排除 enemies/player/manager 等 gameplay 场景
 const SAFE_SUMMON_SCENE_PREFIXES: Array[String] = [
 	"res://scenes/summoned/",
@@ -242,7 +271,11 @@ func _sanitize_effect_entry(e) -> Dictionary:
 		for k in EFFECT_PROP_NAMES:
 			if pr.has(k):
 				pr_out[k] = pr[k]
-	return {
+	# 锚点（laser_launcher 跟随宿主实体）：仅接受正整数 net_id + 安全相对路径。
+	# 客机来源的这些字段只在 host 中转时保留，接收端仍会做祖先/类型校验。
+	var an: int = int(e.get("an", 0))
+	var ap: String = str(e.get("ap", ""))
+	var entry: Dictionary = {
 		"s": s,
 		"p": _finite_v2(e.get("p", Vector2.ZERO), Vector2.ZERO),
 		"r": rot,
@@ -251,12 +284,19 @@ func _sanitize_effect_entry(e) -> Dictionary:
 		"m": m,
 		"pr": pr_out,
 		"eid": str(e.get("eid", "")).substr(0, MAX_NET_ID_LEN),
+		"ttl": clampi(int(e.get("ttl", 0)), 0, 60000),
+		"tn": clampi(int(e.get("tn", 0)), 0, 65534),
 		"nh": true,                      # 客机来源特效不开放"伤害洞"
 	}
+	if an > 0 and an < MAX_NET_STAT and _is_safe_anchor_path(ap):
+		entry["an"] = an
+		entry["ap"] = ap
+	return entry
 
 
 func _visual_reject() -> void:
 	_visual_reject_count += 1
+	vn_reject += 1
 
 
 # 仅保留字符串标签、去重并限制条数（防恶意超长数组）
@@ -283,8 +323,7 @@ func _sanitize_buff_value(value) -> Array:
 				out.append(clampi(v, -MAX_NET_STAT, MAX_NET_STAT))
 			elif v is float:
 				out.append(clampf(v, -float(MAX_NET_STAT), float(MAX_NET_STAT)))
-			else:
-				out.append(v)
+			# 其余类型一律丢弃：旧实现直接 append 任意值，等于让客机往 BuffRouter 注入任意数据
 	return out
 
 
@@ -292,7 +331,7 @@ func _sanitize_buff_value(value) -> Array:
 func _sanitize_applier_stats(stats) -> Dictionary:
 	var out: Dictionary = {}
 	if stats is Dictionary:
-		for k in ["dot_damage", "dot_time", "global_damage", "fire_dot_layer"]:
+		for k in ["dot_damage", "dot_time", "global_damage", "fire_dot_layer", "shock_layer"]:
 			var v = stats.get(k)
 			if v is int or v is float:
 				out[k] = clampf(float(v), 0.0, float(MAX_NET_STAT))
@@ -367,6 +406,23 @@ func _clear_peer_rate(peer: int) -> void:
 			_rpc_bucket.erase(k)
 
 
+# 把 old peer 的限流记录改键到 new peer：重连换 id 后配额延续，
+# 否则新 id 配额归零等于「重连即绕过限流」，旧键还会一直泄漏。
+func _migrate_peer_rate(old_id: int, new_id: int) -> void:
+	var old_prefix: String = "%d|" % old_id
+	var new_prefix: String = "%d|" % new_id
+	for k in _rpc_rate.keys():
+		var ks: String = str(k)
+		if ks.begins_with(old_prefix):
+			_rpc_rate[new_prefix + ks.substr(old_prefix.length())] = _rpc_rate[k]
+			_rpc_rate.erase(k)
+	for k in _rpc_bucket.keys():
+		var ks: String = str(k)
+		if ks.begins_with(old_prefix):
+			_rpc_bucket[new_prefix + ks.substr(old_prefix.length())] = _rpc_bucket[k]
+			_rpc_bucket.erase(k)
+
+
 # 统计某 peer 当前拥有的召唤物镜像数（用于每 peer 召唤上限）
 func _count_summons_owned_by(peer: int) -> int:
 	var n: int = 0
@@ -410,6 +466,9 @@ func _sanitize_for_authority(cfg: Dictionary) -> Dictionary:
 	if raw_damage is int or raw_damage is float:
 		dmg = clampi(int(raw_damage), 0, MAX_NET_DAMAGE)
 	out["damage"] = dmg
+	var resolved = cfg.get("resolved_damage", -1)
+	if (resolved is int or resolved is float) and is_finite(float(resolved)) and resolved >= 0:
+		out["resolved_damage"] = clampi(int(resolved), 0, MAX_NET_DAMAGE)
 	out["crit"] = bool(cfg.get("crit", false))
 	var raw_kb = cfg.get("knockback", 0)
 	var kb: float = 0.0
@@ -430,12 +489,12 @@ func _sanitize_for_authority(cfg: Dictionary) -> Dictionary:
 	return out
 
 
-# 消毒客机上报的玩家状态（仅影响镜像显示；非有限坐标直接拒绝）。返回 12 项数组，非法返回 []
+# 消毒客机上报的玩家状态（仅影响镜像显示；非有限坐标直接拒绝）。返回 13 项数组，非法返回 []
 func _sanitize_player_state(
 	position: Vector2, velocity: Vector2, look_position: Vector2,
 	hp: int, ammo: int, sprite_y: float, state: int,
 	character_state: int, heading: Vector2, max_hp: int,
-	t_hp: int, max_t_hp: int
+	t_hp: int, max_t_hp: int, corruption: int
 ) -> Array:
 	if not (is_finite(position.x) and is_finite(position.y) \
 			and is_finite(velocity.x) and is_finite(velocity.y) \
@@ -443,7 +502,8 @@ func _sanitize_player_state(
 		return []
 	var mhp: int = clampi(max_hp, 1, MAX_NET_STAT)
 	var mthp: int = clampi(max_t_hp, 0, MAX_NET_STAT)
-	var shp: int = clampi(hp, 1, mhp)
+	var scorr: int = clampi(corruption, 0, maxi(0, mhp - 1))
+	var shp: int = clampi(hp, 1, maxi(1, mhp - scorr))
 	var sthp: int = clampi(t_hp, 0, mthp)
 	var s_ammo: int = clampi(ammo, 0, MAX_NET_STAT)
 	var s_sprite_y: float = clampf(sprite_y, -1000.0, 1000.0)
@@ -454,7 +514,7 @@ func _sanitize_player_state(
 		s_heading = Vector2.ZERO
 	elif s_heading.length_squared() > 1.0:
 		s_heading = s_heading.normalized()
-	return [position, velocity, look_position, shp, s_ammo, s_sprite_y, s_state, s_cstate, s_heading, mhp, sthp, mthp]
+	return [position, velocity, look_position, shp, s_ammo, s_sprite_y, s_state, s_cstate, s_heading, mhp, sthp, mthp, scorr]
 
 
 # 清理某 net_id 的全部登记（重登记/死亡/失效共用）
@@ -464,7 +524,6 @@ func _forget_enemy_net_id(net_id: int) -> void:
 	enemy_proxy_by_net_id.erase(net_id)
 	_enemy_snap_cache.erase(net_id)
 	_enemy_snap_next_tick.erase(net_id)
-	_enemy_pos_history.erase(net_id)
 	last_attacker_by_net_id.erase(net_id)
 
 
@@ -516,10 +575,20 @@ var _reconnect_attempt: int = 0
 var _reconnect_timer: float = 0.0
 var _reconnect_overlay: Node = null
 var _reconnect_started_msec: int = 0
+# 重连本地冻结快照：解冻必须回到冻结前的控制态（倒地/暂停/结算都可能已置 player_stop）
+var _reconnect_freeze_active: bool = false
+var _reconnect_prev_stop: bool = false
+var _reconnect_prev_control: bool = true
+var _reconnect_prev_downed: bool = false
 # 回合切换冻结（重连宽限期间 host 暂缓跨回合推进）
 var _deferred_round_end: bool = false
 var _round_upgrade_active: bool = false
 var _in_round_upgrade: bool = false
+# chip 状态补应用（客机在无 ChipManager 的场景收到时先缓存，有界重试；绝不 call_deferred 自递归）
+var _pending_chip_round_state: Dictionary = {}
+var _pending_chip_counts: Array = []
+var _chip_retry_left: int = 0
+var _chip_retry_running: bool = false
 # 最近一次等待重连的名字（去重广播）
 var _wait_reconnect_name: String = ""
 var transport = null  # CoopNetworkTransport（未类型化，避免 class_name 依赖）
@@ -568,6 +637,8 @@ var _respawn_token: int = 0
 
 # ---------------- 敌人同步状态 ----------------
 const ENEMY_SNAPSHOT_INTERVAL: float = 0.066
+# 动态提频：带宽有余量时敌人快照走 30Hz，紧张时回落到 15Hz（ABR 再叠加降频）
+const ENEMY_SNAPSHOT_INTERVAL_FAST: float = 0.033
 const ENEMY_SNAPSHOT_HEARTBEAT_MSEC: int = 600
 const ENEMY_SNAPSHOT_POS_EPS2: float = 0.25
 const ENEMY_SNAPSHOT_VEL_EPS2: float = 0.25
@@ -599,16 +670,100 @@ var _credited_pyroxenes: Dictionary = {}  # 已结算青辉石的 share key（ne
 const CHAT_LOG_MAX: int = 200
 const CHAT_TEXT_MAX: int = 120
 var chat_log: Array = []          # 元素 {peer_id:int, name:String, text:String}
-# 命中轻量校验：host 记录敌人位置历史（回滚合理性），保持客户端权威、仅拦明显异常
-const HIT_VALIDATE_MAX_DIST: float = 2400.0
-const HIT_VALIDATE_TOL: float = 200.0
-const HIT_HISTORY_MAX: int = 16
-var _enemy_pos_history: Dictionary = {}       # net_id -> Array[{t,p}]
+# 命中校验只保留「目标存活」这一玩法正确性检查；位置回滚与超距属反作弊，
+# 已按好友房默认可信的信任模型移除（见 docs/LEARNINGS.md「联机信任模型」）。
 var net_hits_accepted: int = 0
 var net_hits_rejected: int = 0
 
 # ---------------- 子弹/视觉同步状态 ----------------
 const BULLET_BATCH_LIMIT: int = 128
+# 中继（单条 TCP）下单包再按字节封顶：个别巨型视觉包会把同一条流上的位置包挡在后面。
+const VISUAL_BATCH_BYTES_MAX: int = 8192
+# 客机 chip 状态补应用：最多 15 次 × 0.2s ≈ 3s，之后丢弃并留痕
+const CHIP_APPLY_RETRY_MAX: int = 15
+const CHIP_APPLY_RETRY_SEC: float = 0.2
+# 协议 v13：视觉批二进制编解码（字符串表 + 量化，见 coop_visual_codec.gd）
+const VisualCodecScript := preload("res://mods/etn_coop/net/coop_visual_codec.gd")
+# 中继是单条可靠有序 TCP：一个包的大小 = 对端在此期间被阻塞的时间。实测中继房下行动作跟不上
+# 时服务端会按写水位把连接踢掉，故中继下把批上限收小（LAN/ENet 保持原值）。
+func _bullet_batch_limit() -> int:
+	return 32 if is_relay else BULLET_BATCH_LIMIT
+# 单帧待发纯表现队列上限：洪泛（Boss 弹幕/连环爆炸）时丢弃新条目，
+# 避免发送侧无限堆积抢占带宽（接收侧另有令牌桶限流）。
+const PENDING_VISUAL_MAX: int = 256
+const PENDING_VISUAL_RELIABLE_MAX: int = 512   # 关键投射物，容量放宽但仍封顶
+const PENDING_EFFECT_MAX: int = 256
+# 中继落后时丢弃纯表现包的阈值（排队帧数）。0 = 关闭本机制。
+# 中继是一条可靠有序 TCP：服务端对慢端不丢帧（软水位 256KB / 宽限 5s），客户端一卡就积压几百帧；
+# 恢复时若把几百个视觉克隆一次性实例化，会造成该帧尖峰并让积压继续恶化（正反馈）。
+# 落后时只追玩法状态、不追表现——等价于把中继丢失的 unreliable 语义补回来。
+const VISUAL_BACKLOG_DROP: int = 32
+# ---------------- 中继出口预算 / 自动降载（ABR） ----------------
+# 预算由中继服务端在建/入房时声明（RELAY_LINK_MBPS，默认 3 Mbps → ~322 KiB/s）。
+# 老服务端不下发时用兜底值；局域网（非 is_relay）预算视为无限，完全不参与降载。
+const DEFAULT_EGRESS_KIB: float = 322.0
+const BUDGET_HEADROOM: float = 0.8           # 总出口只用到 80%，余量留给协议开销/重传
+const CLIENT_BUDGET_MIN_KIB: float = 18.0
+const CLIENT_BUDGET_MAX_KIB: float = 45.0
+const BUDGET_PER_CLIENT_KIB: float = 30.0   # 每台客机上行的经验值
+const HOST_BUDGET_MIN_KIB: float = 60.0
+const HOST_BUDGET_MAX_KIB: float = 250.0
+const ABR_MIN_SCALE: float = 0.4
+const ABR_EVAL_INTERVAL_MSEC: int = 500
+const ABR_BAD_HOLD_MSEC: int = 2000
+const ABR_GOOD_HOLD_MSEC: int = 12000
+const ABR_DOWN_STEP: float = 0.75
+const ABR_UP_STEP: float = 1.08
+const ABR_RTT_BAD_SAMPLES: int = 3
+const ABR_LOW_VIS_SHARE: float = 0.6        # 视觉弹/特效占预算比例
+const ABR_LOW_SNAPSHOT_AT: float = 0.7      # abr 低于该值时降快照频率
+var _enemy_fast_mode: bool = false   # 敌人快照动态提频：true=30Hz，false=15Hz
+var _enemy_rate_timer: float = 0.0
+var _enemy_rate_prev_bytes: int = 0
+var _abr_scale: float = 1.0
+var _abr_rtt_baseline: float = 0.0
+var _abr_bad_since_msec: int = 0
+var _abr_good_since_msec: int = 0
+var _abr_last_eval_msec: int = 0
+var _abr_shed_level: int = 0
+var _abr_shed_until_msec: int = 0
+var _vis_bucket_bytes: float = 0.0
+var _vis_bucket_msec: int = 0
+var _abr_downshifts: int = 0
+var _abr_upshifts: int = 0
+var _abr_rtt_ewma: float = 0.0
+var _abr_rtt_bad_streak: int = 0
+var _abr_flood_streak: int = 0
+var _abr_tx_prev_bytes: int = 0
+var _abr_tx_prev_msec: int = 0
+var vis_drop_abr: int = 0
+var vis_overflow: int = 0
+var _delaycap: int = 0             # 诊断：降档次数
+var _relay_budget_bound: bool = false    # relay_shed / link_budget 信号是否已连接
+var _congested_peers: Dictionary = {}    # peer_id -> level（服务端通告的慢客机；host 对它停发视觉）
+var _last_items_sig: int = 0
+var _items_send_msec: int = 0
+const ITEMS_SEND_INTERVAL_MSEC: int = 200             # 道具视觉态签名（未变化时不重复发）
+var _vis_codec_out = null                # 视觉批编码器（本机发送方向）
+var _vis_codec_in: Dictionary = {}       # sender_id -> 解码器（每个对端一套字符串表）
+var net_vis_codec_err: int = 0           # 诊断：视觉批解码失败次数
+var vis_tx: int = 0                      # 诊断：编码发出的视觉条目数
+var vis_rx: int = 0                      # 诊断：解码收到的视觉条目数
+var vis_skip_throttle: int = 0           # 诊断：被 remote_effect_allowed 节流丢弃
+var vempty: int = 0                      # 诊断：弹道 scene_file_path 为空未能入队
+var vn_reject: int = 0                   # 诊断：视觉节点广播被白名单拒绝
+var vflash: int = 0                      # 诊断：池化火焰按激活补发的广播次数
+var rpush: int = 0                       # 诊断：host 推 roster 次数
+var rrx: int = 0                         # 诊断：收到 roster 次数
+var rsp: int = 0                         # 诊断：远端镜像重建次数
+var _roster_check_timer: float = 0.0
+var _roster_resend_timer: float = 0.0
+var _flash_watch_timer: float = 0.0
+var _flash_idle_state: Dictionary = {}
+var _vis_dump: bool = false              # 诊断：--coop-visdump 逐条打印（每场景首条）
+var _vis_dump_seen: Dictionary = {}
+var net_visual_dropped: int = 0        # 被丢弃的视觉条目数（诊断）
+var net_item_state_skipped: int = 0    # 落后时跳过的道具视觉刷新次数（诊断）
 var _visual = VisualSyncScript.new()
 var _pending_visual: Array = []
 var _pending_visual_reliable: Array = []   # 一次性关键投射物（打 coop_reliable_visual meta 的）
@@ -619,9 +774,20 @@ var _next_visual_id: int = 1
 # 特效/视觉通道只播一次 spawn，外部驱动的持续视觉（光束跟随/追踪、镰刀回程等）
 # 需按 effect_id 周期同步，远端表现才与拥有者一致。
 const FOLLOW_SYNC_INTERVAL: float = 0.05
+# 空闲态重发间隔：持续视觉转入 idle 后仍按此周期重发「隐藏」条目（unreliable，丢了/晚了要能自愈）。
+# 正常情况下节点刚转入 idle 时立即发一次，之后才按此间隔节流。
+const FOLLOW_IDLE_RESYNC_MSEC: int = 500
 const MAX_BEAM_SEGMENTS: int = 16
 var _follow_timer: float = 0.0
 var _follow_nodes: Dictionary = {}   # effect_id -> Node（本机拥有的持续视觉）
+
+# 敌方持久发射器（erosion_tower 的 laser_launcher）在客机是一次性视觉克隆：
+# 若宿主实体（塔组根/子塔）被链拖或击退，克隆必须跟随**客机镜像发射器**，
+# 否则激光与伤害洞留在生成点。entry 附带 an=net_id、ap=相对 net entity 根的节点路径，
+# 接收端按 effect_id 逐帧把克隆 global_position 贴到镜像发射器。
+const LASER_LAUNCHER_SCENE: String = "res://scenes/bullet/launcher/laser_launcher.tscn"
+const MAX_ANCHOR_PATH_LEN: int = 128
+var _effect_anchors: Dictionary = {}   # effect_id -> {"node": Node2D, "anchor": Node2D}
 
 # ---------------- 远程命中反馈（其它玩家来源）频率门 ----------------
 const REMOTE_FLASH_BASE_MS: int = 60
@@ -640,11 +806,43 @@ var _remote_sfx_last_global_ms: int = -1000000000
 var _replaying_feedback: bool = false
 # 应用"远端镜像 buff"期间置位：让 enemy_buff_apply_gate 放行（避免再次转发）
 var _applying_remote_buff: bool = false
+# 正在回放的远端 buff id：回放期间只有「同一个 buff」允许本地应用；
+# 回放期间因本体事件（如震撼弹监听 enemy_shock_applied）嵌套施加的**其它** buff
+# 必须照常转发 host 权威应用，否则只在本地镜像生效（host 完全不知道）。
+var _remote_buff_id: String = ""
+# host 在敌人注册 net_id 前收到的词条/生成期 Buff，待 _on_enemy_spawned 后补发。
+var _pending_enemy_buff_events: Dictionary = {}
+var _chip_manager: Node = null
+var _chip_bind_retries: int = 0
+var _field_manager: Node = null
+var _field_bind_retries: int = 0
+var _field_effect: Node = null
+var _field_client_effect: Node = null
+var _orbital_effect: Node = null
+var _orbital_client_effect: Node = null
+## 壁垒：host 侧效果 + 客机镜像；walls_built 变更时全量重发，保证拆墙/清墙一致。
+var _barricade_effect: Node = null
+var _barricade_mirror: Node = null
+var _barricade_walls_cache: Dictionary = {}
 
 # ---------------- 网络诊断（HUD 用，对齐联机版） ----------------
 const NET_DIAG_INTERVAL: float = 0.5
 const NET_DIAG_TIMEOUT_MSEC: int = 2000
 const NET_DIAG_SAMPLE_LIMIT: int = 40
+# 诊断落盘：每 DIAG_INTERVAL 写一行 diag 到 coop_trail.log（玩家实测后据此判读）。
+# 必须带 fps / worst（帧时间），否则无法区分「网络积压」与「设备本身卡」。
+const DIAG_INTERVAL: float = 2.0
+var _diag_log_timer: float = 0.0
+var _worst_frame_ms: float = 0.0
+var hitch_n: int = 0
+var rejoin_ms: int = 0
+var _perf_phys_usec: int = 0
+var _perf_process_usec: int = 0
+var _perf_snap_usec: int = 0
+var _perf_vis_usec: int = 0
+var _perf_trail_bytes: int = 0
+var vis_defer: int = 0
+var _visual_drop_announced: bool = false
 var net_diag_enabled: bool = false
 var _diag_elapsed: float = 0.0
 var _diag_seq: int = 0
@@ -654,6 +852,38 @@ var _delivery_samples: Array = []
 # 网络补偿调试计数（供 F4 HUD）
 var net_extrap_events: int = 0
 var net_hard_snaps: int = 0
+var net_enemy_smooth_err: float = 0.0   # 窗口内敌人镜像的最大平滑误差（px）
+# 硬校正幅度分档：用于区分「真瞬移」与「高速移动被误判」
+var net_snap_96_160: int = 0
+var net_snap_160_320: int = 0
+var net_snap_gt320: int = 0
+# 分类发送字节（粗估，用于判断带宽大头；不要求精确到字节）：
+# state=玩家状态 / snap=敌人快照 / vis=视觉批 / follow=持续视觉 / evt=其余事件
+var send_state_bytes: int = 0
+var send_items_bytes: int = 0
+var send_fwd_bytes: int = 0
+var send_resync_bytes: int = 0
+var send_snap_bytes: int = 0
+var send_vis_bytes: int = 0
+var send_follow_bytes: int = 0
+var send_evt_bytes: int = 0
+var _diag_prev_state_b: int = 0
+var _diag_prev_snap_b: int = 0
+var _diag_prev_vis_b: int = 0
+var _diag_prev_follow_b: int = 0
+var _diag_prev_evt_b: int = 0
+var _diag_prev_items_b: int = 0
+var _diag_prev_fwd_b: int = 0
+# diag 窗口基线（每 DIAG_INTERVAL 重算一次）
+var _diag_prev_tx_bytes: int = 0
+var _diag_prev_rx_bytes: int = 0
+var _diag_prev_vis: int = 0
+var _diag_prev_mb: int = 0
+var _last_peak_win: int = 0
+# 断线瞬间 get_unique_id() 可能返回 0；缓存最后一次有效 id，避免把状态键写成 0。
+var _last_known_peer_id: int = 1
+# 镜像缺 InvincibleFrame 的告警去重（每个 peer 只打一条）
+var _missing_iframe_warned: Dictionary = {}
 # 压测：可配置网络模拟（延迟+抖动+丢包，作用于收到的敌人快照）
 var sim_latency_ms: float = 0.0
 var sim_jitter_ms: float = 0.0
@@ -687,7 +917,8 @@ var _rate_window_msec: int = 0
 # ---------------- 金币同步状态 ----------------
 var coin_by_net_id: Dictionary = {}
 var next_coin_net_id: int = 1
-# 抛物线金币（Boss coin_box）：客机按广播折线驱动镜像飞行（parabola_path tween 固定 3s）
+# 代码弹道金币（coin_box / 索尼克）：客机按广播折线 + 广播时长驱动镜像飞行。
+# PARABOLA_DURATION 只在轨迹缺失/时长非法时兜底（旧版固定 3s，已按节点实际时长下发）。
 const PARABOLA_DURATION: float = 3.0
 var coin_traj: Dictionary = {}   # net_id -> {points:PackedVector2Array, start:int, dur:float, pick_up:bool}
 # 医疗箱同步：host 权威生成，全端共享拾取
@@ -748,6 +979,12 @@ var team_game_over_forced: bool = false
 var boss_events_received: int = 0
 # 升级页点「继续」后本机是否已把过场推进到黑屏并保持（true → 本体跳过前半封面，只播后半揭示）
 var _round_upgrade_hold: bool = false
+var _round_upgrade_cover_ready := false
+var _session_generation := 0
+# install_hooks 幂等守卫：重复调用（测试/热重载）会让 40+ 钩子与 22 个 GameEvents 回调翻倍
+var _hooks_installed: bool = false
+var coin_multiplier_by_peer: Dictionary = {}
+var _last_sent_coin_multiplier := -1.0
 # 支援 EX 光环：本机光环已转交 buff 的远端玩家（peer_id -> buff.resource_path）
 var _support_buffed_peers: Dictionary = {}
 # 远端支援 EX 光环视觉代理（owner_peer -> Node）
@@ -784,9 +1021,21 @@ var _ako_chain_visuals: Dictionary = {}    # "peer|index" -> {"node", "owner", "
 
 
 func _ready() -> void:
+	add_child(extensions)
+	extensions.setup(self)
 	# 网络管理器常驻：选人阶段会全局暂停世界，本节点需在暂停下继续处理 RPC/握手
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	settings.load_settings()
+	# 面包屑日志：崩溃现场取证（事件级 + 限速；开关在 coop_settings.debug.network_trail）
+	Trail.configure(bool(settings.network_trail))
+	Trail.open()
+	Trail.mark("entry", "mod=%s proto=%d" % [MOD_VERSION, PROTOCOL_VERSION])
+	# 构建指纹：同版本号但不同构建（改过内容重打包）时用来提示双方，避免"能连但行为不一致"
+	_mod_build = _load_build_id()
+	Trail.mark("build_id", "build=%s" % _mod_build)
+	# 中继建/入房时上报版本，服务端日志据此按版本聚合（老客户端不带 → 服务端记 "-"）
+	RelayPeerScript.client_ver = MOD_VERSION
+	RelayPeerScript.client_proto = PROTOCOL_VERSION
 	room_address_mode = clampi(int(settings.room_address_mode), ADDR_LAN, ADDR_PUBLIC)
 	manual_public_ip = str(settings.manual_public_ip).strip_edges()
 	_discovery = LanDiscoveryScript.new()
@@ -810,34 +1059,51 @@ func _ready() -> void:
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	# 壁垒客机拦截必须在 FieldModManager 启动词条之前就位；_gate_field_spawn 自己判 host/client。
+	if not ExtensionHooks.field_mod_spawn_gate.is_valid():
+		ExtensionHooks.field_mod_spawn_gate = Callable(self, "_gate_field_spawn")
 
 
 # 退出/关窗/被释放时确保关闭 ENet/中继，尽量释放端口
 func _notification(what: int) -> void:
-	match what:
-		NOTIFICATION_WM_CLOSE_REQUEST:
-			if transport != null or is_lan_game or is_relay:
-				close_connection(true)
-		NOTIFICATION_EXIT_TREE, NOTIFICATION_PREDELETE:
-			# 退出期只做最小释放：不跑完整复位（避免 emit/queue_free 等在销毁路径上的副作用）
-			if transport != null and transport.peer != null:
-				transport.peer.close()
-			transport = null
-			# 退出期 multiplayer 可能已为 null
-			if multiplayer != null:
-				multiplayer.multiplayer_peer = null
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if transport != null or is_lan_game or is_relay:
+			close_connection(true)
+		return
+	if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_PREDELETE:
+		if what == NOTIFICATION_EXIT_TREE:
+			# 退出期封存面包屑：只写一行收尾，之后不再重开（避免覆盖崩溃现场）
+			Trail.mark("exit", "exit_tree")
+		Trail.seal()
+		if is_instance_valid(extensions):
+			extensions.close()
+		# 退出期只做最小释放：不跑完整复位（避免 emit/queue_free 等在销毁路径上的副作用）
+		if transport != null and transport.peer != null:
+			transport.peer.close()
+		transport = null
+		# 退出期 multiplayer 可能已为 null
+		if multiplayer != null:
+			multiplayer.multiplayer_peer = null
 
 
 func _on_peer_connected(id: int) -> void:
 	print("[etn_coop] peer connected: %d (total=%d)" % [id, multiplayer.get_peers().size()])
+	Trail.mark("peer_on", "id=%d total=%d" % [id, multiplayer.get_peers().size()])
 	if not multiplayer.is_server():
+		return
+	# 未握手连接限流：正常连接会很快被 _client_hello 清出 _pending_hello，
+	# 若已积压到房间容量，说明有人在占位不发 hello → 直接断开新连接，避免挤占 ENet 槽
+	if _pending_hello.size() >= MAX_PLAYERS:
+		_kick_peer_deferred(id)
 		return
 	# 等版本/协议握手通过后再接入（见 _client_hello / _accept_peer）
 	_pending_hello[id] = Time.get_ticks_msec()
 
 
 func _on_peer_disconnected(id: int) -> void:
+	_midrun_scene_sent.erase(id)
 	print("[etn_coop] peer disconnected: %d" % id)
+	Trail.mark("peer_off", "id=%d server=%s battle=%s phase=%d" % [id, str(multiplayer.is_server()), str(battle_active), _flow_phase])
 	# 客户端视角：peer 1（房主）离开 = 房间关闭 → 提示并过场回主菜单
 	if id == 1 and not multiplayer.is_server() and _should_return_client_to_menu():
 		_schedule_host_left_return()
@@ -845,6 +1111,24 @@ func _on_peer_disconnected(id: int) -> void:
 	if multiplayer.is_server() and _handshaked_peers.has(id) and _peer_token.has(id) and (battle_active or _flow_phase != FlowPhase.IDLE):
 		_begin_peer_grace(id)
 		return
+	# 严禁在 multiplayer 信号回调栈内做破坏性清理（queue_free 镜像/召唤/图标 + 可能触发结算/换场景）。
+	# 与 _handle_host_left 同样的教训：回调里同步清理容易踩到引擎内部状态。
+	_cleanup_peer_soon(id)
+
+
+# 把清理推迟到帧末，并用会话纪元复检（期间开了新房/加入新局则丢弃，避免清掉新局状态）。
+func _cleanup_peer_soon(id: int) -> void:
+	var epoch: int = _session_epoch
+	_cleanup_peer_deferred.call_deferred(id, epoch)
+
+
+func _cleanup_peer_deferred(id: int, epoch: int) -> void:
+	if epoch != _session_epoch:
+		Trail.mark("cleanup_skip", "id=%d stale_epoch" % id)
+		return
+	if not is_inside_tree():
+		return
+	Trail.mark("cleanup", "id=%d" % id)
 	_cleanup_peer(id)
 
 
@@ -868,6 +1152,7 @@ func _begin_peer_grace(id: int) -> void:
 	_wait_reconnect_name = display
 	wait_reconnect_show.emit(display)
 	rpc("_remote_wait_reconnect", display)
+	Trail.mark("grace", "id=%d token=%s" % [id, token.substr(0, 8)])
 	print("[etn_coop] peer %d offline, grace %dms (token=%s)" % [id, REJOIN_GRACE_MSEC, token.substr(0, 8)])
 
 
@@ -905,8 +1190,10 @@ func _on_rejoin_settled() -> void:
 	if _deferred_round_end:
 		_deferred_round_end = false
 		print("[etn_coop] rejoin settled -> release deferred round_end")
-		GameEvents.emit_round_end()
+		Trail.mark("rejoin_settled", "release_round_end")
+		GameEvents.force_emit_round_end()
 	_maybe_finish_round_upgrade()
+	_maybe_finish_select()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -927,6 +1214,7 @@ func _cleanup_peer(id: int) -> void:
 	player_scene_by_peer.erase(id)
 	scene_ready_peers.erase(id)
 	lobby_ready_by_peer.erase(id)
+	coin_multiplier_by_peer.erase(id)
 	support_by_peer.erase(id)
 	support_mods_by_peer.erase(id)
 	_support_buffed_peers.erase(id)
@@ -1014,15 +1302,32 @@ func _remote_peer_offline(peer_id: int, offline: bool) -> void:
 
 func _on_connected_to_server() -> void:
 	print("[etn_coop] connected to server")
+	Trail.mark("net_connected", "")
 	_last_host_packet_msec = Time.get_ticks_msec()
+	_host_miss_count = 0
+	_host_miss_check_msec = 0
 	_hello_acked = false
 	_hello_sent_msec = Time.get_ticks_msec()
 	# 版本/协议握手：客户端主动上报，host 校验（附稳定 token 供重连识别）
 	var gv: String = Game.version_number if dev_fake_game_version == "" else dev_fake_game_version
-	rpc_id(1, "_client_hello", PROTOCOL_VERSION, MOD_VERSION, gv, _client_token())
+	rpc_id(1, "_client_hello", PROTOCOL_VERSION, MOD_VERSION, gv, _client_token(), _mod_meta_text())
 
 
 # 稳定客户端令牌（跨会话持久化）
+# 读取本机 mod 的构建指纹：安装态读 user://mods/<id>/mod.json，开发态退回 res://mods/<id>/mod.json。
+# 读不到/没有 build 字段 → 返回 ""（视为未知，不参与不一致判定，避免误报）。
+func _load_build_id() -> String:
+	for path in ["user://mods/etn_coop/mod.json", "res://mods/etn_coop/mod.json"]:
+		if not FileAccess.file_exists(path):
+			continue
+		var text: String = FileAccess.get_file_as_string(path)
+		if text == "":
+			continue
+		var data = JSON.parse_string(text)
+		if data is Dictionary and data.has("build"):
+			return str(data.get("build", "")).strip_edges().substr(0, 16)
+	return ""
+
 func _client_token() -> String:
 	if settings == null or not settings.has_method("ensure_client_token"):
 		return ""
@@ -1031,7 +1336,7 @@ func _client_token() -> String:
 
 # host：校验客机版本/协议；不一致 → 拒绝并尝试踢除
 @rpc("any_peer", "call_remote", "reliable")
-func _client_hello(proto: int, mod_ver: String, game_ver: String, token: String = "") -> void:
+func _client_hello(proto: int, mod_ver: String, game_ver: String, token: String = "", meta: String = "") -> void:
 	if not multiplayer.is_server():
 		return
 	var sender: int = multiplayer.get_remote_sender_id()
@@ -1044,21 +1349,43 @@ func _client_hello(proto: int, mod_ver: String, game_ver: String, token: String 
 		reason = "game_version"
 	if reason != "":
 		print("[etn_coop] handshake reject peer=%d reason=%s (proto=%d mod=%s game=%s)" % [sender, reason, proto, mod_ver, game_ver])
-		rpc_id(sender, "_hello_reject", reason)
+		rpc_id(sender, "_hello_reject", reason, MOD_VERSION)
 		_kick_peer_deferred(sender)
 		return
+	# 构建/其它 mod 不一致：不拒绝，把差异带给客机由它弹窗选择"进入 / 退出"
+	var warn_json: String = _evaluate_peer_mods(sender, meta)
 	token = token.substr(0, 64)
+	var old_id: int = _old_peer_for_rejoin(sender, token)
+	# 选人开始后只允许原身份恢复，不能把新加入者计入本局屏障。
+	if old_id <= 0 and _flow_phase in [FlowPhase.SELECT, FlowPhase.ALL_READY, FlowPhase.BATTLE]:
+		_pending_hello.erase(sender)
+		rpc_id(sender, "_hello_reject", "session_started")
+		_kick_peer_deferred(sender)
+		return
 	_pending_hello.erase(sender)
 	_handshaked_peers[sender] = true
-	var old_id: int = _old_peer_for_rejoin(sender, token)
-	if old_id > 0 and old_id != sender:
-		_migrate_peer_state(old_id, sender)
-	elif old_id == sender:
-		_reconnecting_peers.erase(sender)
+	if old_id > 0:
+		if old_id != sender:
+			_migrate_peer_state(old_id, sender)
+		else:
+			_reconnecting_peers.erase(sender)
+		var restored: Dictionary = {
+			"name": player_name_by_peer.get(sender, ""),
+			"support": support_by_peer.get(sender, ""),
+			"support_mods": support_mods_by_peer.get(sender, {}),
+			"down": down_peer_ids.get(sender, false),
+			"items": item_ids_by_peer.get(sender, []),
+		}
+		rpc("_remote_peer_rejoined", old_id, sender, player_scene_by_peer, restored)
+		# 其他客机的断线清理已释放该玩家的召唤物，必须补生而非只改房主的归属表。
+		for other in multiplayer.get_peers():
+			if other != sender:
+				_send_existing_summons_to_peer(int(other))
+		_broadcast_rescue_progress()
 	if token != "":
 		_peer_token[sender] = token
 		_token_peer[token] = sender
-	_accept_peer(sender)
+	_accept_peer(sender, warn_json)
 	if old_id > 0:
 		# 重连：若 host 正处于升级页等待，补发清场 + 升级页，避免重连者错过本次升级
 		if _round_upgrade_active:
@@ -1066,6 +1393,7 @@ func _client_hello(proto: int, mod_ver: String, game_ver: String, token: String 
 			rpc_id(sender, "_remote_round_upgrade")
 		_on_rejoin_settled()
 	print("[etn_coop] handshake accept peer=%d token=%s rejoin=%d" % [sender, token.substr(0, 8), old_id])
+	Trail.mark("hello_ok", "peer=%d token=%s rejoin=%d battle=%s phase=%d" % [sender, token.substr(0, 8), old_id, str(battle_active), _flow_phase])
 
 
 # 判断本次握手是否为「已知 token 的重连」，返回旧 peer_id（无则 -1）。
@@ -1087,12 +1415,19 @@ func _old_peer_for_rejoin(sender: int, token: String) -> int:
 
 # host：把旧 peer_id 的全部状态迁移到重连后的新 peer_id（方案 B：新 id + host 迁移）。
 func _migrate_peer_state(old_id: int, new_id: int) -> void:
+	if old_id == new_id:
+		return
 	print("[etn_coop] migrate peer state %d -> %d" % [old_id, new_id])
+	Trail.mark("migrate", "%d->%d" % [old_id, new_id])
+	# 限流记录随 peer 迁移：否则重连换 id 后配额归零（等于绕过限流），旧键还会泄漏
+	_migrate_peer_rate(old_id, new_id)
 	# 1:1 字典键迁移
 	for d in [player_scene_by_peer, selected_player_scene_by_peer, player_name_by_peer,
 			support_by_peer, support_mods_by_peer, down_peer_ids, _rescue_progress,
 			_rescue_rescuer_count, player_by_peer_id, player_proxy_by_peer_id, scene_ready_peers,
-			_support_buffed_peers]:
+			_support_buffed_peers, _support_auras, round_upgrade_ready_peers,
+			select_ready_by_peer, lobby_ready_by_peer, coin_multiplier_by_peer,
+			item_ids_by_peer, item_visual_by_peer, item_states_by_peer]:
 		if d.has(old_id):
 			d[new_id] = d[old_id]
 			d.erase(old_id)
@@ -1107,6 +1442,12 @@ func _migrate_peer_state(old_id: int, new_id: int) -> void:
 	for net_id in summoned_owner_by_net_id.keys():
 		if int(summoned_owner_by_net_id[net_id]) == old_id:
 			summoned_owner_by_net_id[net_id] = new_id
+			var summoned = summoned_by_net_id.get(net_id)
+			if summoned != null and is_instance_valid(summoned):
+				summoned.set_meta("owner_peer_id", new_id)
+			var summon_proxy = summoned_proxy_by_net_id.get(net_id)
+			if summon_proxy != null and is_instance_valid(summon_proxy):
+				summon_proxy.set("owner_peer_id", new_id)
 	# 镜像 proxy 改绑新 id
 	var proxy = player_proxy_by_peer_id.get(new_id)
 	if proxy != null and is_instance_valid(proxy):
@@ -1119,6 +1460,27 @@ func _migrate_peer_state(old_id: int, new_id: int) -> void:
 	_handshaked_peers.erase(old_id)
 	if _peer_token.has(old_id):
 		_peer_token.erase(old_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_peer_rejoined(old_id: int, new_id: int, roster: Dictionary, restored: Dictionary = {}) -> void:
+	if multiplayer.is_server():
+		return
+	_migrate_peer_state(old_id, new_id)
+	player_name_by_peer[new_id] = str(restored.get("name", ""))
+	support_by_peer[new_id] = str(restored.get("support", ""))
+	support_mods_by_peer[new_id] = restored.get("support_mods", {}).duplicate()
+	if bool(restored.get("down", false)):
+		down_peer_ids[new_id] = true
+	else:
+		down_peer_ids.erase(new_id)
+	item_ids_by_peer[new_id] = restored.get("items", []).duplicate()
+	_client_sync_roster(roster)
+	_remote_player_down_changed(new_id, bool(restored.get("down", false)))
+	# 本机不走 _remote_player_down_changed（它只改「他人镜像」，peer==自己直接 return）。
+	# 掉线期间 host 可能已统一复活（升级/救援）并错过 _remote_revived 广播，必须在这里按 host 权威校正本机。
+	if new_id == multiplayer.get_unique_id():
+		_reconcile_local_downed_state(bool(restored.get("down", false)))
 
 
 # 版本比较：忽略 `-test` 等后缀，仅比数字段（测试版/正式版同号视为同版本、可互通）。
@@ -1142,7 +1504,7 @@ static func _versions_equal(a: String, b: String) -> bool:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _hello_reject(reason: String = "") -> void:
+func _hello_reject(reason: String = "", host_mod: String = "") -> void:
 	if multiplayer.is_server():
 		return
 	# 默认参兼容旧房主的 0 参 reject（旧构建签名不同），避免该 RPC 自身解析失败后一直卡在「已加入」
@@ -1152,22 +1514,241 @@ func _hello_reject(reason: String = "") -> void:
 	_hello_sent_msec = 0
 	_hello_acked = false
 	_relay_connect_in_flight = false
-	connection_status_changed.emit("coop_status_host_version_old")
-	_show_session_closed_notice("coop_version_mismatch")
+	if reason == "session_started":
+		connection_status_changed.emit("coop_session_started")
+		_show_session_closed_notice("coop_session_started")
+	elif reason == "mod_version" and str(host_mod) != "":
+		# 版本不一致：把双方版本写清楚，避免"为什么连不上"的反复询问
+		Trail.mark("mod_version_mismatch", "host=%s local=%s" % [host_mod, MOD_VERSION])
+		connection_status_changed.emit("coop_status_host_version_old")
+		show_coop_toast(tr("coop_version_mismatch_detail") % [str(host_mod), MOD_VERSION])
+		_show_session_closed_notice()
+	else:
+		connection_status_changed.emit("coop_status_host_version_old")
+		_show_session_closed_notice("coop_version_mismatch")
 	if _reconnecting:
 		_abort_reconnect_to_menu()
 		return
 	close_connection(true)
 
 
+# ---------------- 加入时的 mod 不一致警告（进入 / 退出） ----------------
+
+var _join_warning_acked: bool = false
+var _join_warning_open: bool = false
+var _join_warning_dialog: Node = null
+
+# ---------------- 选人正确性保险 ----------------
+# 选择时间戳 / 本机玩家节点生成时间戳：轮询只允许"比选择更新的节点"改记录，
+# 否则会把刚选好的角色回滚成转场前的旧角色（hoshino → aris_armed 的根因）。
+const SELECTION_GRACE_MSEC: int = 5000
+var _selection_set_msec: int = 0
+var _local_player_spawn_msec: int = 0
+var _selected_scene: String = ""
+var _selection_resync_count: int = 0
+var _selection_repair_done: bool = false
+var _selection_dialog: Node = null
+var _selection_dialog_open: bool = false
+
+
+# 本机 mod 快照（构建指纹 + 其它已挂载 mod），随握手带给 host
+func _mod_meta_text() -> String:
+	return ModSetScript.encode_meta(_mod_build, _host_mod_snapshot())
+
+
+func _host_mod_snapshot() -> Array:
+	if not is_instance_valid(ModManager):
+		return []
+	return ModSetScript.snapshot(ModManager.list_mods())
+
+
+# host：算差异，返回给客机的警告 JSON（空串=无差异）。只提示，不拒绝。
+func _evaluate_peer_mods(sender: int, meta: String) -> String:
+	var peer_meta: Dictionary = ModSetScript.decode_meta(meta)
+	var peer_build: String = str(peer_meta.get("build", ""))
+	var peer_mods: Array = peer_meta.get("mods", [])
+	var warn: Dictionary = {}
+	if peer_build != "" and _mod_build != "" and peer_build != _mod_build:
+		warn["build"] = [_mod_build, peer_build]
+		print("[etn_coop] mod build mismatch peer=%d host=%s peer=%s" % [sender, _mod_build, peer_build])
+		Trail.mark("mod_mismatch", "peer=%d host=%s peer=%s" % [sender, _mod_build, peer_build])
+		show_coop_toast(tr("coop_mod_build_mismatch_host") % str(sender))
+	var d: Dictionary = ModSetScript.diff(peer_mods, _host_mod_snapshot())
+	if not ModSetScript.is_empty(d):
+		var text: String = ModSetScript.summary(d)
+		warn["mods"] = text
+		print("[etn_coop] mod set mismatch peer=%d %s" % [sender, text])
+		Trail.mark("mod_set_mismatch", "peer=%d %s" % [sender, text])
+		show_coop_toast(tr("coop_mod_set_mismatch_host") % [str(sender), text])
+	Trail.mark("mod_set", "peer=%d entries=%d" % [sender, peer_mods.size()])
+	return JSON.stringify(warn) if not warn.is_empty() else ""
+
+
+# 客机：把警告 JSON 变成弹窗文案（构建段 + mod 段）
+func _format_join_warning(data: Dictionary) -> String:
+	var lines: Array[String] = []
+	var b = data.get("build", null)
+	if b is Array and b.size() >= 2:
+		lines.append(tr("coop_join_warn_build") % [str(b[0]), str(b[1])])
+	var mods_text: String = str(data.get("mods", ""))
+	if mods_text != "":
+		lines.append(tr("coop_join_warn_mods") % mods_text)
+	if lines.is_empty():
+		return ""
+	var body: String = tr("coop_join_warn_intro")
+	for line in lines:
+		body += "\n• " + line
+	return body
+
+
+func _ensure_join_warning_dialog() -> Node:
+	if _join_warning_dialog != null and is_instance_valid(_join_warning_dialog):
+		return _join_warning_dialog
+	# 复用 toast 的常驻 CanvasLayer；没有就先建一个独立的
+	if _toast_layer == null or not is_instance_valid(_toast_layer):
+		_build_toast()
+	var parent: Node = _toast_layer if (_toast_layer != null and is_instance_valid(_toast_layer)) else self
+	var dlg: Node = JoinWarningScript.new()
+	dlg.name = "CoopJoinWarning"
+	parent.add_child(dlg)
+	dlg.connect("confirmed", Callable(self, "_on_join_warning_enter"))
+	dlg.connect("canceled", Callable(self, "_on_join_warning_exit"))
+	_join_warning_dialog = dlg
+	return dlg
+
+
+func _show_join_warning(body: String) -> void:
+	if body == "":
+		return
+	Trail.mark("join_warning", body.replace("\n", " | "))
+	if DisplayServer.get_name() == "headless":
+		# 无头/回归环境不弹窗，直接视为"进入"，避免阻塞自动化
+		print("[etn_coop] join warning (headless, auto-enter): %s" % body.replace("\n", " | "))
+		_join_warning_acked = true
+		return
+	var dlg: Node = _ensure_join_warning_dialog()
+	if dlg == null or not is_instance_valid(dlg):
+		return
+	_join_warning_open = true
+	dlg.call("setup", tr("coop_join_warn_title"), body, tr("coop_join_enter"), tr("coop_join_exit"))
+
+
+func _on_join_warning_enter() -> void:
+	_join_warning_open = false
+	_join_warning_acked = true
+	Trail.mark("join_warning", "enter")
+
+
+func _on_join_warning_exit() -> void:
+	_join_warning_open = false
+	Trail.mark("join_warning", "exit")
+	_abort_join_to_menu()
+
+
+# 用户在警告弹窗里选择"退出"：断开并回主菜单（不走"房主已离开"提示）
+func _abort_join_to_menu() -> void:
+	var tree := get_tree()
+	close_connection(true)
+	if tree == null:
+		return
+	await tree.process_frame
+	await _play_scene_transition_start()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	GameEvents.change_scene(MENU_SCENE, "")
+
+# ---------------- 选人保险：回执 + 对账弹窗 + 兜底修复 ----------------
+
+var _selection_host_scene: String = ""
+
+
+# host：把"我记录到的角色"回执给客机，客机据此校验（丢包/被覆盖时自愈）
+@rpc("authority", "call_remote", "reliable")
+func _selection_ack(scene: String, token: int = 0) -> void:
+	if multiplayer.is_server():
+		return
+	var ack: String = str(scene)
+	if ack != "" and ack == _selected_scene:
+		_req_ack(token, true)
+		return
+	if ack == "" or _selected_scene == "":
+		return
+	if _selection_resync_count >= 3:
+		Trail.mark("selection_ack_mismatch", "ack=%s local=%s limit" % [ack, _selected_scene])
+		return
+	_selection_resync_count += 1
+	Trail.mark("selection_ack_mismatch", "ack=%s local=%s n=%d" % [ack, _selected_scene, _selection_resync_count])
+	_req_send("select", {"path": _selected_scene})
+
+
+# 选人界面/就绪遮罩显示用：当前已选角色名（空 = 未选择）
+func get_selected_character_name() -> String:
+	if _selected_scene != "":
+		return _pretty_scene(_selected_scene)
+	return _pretty_scene(str(selected_player_scene_by_peer.get(multiplayer.get_unique_id(), "")))
+
+func _pretty_scene(path: String) -> String:
+	if path == "":
+		return "?"
+	return path.get_file().get_basename()
+
+
+func _ensure_selection_dialog() -> Node:
+	if _selection_dialog != null and is_instance_valid(_selection_dialog):
+		return _selection_dialog
+	if _toast_layer == null or not is_instance_valid(_toast_layer):
+		_build_toast()
+	var parent: Node = _toast_layer if (_toast_layer != null and is_instance_valid(_toast_layer)) else self
+	var dlg: Node = JoinWarningScript.new()
+	dlg.name = "CoopSelectionMismatch"
+	parent.add_child(dlg)
+	dlg.connect("confirmed", Callable(self, "_on_selection_dialog_resend"))
+	dlg.connect("canceled", Callable(self, "_on_selection_dialog_follow"))
+	_selection_dialog = dlg
+	return dlg
+
+
+func _show_selection_mismatch(host_scene: String) -> void:
+	_selection_host_scene = host_scene
+	Trail.mark("selection_mismatch", "host=%s local=%s" % [host_scene, _selected_scene])
+	if DisplayServer.get_name() == "headless":
+		# 无头/回归环境不弹窗：按"我的选择"重报一次，避免阻塞自动化
+		_on_selection_dialog_resend()
+		return
+	var dlg: Node = _ensure_selection_dialog()
+	if dlg == null or not is_instance_valid(dlg):
+		return
+	_selection_dialog_open = true
+	var body: String = tr("coop_selection_mismatch_body") % [_pretty_scene(_selection_host_scene), _pretty_scene(_selected_scene)]
+	dlg.call("setup", tr("coop_selection_mismatch_title"), body, tr("coop_selection_resend"), tr("coop_selection_follow"))
+
+
+func _on_selection_dialog_resend() -> void:
+	_selection_dialog_open = false
+	Trail.mark("selection_resend", "scene=%s" % _selected_scene)
+	if _selected_scene != "":
+		report_local_selection(_selected_scene)
+
+
+func _on_selection_dialog_follow() -> void:
+	_selection_dialog_open = false
+	if _selection_host_scene == "":
+		return
+	_selected_scene = _selection_host_scene
+	_selection_set_msec = Time.get_ticks_msec()
+	var uid: int = multiplayer.get_unique_id()
+	selected_player_scene_by_peer[uid] = _selected_scene
+	local_player_scene_path = _selected_scene
+	Trail.mark("selection_follow_host", "scene=%s" % _selected_scene)
+
+
 # 握手通过后：按当前阶段把新客机送进准备房 / 补发 roster 与已存在实体
-func _accept_peer(id: int) -> void:
+func _accept_peer(id: int, warn_json: String = "") -> void:
 	# 重连迁移后这些表已有该 id 的原值，不要覆盖为默认
 	if not selected_player_scene_by_peer.has(id):
 		selected_player_scene_by_peer[id] = DEFAULT_PLAYER_SCENE
 	if not player_scene_by_peer.has(id):
 		player_scene_by_peer[id] = DEFAULT_PLAYER_SCENE
-	rpc_id(id, "_hello_accept")
+	rpc_id(id, "_hello_accept", warn_json)
 	# 记分板：有玩家加入即建 0 行并广播（准备房即时可见）
 	_ensure_team_stat(id)
 	_broadcast_team_stats()
@@ -1176,19 +1757,49 @@ func _accept_peer(id: int) -> void:
 		return
 	if battle_active:
 		rpc_id(id, "_client_sync_roster", player_scene_by_peer)
-		_send_existing_enemies_to_peer(id)
-		_send_existing_summons_to_peer(id)
-		_send_existing_medkits_to_peer(id)
+		# 入场/重连补发：分帧串行（每帧一类），避免一次性把客机下行冲爆
+		_run_resync(id)
+
+
+# 补发排程：每帧发一类，类间让出一帧；重连风暴时不再产生 100+ KB/s 的洪峰
+func _run_resync(peer_id: int) -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	Trail.mark("resync", "begin peer=%d" % peer_id)
+	var steps: Array = [
+		["enemies", Callable(self, "_send_existing_enemies_to_peer")],
+		["boss", Callable(self, "_send_boss_visual_states_to_peer")],
+		["summons", Callable(self, "_send_existing_summons_to_peer")],
+		["medkits", Callable(self, "_send_existing_medkits_to_peer")],
+		["chip", Callable(self, "_send_chip_state_to_peer")],
+		["field", Callable(self, "_send_field_state_to_peer")],
+		["orbital", Callable(self, "_send_orbital_state_to_peer")],
+		["barricade", Callable(self, "_send_barricade_state_to_peer")],
+	]
+	for step in steps:
+		if not _peer_online(peer_id):
+			return
+		var cb: Callable = step[1]
+		cb.call(peer_id)
+		send_resync_bytes += 512
+		await tree.process_frame
+	Trail.mark("resync", "done peer=%d" % peer_id)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _hello_accept() -> void:
+func _hello_accept(warn: String = "") -> void:
 	if multiplayer.is_server():
 		return
 	print("[etn_coop] handshake accepted by host")
 	_hello_sent_msec = 0
 	_hello_acked = true
 	_relay_connect_in_flight = false
+	# host 带回的构建/其它 mod 差异：弹窗让玩家自己选"进入 / 退出"（不阻止进入）
+	if warn != "" and not _join_warning_acked:
+		var data = JSON.parse_string(warn)
+		if data is Dictionary:
+			_show_join_warning(_format_join_warning(data))
 	if _reconnecting:
 		_finish_reconnect()
 
@@ -1202,8 +1813,10 @@ func _server_sender_ok() -> bool:
 
 # 延迟踢除：给可靠 reject 包留出送达时间（立即 disconnect 会丢包）
 func _kick_peer_deferred(id: int) -> void:
+	var generation: int = _session_generation
+	var source_peer = multiplayer.multiplayer_peer
 	await get_tree().create_timer(0.5).timeout
-	if multiplayer.multiplayer_peer == null:
+	if generation != _session_generation or multiplayer.multiplayer_peer != source_peer or source_peer == null:
 		return
 	var peer = multiplayer.multiplayer_peer
 	if peer != null and peer.has_method("disconnect_peer"):
@@ -1222,6 +1835,52 @@ func _net_connected() -> bool:
 # 是否有 multiplayer peer（不要求 CONNECTED）：供「离线也应可用的本地工具」避免 get_unique_id 报错
 func _has_peer() -> bool:
 	return multiplayer != null and multiplayer.multiplayer_peer != null
+
+
+# 发包前统一门控：peer 存在但未 CONNECTED 时调用 RPC，引擎会刷
+# "Trying to call an RPC via a multiplayer peer which is not connected"（实测一局 366 条），
+# 且这些包注定失败。所有周期性/每帧发送入口都应先过这一关。
+func _net_sendable() -> bool:
+	if multiplayer == null or multiplayer.multiplayer_peer == null:
+		return false
+	return multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+
+
+# 无 peer 时的 is_server() 静默替代（语义与引擎一致：peer 为空时返回 false）。
+# 直接调用会让引擎刷 "No multiplayer peer is assigned. Unable to get unique ID."（实测一局 28 条）。
+func _is_server_safe() -> bool:
+	if not _has_peer():
+		return false
+	return multiplayer.is_server()
+
+
+# 本机 peer id 的安全读取（别名，语义同 _local_peer_id_safe）：
+# 无 peer 时 get_unique_id() 会返回 0 并刷引擎错误，这里回退最近一次有效 id。
+func _uid_safe() -> int:
+	return _local_peer_id_safe()
+
+
+# 定向发包目标校验：会话已断 / 目标不在 get_peers（宽限期/已断）都返回 false。
+# 直接 rpc_id 会刷 "Trying to call an RPC ... not connected"，且这些包注定失败。
+func _rpc_target_ok(peer: int) -> bool:
+	if not _net_sendable():
+		return false
+	if peer <= 0:
+		return false
+	if peer == _uid_safe():
+		return true
+	return multiplayer.get_peers().has(peer)
+
+
+# 目标 peer 此刻是否还连着：会话已断 / peer 已在断线宽限里（已从 get_peers 移除）都返回 false。
+# 定向 rpc_id 前必须过这一关，否则引擎会刷 "Attempt to call RPC with unknown peer ID"，
+# 且宽限期里对已断 peer 的发送毫无意义。
+func _peer_online(peer_id: int) -> bool:
+	if not _net_connected():
+		return false
+	if peer_id == 0 or peer_id == multiplayer.get_unique_id():
+		return true
+	return multiplayer.get_peers().has(peer_id)
 
 
 # 中继目标是否有效：get_peers() 不含房主自身（peer=1），中继到房主须显式放行
@@ -1250,9 +1909,23 @@ func _network_heartbeat(_delta: float) -> void:
 	if _last_host_packet_msec <= 0:
 		_last_host_packet_msec = Time.get_ticks_msec()
 		return
-	if Time.get_ticks_msec() - _last_host_packet_msec > HOST_TIMEOUT_MSEC:
-		_last_host_packet_msec = Time.get_ticks_msec()
-		_begin_reconnect()
+	var now: int = Time.get_ticks_msec()
+	var elapsed: int = now - _last_host_packet_msec
+	if elapsed <= HOST_TIMEOUT_MSEC:
+		_host_miss_count = 0
+		return
+	# 超时后按 HOST_MISS_CHECK_MSEC 一拍一次累计，连续 HOST_MISS_LIMIT 次才认「房主离开」。
+	# 单次超时立刻拆链在劣化链路上会把房主主线程卡顿（换关加载）误判成掉线。
+	if now - _host_miss_check_msec < HOST_MISS_CHECK_MSEC:
+		return
+	_host_miss_check_msec = now
+	_host_miss_count += 1
+	Trail.mark("host_miss", "n=%d elapsed=%d" % [_host_miss_count, elapsed])
+	if _host_miss_count < HOST_MISS_LIMIT:
+		return
+	_host_miss_count = 0
+	_last_host_packet_msec = now
+	_begin_reconnect()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -1319,6 +1992,10 @@ func dev_freeze_probe() -> Dictionary:
 
 # 仅 LAN 主机播报；其它情形停止
 func _update_lan_advertise() -> void:
+	if extensions.is_active():
+		if _discovery != null:
+			_discovery.call("advertise_stop")
+		return
 	if _discovery == null:
 		return
 	if is_lan_game and not is_relay and multiplayer.is_server() and multiplayer.multiplayer_peer != null:
@@ -1407,6 +2084,8 @@ func _add_team_coins(pid: int, amount: int) -> void:
 func _broadcast_team_stats() -> void:
 	if not _has_peer():
 		return
+	if not _net_sendable():
+		return
 	if not multiplayer.is_server():
 		return
 	_ensure_team_stat(multiplayer.get_unique_id())
@@ -1442,6 +2121,7 @@ func dev_team_stats() -> String:
 
 func _on_connection_failed() -> void:
 	push_warning("[etn_coop] connection failed")
+	Trail.mark("net_failed", "reconnecting=%s" % str(_reconnecting))
 	_hello_sent_msec = 0
 	_hello_acked = false
 	_relay_connect_in_flight = false
@@ -1454,10 +2134,16 @@ func _on_connection_failed() -> void:
 
 func _on_server_disconnected() -> void:
 	push_warning("[etn_coop] server disconnected")
+	Trail.mark("server_off", "flag=%s reconnecting=%s lan=%s relay=%s" % [
+		str(_returning_to_menu_due_to_close), str(_reconnecting), str(is_lan_game), str(is_relay)])
 	_hello_sent_msec = 0
 	_hello_acked = false
 	_relay_connect_in_flight = false
 	connection_status_changed.emit("Server disconnected")
+	# peer_disconnected(1) 已把收尾交给 _handle_host_left：这里再 close 会递增 _session_generation，
+	# 且旧实现会让退房协程的 generation 判活失败 → 客机永远不回主菜单（停在死局）。
+	if _returning_to_menu_due_to_close:
+		return
 	if _should_return_client_to_menu():
 		# 客机与房主失联：优先尝试自动重连（保持场景与本地状态）
 		_begin_reconnect()
@@ -1483,31 +2169,55 @@ func _schedule_host_left_return() -> void:
 	call_deferred("_handle_host_left")
 
 
+# 开启新会话：递增纪元并解除「正在退房」占位。
+# 只有这里（以及 close_session）可以作废进行中的退房协程；close_connection 不得作废。
+func _begin_session_epoch() -> void:
+	_session_epoch += 1
+	_returning_to_menu_due_to_close = false
+
+
+# 退房协程是否仍然有效：期间若开了新房/加入新局/主动结束会话（纪元变化）则作废。
+# 注意用 get_tree() 判空而不是 is_inside_tree()，便于协程在节点离树前提前退出。
+func _teardown_still_valid(epoch: int) -> bool:
+	if epoch != _session_epoch:
+		return false
+	return get_tree() != null
+
+
 # 房主离开统一入口：解除暂停 → 提示 → 过场 → 回主菜单（LAN/Relay 通用）
 func _handle_host_left() -> void:
 	var tree := get_tree()
 	if tree == null:
 		return
+	var epoch: int = _session_epoch
 	# 等一帧脱离 multiplayer 信号回调栈，避免在 poll 内释放传输崩溃
 	await tree.process_frame
-	if get_tree() == null:
+	if not _teardown_still_valid(epoch):
 		return
 	print("[etn_coop] host session closed -> return to menu")
+	Trail.mark("teardown", "begin epoch=%d" % epoch)
 	# 解除选人/升级/暂停菜单造成的暂停与受控（否则转场后仍卡住）
 	_set_select_pause(false)
 	tree.paused = false
-	# 立即清理传输与 run state，避免继续向已消失的房主发包
+	# 立即清理传输与 run state，避免继续向已消失的房主发包。
+	# 注意：close_connection 会递增 _session_generation，但不会递增 _session_epoch，
+	# 所以退房协程不会被自己的收尾动作作废（旧实现用 generation 判活 → 必被作废 → 客机卡在死局里）。
 	close_connection(true)
+	Trail.mark("teardown", "transport_closed")
 	_show_session_closed_notice()
 	# 让提示停留一会儿再转场（create_timer 默认 process_always，暂停下也会到期）
 	await tree.create_timer(1.5).timeout
-	await _play_scene_transition_start()
-	if get_tree() == null:
+	if not _teardown_still_valid(epoch):
 		return
+	await _play_scene_transition_start()
+	if not _teardown_still_valid(epoch):
+		return
+	Trail.mark("teardown", "transition_done")
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	GameEvents.change_scene(MENU_SCENE, "")
 	await tree.tree_changed
 	if get_tree() != null and get_tree().current_scene != null:
+		Trail.mark("teardown", "menu=%s" % str(get_tree().current_scene.scene_file_path))
 		print("[etn_coop] returned to menu: %s" % get_tree().current_scene.scene_file_path)
 	# 无头自测：--coop-devquit 让客户端回菜单后优雅退出（刷新 stdout）
 	if "--coop-devquit" in OS.get_cmdline_user_args():
@@ -1531,6 +2241,7 @@ func _begin_reconnect() -> void:
 	_reconnect_timer = 0.0
 	_reconnect_started_msec = Time.get_ticks_msec()
 	print("[etn_coop] connection lost -> auto reconnect %s" % str(_last_join_params))
+	Trail.mark("reconnect", str(_last_join_params))
 	_show_reconnect_overlay(true)
 	_freeze_local_player_for_reconnect(true)
 	# 严禁在 multiplayer 信号回调栈内改 multiplayer_peer（会崩溃）→ 下一帧再释放/重建
@@ -1539,6 +2250,8 @@ func _begin_reconnect() -> void:
 
 # 仅释放传输，不复位 run state（重连期间必须保留本地场景/升级/金币）。
 func _release_transport_for_reconnect() -> void:
+	if not _reconnecting:
+		return
 	if transport != null and transport.peer != null:
 		transport.peer.close()
 	transport = null
@@ -1599,6 +2312,14 @@ func _finish_reconnect() -> void:
 	_reconnect_attempt = 0
 	_show_reconnect_overlay(false)
 	_freeze_local_player_for_reconnect(false)
+	_refresh_local_peer_identity()
+	if _reconnect_started_msec > 0:
+		rejoin_ms = Time.get_ticks_msec() - _reconnect_started_msec
+	# 重连握手可能发生在旧场景或旧墙集上；先清 mirror，等 host 的快照/stop 重建。
+	_clear_barricade_mirror()
+	_last_sent_coin_multiplier = -1.0
+	if _round_upgrade_hold and _round_upgrade_cover_ready:
+		_report_round_upgrade_ready()
 	print("[etn_coop] reconnected")
 	connection_status_changed.emit("coop_status_reconnected")
 
@@ -1627,14 +2348,37 @@ func _show_reconnect_overlay(on: bool) -> void:
 		_reconnect_overlay = null
 
 
+# 重连冻结/解冻：解冻必须回到「冻结前」的控制态，不能无条件对写。
+# 硬停（player_stop）有多类来源：倒地（set_downed_state）、LAN 暂停页、结算。
+# 倒地玩家掉线重连时若被无条件放开，就会出现「0 血黑白画面仍能移动/射击」。
 func _freeze_local_player_for_reconnect(on: bool) -> void:
 	var p := get_local_player()
 	if p == null or not is_instance_valid(p):
 		return
-	if p.get("player_stop") != null:
-		p.player_stop = on
+	if on:
+		if not _reconnect_freeze_active:
+			_reconnect_freeze_active = true
+			_reconnect_prev_stop = bool(p.get("player_stop")) if p.get("player_stop") != null else false
+			_reconnect_prev_control = bool(p.get("can_control")) if p.get("can_control") != null else true
+			_reconnect_prev_downed = _local_player_is_down(p)
+		if p.get("player_stop") != null:
+			p.player_stop = true
+		if p.get("can_control") != null:
+			p.can_control = false
+		return
+	if not _reconnect_freeze_active:
+		return
+	_reconnect_freeze_active = false
+	var downed_now: bool = _local_player_is_down(p)
 	if p.get("can_control") != null:
-		p.can_control = not on
+		p.can_control = _reconnect_prev_control
+	if p.get("player_stop") != null:
+		# 冻结前已倒地：以「解冻时」的倒地态为准（期间被 host 复活则放开）；
+		# 冻结前未倒地：恢复原值，但解冻时已倒地则仍保持硬停。
+		p.player_stop = downed_now or (_reconnect_prev_stop and not _reconnect_prev_downed)
+	# 倒地者解冻后仍需保证黑白遮罩在场（重连可能丢了遮罩或被结算清掉）
+	if downed_now:
+		_ensure_motion_down_visible()
 
 
 # 在黄条位置弹底部 toast（复用本体 mobile_notice）。
@@ -1703,6 +2447,9 @@ func _enemy_spawn_count_scale(round_num: int, max_round: float) -> float:
 # ---------------- 钩子接线 ----------------
 
 func install_hooks() -> void:
+	if _hooks_installed:
+		return
+	_hooks_installed = true
 	ExtensionHooks.change_scene_gate = Callable(self, "_gate_change_scene")
 	ExtensionHooks.first_round_start_gate = Callable(self, "_gate_first_round")
 	ExtensionHooks.enemy_damage_interceptor = Callable(self, "_intercept_enemy_damage")
@@ -1722,6 +2469,7 @@ func install_hooks() -> void:
 	ExtensionHooks.fever_time_gate = Callable(self, "_gate_fever_time")
 	ExtensionHooks.player_buff_apply_interceptor = Callable(self, "_gate_player_buff_apply")
 	ExtensionHooks.player_buff_remove_interceptor = Callable(self, "_gate_player_buff_remove")
+	ExtensionHooks.player_coin_drop_interceptor = Callable(self, "_gate_player_coin_drop")
 	ExtensionHooks.summoned_damage_interceptor = Callable(self, "_gate_summoned_damage")
 	ExtensionHooks.summoned_upgrade_interceptor = Callable(self, "_gate_summoned_upgrade")
 	ExtensionHooks.enemy_spawn_stat_scale = Callable(self, "_enemy_spawn_stat_scale")
@@ -1742,9 +2490,13 @@ func install_hooks() -> void:
 	ExtensionHooks.on_pyroxenes_gain = Callable(self, "_on_pyroxenes_gain")
 	ExtensionHooks.on_enemy_buff_removed = Callable(self, "_on_enemy_buff_removed")
 	ExtensionHooks.on_enemy_buff_applied = Callable(self, "_on_enemy_buff_applied")
+	ExtensionHooks.on_shock_chain = Callable(self, "_on_shock_chain")
+	ExtensionHooks.on_chihiro_drone_damage = Callable(self, "_on_chihiro_drone_damage")
+	ExtensionHooks.on_chihiro_refresh_shock = Callable(self, "_on_chihiro_refresh_shock")
 	ExtensionHooks.on_explosion_effect = Callable(self, "_on_explosion_effect")
 	ExtensionHooks.on_hit_sfx = Callable(self, "_on_hit_sfx")
 	ExtensionHooks.on_summoned_action = Callable(self, "_on_summoned_action")
+	ExtensionHooks.on_support_heal = Callable(self, "_on_support_heal")
 	ExtensionHooks.on_visual_activated = Callable(self, "_on_visual_activated")
 	ExtensionHooks.on_pickup_spawned = Callable(self, "_on_pickup_spawned")
 	ExtensionHooks.on_character_event = Callable(self, "_on_character_event")
@@ -1753,6 +2505,8 @@ func install_hooks() -> void:
 	ExtensionHooks.local_player_change_gate = Callable(self, "_gate_local_player_change")
 	ExtensionHooks.pause_visibility = Callable(self, "_on_pause_visibility")
 	ExtensionHooks.is_lan_session = Callable(self, "_is_lan_session")
+	ExtensionHooks.on_field_mod_started = Callable(self, "_on_field_mod_started")
+	ExtensionHooks.on_field_mod_stopped = Callable(self, "_on_field_mod_stopped")
 
 	GameEvents.first_round_add.connect(_on_first_round_add)
 	GameEvents.round_start.connect(_on_round_start)
@@ -1763,6 +2517,13 @@ func install_hooks() -> void:
 	GameEvents.ability_upgrade_added.connect(_on_local_ability_upgrade_added)
 	GameEvents.player_is_hurt.connect(_on_local_player_hurt)
 	GameEvents.game_over.connect(_on_game_over_hide_motion)
+	GameEvents.round_end.connect(_clear_field_effect)
+	GameEvents.round_upgrade.connect(_clear_field_effect)
+	GameEvents.test_room_reset.connect(_clear_field_effect)
+	GameEvents.round_end.connect(_clear_orbital_client_effect)
+	GameEvents.round_upgrade.connect(_clear_orbital_client_effect)
+	GameEvents.test_room_reset.connect(_clear_orbital_client_effect)
+	GameEvents.game_over.connect(_on_field_game_over)
 	GameEvents.player_projectile_hit.connect(_on_any_projectile_hit)
 	GameEvents.player_gun_shoot.connect(_on_local_gun_shoot)
 	GameEvents.boss_round_start.connect(_on_boss_round_start)
@@ -1782,6 +2543,8 @@ func install_hooks() -> void:
 
 # 返回 true = 接管场景切换。LAN host 等全员选定后放行本体加载；client 上报后跟随。
 func _gate_change_scene(path: String, player: String) -> bool:
+	Trail.mark("gate_scene", "path=%s player=%s applying=%s force=%s lan=%s phase=%d" % [
+		path, player, str(_applying_change), str(_force_release), str(is_lan_game), _flow_phase])
 	if _applying_change or _force_release:
 		_force_release = false
 		current_scene_path = path
@@ -1831,7 +2594,7 @@ func _gate_change_scene(path: String, player: String) -> bool:
 		return false
 	# client：上报选择，等待 host 广播
 	if player != "":
-		rpc_id(1, "_server_player_selected", player)
+		_req_send("select", {"path": player})
 	return true
 
 
@@ -1929,15 +2692,17 @@ func _gate_projectile_self_hit(bullet: Node, hb) -> bool:
 	data.owner_peer = multiplayer.get_unique_id()
 	var net_id: int = int(enemy.get_meta("net_id"))
 	# 即时预测：闪白+飘字+镜像血条下调 + 预测死亡（不等 host 回传）
-	var predicted: int = _get_predicted_enemy_damage(enemy, data.base_damage)
+	var hit_cfg: Dictionary = _prepare_enemy_hit(enemy, data)
+	var predicted: int = int(hit_cfg.get("resolved_damage", 0))
 	_replay_hit_feedback(enemy, data, predicted, false)
 	_predict_enemy_death(enemy, predicted, net_id)
 	# 本地回放命中闭包（子弹生命周期 + player.damage_dealt；host 转发伤害无闭包，不会重复）
 	for cb in data.on_damage_dealt:
 		if cb is Callable:
-			cb.call(enemy, data.base_damage)
+			cb.call(enemy, predicted)
 	var victim_pos: Vector2 = (enemy as Node2D).global_position if enemy is Node2D else Vector2.ZERO
-	rpc_id(1, "_server_enemy_hit", net_id, _damage_to_dict(data), victim_pos)
+	# 命中合并：按目标累计到窗口内一条 RPC（高射速角色的主要带宽来源）
+	_queue_enemy_hit(net_id, hit_cfg, victim_pos)
 	return true
 
 
@@ -1963,9 +2728,10 @@ func _gate_enemy_proc_owner_suppress(damage_data) -> bool:
 	return op != 0 and op != multiplayer.get_unique_id()
 
 # 客机给带 net_id 的敌人镜像加 buff → 转发 host 权威应用；本地不应用（由 host 广播回镜像表现）
+# 例外：正在回放的就是同一个 buff 时放行本地（否则镜像永远加不上）；回放期间嵌套的其它 buff 仍转发。
 func _gate_enemy_buff_apply(manager, buff, value, source_id) -> bool:
 	if _applying_remote_buff:
-		return false
+		return buff != null and str(buff.id) != _remote_buff_id
 	if not is_lan_game or multiplayer.is_server():
 		return false
 	if manager == null or buff == null:
@@ -1975,8 +2741,195 @@ func _gate_enemy_buff_apply(manager, buff, value, source_id) -> bool:
 	var body: Node = manager.get("body")
 	if body == null or not is_instance_valid(body) or not body.has_meta("net_id"):
 		return false
-	rpc_id(1, "_server_apply_enemy_buff", int(body.get_meta("net_id")), str(buff.resource_path), value, str(source_id), _applier_stats())
+	# 满层就不再发：再施加也不会加层，纯浪费带宽
+	var cb = manager.get("current_buff")
+	if cb is Dictionary:
+		var ent = cb.get(buff.id)
+		if ent is Dictionary and int(ent.get("max_layer", 1)) > 0 and int(ent.get("layer", 0)) >= int(ent.get("max_layer", 1)):
+			buff_skip += 1
+			return true
+	# 合并到 100ms 窗口：同窗口内多次施加合并为「次数」，host 端循环应用（层数不变）
+	var key: String = "%d|%s" % [int(body.get_meta("net_id")), str(buff.resource_path)]
+	var rec = _pending_buffs.get(key)
+	if rec == null:
+		_pending_buffs[key] = {
+			"nid": int(body.get_meta("net_id")),
+			"path": str(buff.resource_path),
+			"value": value,
+			"src": str(source_id),
+			"stats": _applier_stats(),
+			"count": 1,
+			"sent": 0,
+			"born": Time.get_ticks_msec(),
+		}
+	else:
+		rec["count"] = mini(int(rec.get("count", 1)) + 1, 16)
+		rec["value"] = value
+		rec["src"] = str(source_id)
+		rec["stats"] = _applier_stats()
+		_pending_buffs[key] = rec
 	return true
+
+
+var _pending_drone: Dictionary = {}
+var _drone_flush_msec: int = 0
+var _cli_tx_check_msec: int = 0
+
+
+# Chihiro 无人机伤害合并：100ms 窗口内同目标求和（总量不变，RPC 数大幅下降）
+func _flush_client_procs() -> void:
+	if _pending_drone.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _drone_flush_msec < 100 and _pending_drone.size() < 8:
+		return
+	_drone_flush_msec = now
+	var sendable: bool = _net_sendable()
+	for k in _pending_drone.keys():
+		var key: String = str(k)
+		var total: int = int(_pending_drone[k])
+		_pending_drone.erase(k)
+		if not _tx_evt("proc", 80):
+			continue
+		if sendable:
+			var parts: PackedStringArray = key.split("|")
+			var nid: int = int(parts[1]) if parts.size() > 1 else -1
+			if nid >= 0:
+				rpc_id(1, "_server_chihiro_drone_damage", nid, clampi(total, 0, MAX_CHIHIRO_DRONE_DAMAGE * 4))
+
+
+# 客机上行自洪泛硬闸：自己发得太猛时（RTT 反馈滞后），主动再压一半配额
+func _tick_client_tx_flood() -> void:
+	if not is_relay or multiplayer.is_server():
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _cli_tx_check_msec < 1000:
+		return
+	_cli_tx_check_msec = now
+	if transport == null or transport.peer == null or transport.peer.get("tx_bytes") == null:
+		return
+	var txb: int = int(transport.peer.get("tx_bytes"))
+	if _cli_tx_prev_msec == 0:
+		_cli_tx_prev_bytes = txb
+		_cli_tx_prev_msec = now
+		return
+	var rate_kb: float = float(txb - _cli_tx_prev_bytes) / 1024.0 / (float(now - _cli_tx_prev_msec) / 1000.0)
+	_cli_tx_prev_bytes = txb
+	_cli_tx_prev_msec = now
+	var budget: float = _tx_budget_kib()
+	if budget > 0.0 and not is_inf(budget) and rate_kb > budget * 1.15:
+		_cli_flood_streak += 1
+	else:
+		_cli_flood_streak = 0
+	if _cli_flood_streak >= 2:
+		cli_flood_n += 1
+		_cli_flood_streak = 0
+		_cli_flood_until = now + 3000
+		Trail.mark("tx_flood", "rate=%.1fK budget=%.1fK top=%s" % [rate_kb, budget, tx_top_cat])
+
+var _pending_relay: Dictionary = {}
+var _relay_flush_msec: int = 0
+
+
+func _queue_relay_buff(key: String, rec: Dictionary) -> void:
+	var old = _pending_relay.get(key)
+	if old != null and bool(old.get("apply", false)) == bool(rec.get("apply", false)) and bool(rec.get("apply", false)):
+		old["count"] = mini(int(old.get("count", 1)) + 1, 16)
+		old["value"] = rec.get("value", [])
+		_pending_relay[key] = old
+	else:
+		rec["count"] = 1
+		rec["born"] = Time.get_ticks_msec()
+		_pending_relay[key] = rec
+
+
+func _flush_client_relay_buffs() -> void:
+	if _pending_relay.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _relay_flush_msec < 100 and _pending_relay.size() < 16:
+		return
+	_relay_flush_msec = now
+	var sendable: bool = _net_sendable()
+	for key in _pending_relay.keys():
+		var r0: Dictionary = _pending_relay[key]
+		var alive: bool = true
+		if bool(r0.get("summoned", false)):
+			alive = summoned_by_net_id.has(int(r0.get("nid", -1)))
+		else:
+			alive = _peer_online(int(r0.get("peer", 0)))
+		if not alive or now - int(r0.get("born", now)) > 1000:
+			_pending_relay.erase(key)
+	if _pending_relay.size() > 16:
+		for k4 in _pending_relay.keys().slice(0, _pending_relay.size() - 16):
+			_pending_relay.erase(k4)
+			buff_ovf += 1
+	for key in _pending_relay.keys():
+		var r: Dictionary = _pending_relay[key]
+		_pending_relay.erase(key)
+		var cnt: int = clampi(int(r.get("count", 1)), 1, 16)
+		if not bool(r.get("apply", false)):
+			cnt = 1
+		var bytes: int = 120 + str(r.get("path", "")).length()
+		if not _tx_evt("buff", bytes, false):
+			_pending_relay[key] = r
+			continue
+		buff_tx_bytes += bytes
+		if not sendable:
+			continue
+		if bool(r.get("summoned", false)):
+			rpc_id(1, "_server_relay_summoned_buff", int(r.get("owner", 0)), int(r.get("nid", -1)), bool(r.get("apply", false)), str(r.get("path", "")), r.get("value", []), str(r.get("src", "")), cnt)
+		else:
+			rpc_id(1, "_server_relay_player_buff", int(r.get("peer", 0)), bool(r.get("apply", false)), str(r.get("path", "")), r.get("value", []), str(r.get("src", "")), cnt)
+
+
+func _flush_client_buffs() -> void:
+	if _pending_buffs.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _buff_flush_msec < 100 and _pending_buffs.size() < 16:
+		return
+	_buff_flush_msec = now
+	var sendable: bool = _net_sendable()
+	if _buff_sent_msec.size() > 128:
+		for bk in _buff_sent_msec.keys():
+			if now - int(_buff_sent_msec[bk]) > 5000:
+				_buff_sent_msec.erase(bk)
+	# 修剪：敌人已消失 / 超过 1s 未发出 的登记一律丢弃，避免死 key 永久重发
+	for key in _pending_buffs.keys():
+		var r0: Dictionary = _pending_buffs[key]
+		var e0 = enemy_by_net_id.get(int(r0.get("nid", -1)))
+		var stale: bool = e0 == null or not is_instance_valid(e0)
+		if not stale and now - int(r0.get("born", now)) > 1000:
+			stale = true
+		if stale:
+			_pending_buffs.erase(key)
+	if _pending_buffs.size() > 32:
+		var keys_sorted: Array = _pending_buffs.keys()
+		keys_sorted.sort_custom(func(a, b): return int(_pending_buffs[a].get("born", 0)) < int(_pending_buffs[b].get("born", 0)))
+		for i3 in range(_pending_buffs.size() - 32):
+			_pending_buffs.erase(keys_sorted[i3])
+			buff_ovf += 1
+	# 每窗口最多 2 条"首次优先"，其余严格走预算；被拒就丢弃剩余，绝不堆队列
+	var prio_left: int = 2
+	for key in _pending_buffs.keys():
+		var r: Dictionary = _pending_buffs[key]
+		var st: Dictionary = r.get("stats", {})
+		var cnt: int = clampi(int(r.get("count", 1)), 1, 4)
+		var bytes: int = 160 + str(r.get("path", "")).length() + st.size() * 8
+		var allow: bool = _tx_evt("buff", bytes)
+		if not allow:
+			if prio_left <= 0:
+				_pending_buffs.erase(key)
+				continue
+			prio_left -= 1
+			_tx_cat_bytes["buff"] = int(_tx_cat_bytes.get("buff", 0)) + bytes
+		_pending_buffs.erase(key)
+		_buff_sent_msec[key] = now
+		buff_tx_bytes += bytes
+		if sendable:
+			rpc_id(1, "_server_apply_enemy_buff", int(r.get("nid", 0)), str(r.get("path", "")), r.get("value", []), str(r.get("src", "")), st, cnt)
+		# 不再回队：单个窗口最多补 4 层，多出的直接丢弃（层上限本来就低，避免队列长期占线）
 
 
 # 客机对敌人镜像 apply_conversion_power → 转发 host 权威结算（本端不累积）
@@ -1985,7 +2938,13 @@ func _gate_enemy_conversion(enemy, power) -> bool:
 		return false
 	if enemy == null or not is_instance_valid(enemy) or not enemy.has_meta("net_id"):
 		return false
-	rpc_id(1, "_server_enemy_conversion", int(enemy.get_meta("net_id")), int(power))
+	var ck: String = str(int(enemy.get_meta("net_id")))
+	var cnow: int = Time.get_ticks_msec()
+	if cnow - int(_buff_dedupe_msec.get(ck, 0)) < 100:
+		return true
+	_buff_dedupe_msec[ck] = cnow
+	if _tx_evt("proc", 72):
+		rpc_id(1, "_server_enemy_conversion", int(enemy.get_meta("net_id")), int(power))
 	return true
 
 
@@ -1999,6 +2958,11 @@ func _server_enemy_conversion(net_id: int, power: int) -> void:
 	if enemy == null or not is_instance_valid(enemy):
 		return
 	if enemy.has_method("apply_conversion_power"):
+		var _ck: String = str(net_id)
+		var _cnow: int = Time.get_ticks_msec()
+		if _cnow - int(_buff_dedupe_msec.get(_ck, 0)) < 100:
+			return
+		_buff_dedupe_msec[_ck] = _cnow
 		enemy.call("apply_conversion_power", clampi(power, 0, MAX_NET_CONVERT))
 
 
@@ -2017,11 +2981,13 @@ func _applier_stats() -> Dictionary:
 		out["global_damage"] = float(st.get("global_damage"))
 	if st.get("fire_dot_layer") != null:
 		out["fire_dot_layer"] = int(st.get("fire_dot_layer"))
+	if st.get("shock_layer") != null:
+		out["shock_layer"] = int(st.get("shock_layer"))
 	return out
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_apply_enemy_buff(net_id: int, buff_path: String, value: Array, source_id: String, stats: Dictionary) -> void:
+func _server_apply_enemy_buff(net_id: int, buff_path: String, value: Array, source_id: String, stats: Dictionary, count: int = 1) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -2037,12 +3003,122 @@ func _server_apply_enemy_buff(net_id: int, buff_path: String, value: Array, sour
 	var buff = load(buff_path)
 	if not (buff is Buff):
 		return
-	# 应用即会触发 _on_enemy_buff_applied（host）→ 统一广播，无需在此再 rpc（避免双播）
-	# applier_peer 用服务端可信 sender（不采信包内自报）：供 DOT"最后施加者持有"归属
-	manager.call("apply_buff", buff, _sanitize_buff_value(value), source_id.substr(0, MAX_NET_SOURCE_ID_LEN), _sanitize_applier_stats(stats), multiplayer.get_remote_sender_id())
+	# 客机已按窗口合并成 count：循环应用，层数与逐次施加完全一致
+	var loops: int = clampi(count, 1, 16)
+	var clean_value: Array = _sanitize_buff_value(value)
+	var clean_stats: Dictionary = _sanitize_applier_stats(stats)
+	var clean_src: String = source_id.substr(0, MAX_NET_SOURCE_ID_LEN)
+	var sender: int = multiplayer.get_remote_sender_id()
+	for _i in loops:
+		manager.call("apply_buff", buff, clean_value, clean_src, clean_stats, sender)
+
+
+# Chihiro 无人机放电：host 权威结算；客机转发 host（目标必须带 net_id）。
+func _on_chihiro_drone_damage(target: Node, dmg: int, _applier: Dictionary) -> bool:
+	if not is_lan_game:
+		return false
+	if multiplayer.is_server():
+		_apply_chihiro_drone_damage(target, dmg)
+		return true
+	var net_id := _live_enemy_net_id(target)
+	if net_id < 0:
+		return false
+	var dk: String = "drone|%d" % net_id
+	_pending_drone[dk] = clampi(int(_pending_drone.get(dk, 0)) + int(dmg), 0, MAX_CHIHIRO_DRONE_DAMAGE * 4)
+	return true
+
+
+func _apply_chihiro_drone_damage(enemy: Node, dmg: int) -> void:
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var health = enemy.get("health_component")
+	if health == null or not health.has_method("request_extra_damage"):
+		return
+	var data := DamageData.make({
+		"damage": clampi(dmg, 1, MAX_CHIHIRO_DRONE_DAMAGE),
+		"type": [GameTags.SHOCK_DAMAGE, GameTags.DOT_DAMAGE],
+		"source": GameTags.PS_DAMAGE,
+		"node": enemy,
+	})
+	health.call("request_extra_damage", data)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_chihiro_drone_damage(net_id: int, dmg: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _server_sender_ok():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	_apply_chihiro_drone_damage(enemy, dmg)
+
+
+# Chihiro 满层刷新：host 刷新并广播；客机转发 host。
+func _on_chihiro_refresh_shock(target: Node) -> bool:
+	if not is_lan_game:
+		return false
+	var net_id := _live_enemy_net_id(target)
+	if multiplayer.is_server():
+		_refresh_chihiro_shock(target)
+		if net_id >= 0:
+			rpc("_remote_chihiro_refresh_shock", net_id)
+		return true
+	if net_id < 0:
+		return false
+	if _evt_dedupe_allow("shock|%d" % net_id, 100) and _tx_evt("proc", 64):
+		rpc_id(1, "_server_chihiro_refresh_shock", net_id)
+	return true
+
+
+func _refresh_chihiro_shock(enemy: Node) -> void:
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var manager = enemy.get("enemy_buff_manager")
+	if manager == null:
+		return
+	var entry = manager.current_buff.get("shock_dot")
+	if entry == null:
+		return
+	entry["now_time"] = 0
+	if manager.has_method("_update_card"):
+		manager.call("_update_card", entry)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_chihiro_refresh_shock(net_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _server_sender_ok():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	_refresh_chihiro_shock(enemy)
+	rpc("_remote_chihiro_refresh_shock", net_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_chihiro_refresh_shock(net_id: int) -> void:
+	if multiplayer.is_server():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	_refresh_chihiro_shock(enemy)
 
 
 # host 发起的敌人 buff（自然或客机转发）→ 广播客机镜像应用
+func _live_enemy_net_id(body: Node) -> int:
+	if body == null or not is_instance_valid(body) or not body.has_meta("net_id"):
+		return -1
+	var net_id := int(body.get_meta("net_id"))
+	if enemy_by_net_id.get(net_id) != body:
+		return -1
+	return net_id
+
+
 func _on_enemy_buff_applied(manager, buff, value, source_id, applier_stats, applier_peer) -> void:
 	if _applying_remote_buff:
 		return
@@ -2056,10 +3132,106 @@ func _on_enemy_buff_applied(manager, buff, value, source_id, applier_stats, appl
 	if str(buff.id) == "converted_buff":
 		return
 	var body = manager.get("body")
-	if body == null or not is_instance_valid(body) or not body.has_meta("net_id"):
+	if body == null or not is_instance_valid(body):
 		return
-	# 归属归一（"最后施加者持有"）：本体调用点不传 peer(0) 时视为 host 本机。
-	# 本体层叠分支仅在 applier_peer!=0 时覆盖，故 host 的 0 夺不回客机归属 → 这里直接改写 entry。
+	if str(buff.id) == "chip_corruption":
+		_bind_corruption_sync(body)
+	if _live_enemy_net_id(body) < 0:
+		_queue_pending_enemy_buff(body, buff, value, source_id, applier_stats, applier_peer)
+		return
+	_broadcast_host_enemy_buff(body, buff, value, source_id, applier_stats, applier_peer)
+
+
+# host 链结算完 → 广播 net_id 序列 + 每节点易伤层数，客机回放同一链并精确同步 stacks。
+func _on_shock_chain(path: Array, power: int, dir: Vector2 = Vector2.ZERO) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if path.size() < 2:
+		return
+	var refs: Array = []
+	var stacks: Array = []
+	for p in path:
+		if not (p is Dictionary):
+			continue
+		var ref := _chain_node_ref(p.get("body"))
+		if ref.is_empty():
+			continue
+		refs.append(ref)
+		var entry = p.get("entry")
+		stacks.append(int(entry.get("vuln_stacks", 0)) if entry is Dictionary else 0)
+	if refs.size() < 2:
+		return
+	rpc("_remote_shock_chain", refs, power, stacks, dir)
+
+
+# 链节点编码：敌人 ["e", net_id] / 玩家 ["p", peer] / 召唤物 ["s", net_id]。
+func _chain_node_ref(body: Node) -> Array:
+	if body == null or not is_instance_valid(body):
+		return []
+	var eid := _live_enemy_net_id(body)
+	if eid >= 0:
+		return ["e", eid]
+	var local := get_local_player()
+	if local != null and body == local:
+		return ["p", multiplayer.get_unique_id()]
+	if body.has_meta("peer_id"):
+		return ["p", int(body.get_meta("peer_id"))]
+	var sid := _live_summoned_net_id(body)
+	if sid >= 0:
+		return ["s", sid]
+	return []
+
+
+func _live_summoned_net_id(body: Node) -> int:
+	if body == null or not is_instance_valid(body) or not body.has_meta("summoned_net_id"):
+		return -1
+	var sid := int(body.get_meta("summoned_net_id"))
+	if summoned_by_net_id.get(sid) != body:
+		return -1
+	return sid
+
+
+func _queue_pending_enemy_buff(body: Node, buff: Buff, value: Array, source_id: String, applier_stats: Dictionary, applier_peer: int) -> void:
+	var id := body.get_instance_id()
+	if not _pending_enemy_buff_events.has(id):
+		_pending_enemy_buff_events[id] = []
+	_pending_enemy_buff_events[id].append({
+		"buff": buff,
+		"value": value.duplicate(),
+		"source_id": source_id,
+		"applier_stats": applier_stats.duplicate(),
+		"applier_peer": applier_peer,
+	})
+
+func _flush_pending_enemy_buffs(body: Node) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	var id := body.get_instance_id()
+	if not _pending_enemy_buff_events.has(id):
+		return
+	var events: Array = _pending_enemy_buff_events[id]
+	_pending_enemy_buff_events.erase(id)
+	for event in events:
+		_broadcast_host_enemy_buff(
+			body,
+			event.get("buff"),
+			event.get("value", []),
+			str(event.get("source_id", "")),
+			event.get("applier_stats", {}),
+			int(event.get("applier_peer", 0))
+		)
+
+func _broadcast_host_enemy_buff(body: Node, buff: Buff, value: Array, source_id: String, applier_stats: Dictionary, applier_peer: int) -> void:
+	if body == null or not is_instance_valid(body) or buff == null:
+		return
+	var net_id := _live_enemy_net_id(body)
+	if net_id < 0:
+		return
+	var manager = body.get("enemy_buff_manager")
+	if manager == null:
+		return
+	# 归属归一化：最后施加者持有（）：本体调用点不带 peer(0) 时视为 host 本机。
+	# 本体层叠分支仅在 applier_peer!=0 时覆盖，故 host 用 0 夺不回客机归属；这里直接改写 entry。
 	# 归属为本机时清空 stats 快照，使 DOT 数值回退本地 player.stats；客机归属沿用其快照（_server_apply_enemy_buff 已写）。
 	var resolved_peer: int = int(applier_peer) if int(applier_peer) != 0 else multiplayer.get_unique_id()
 	var cbs = manager.get("current_buff")
@@ -2069,7 +3241,13 @@ func _on_enemy_buff_applied(manager, buff, value, source_id, applier_stats, appl
 			entry["applier_peer"] = resolved_peer
 			if resolved_peer == multiplayer.get_unique_id():
 				entry["applier_stats"] = {}
-	rpc("_remote_enemy_buff", int(body.get_meta("net_id")), str(buff.resource_path), value, source_id, applier_stats)
+	rpc("_remote_enemy_buff", net_id, str(buff.resource_path), value, source_id, applier_stats)
+	if str(buff.id) == "shock_dot":
+		var cbs2 = manager.get("current_buff")
+		if cbs2 is Dictionary:
+			var e2 = cbs2.get(buff.id)
+			if e2 is Dictionary:
+				rpc("_remote_shock_vuln", net_id, int(e2.get("vuln_stacks", 0)))
 
 
 # 客机镜像上应用 buff（仅表现 card；DOT 由本体 _is_remote_mirror 跳过，不结算）
@@ -2090,17 +3268,81 @@ func _remote_enemy_buff(net_id: int, buff_path: String, value: Array, source_id:
 	if str(buff.id) == "converted_buff":
 		return
 	_applying_remote_buff = true
+	_remote_buff_id = str(buff.id)
 	manager.call("apply_buff", buff, value, source_id, stats)
+	_remote_buff_id = ""
 	_applying_remote_buff = false
+	# Maki 颜料标记由 host 驱动过期：host 在颜料上持续 refresh 不广播，
+	# 客机镜像若按本地 2 秒过期会比 host 提前掉图标；这里把镜像 erase_time 置大，
+	# host 真正过期时走 on_enemy_buff_removed → _remote_enemy_buff_remove 清除。
+	if str(buff.id) == "maki_paint_mark":
+		var entry = manager.get("current_buff").get("maki_paint_mark")
+		if entry != null:
+			entry["erase_time"] = 1 << 30
+
+
+# host 链事件：客机回放同一链（VFX + 精确 vuln_stacks）；本机玩家/召唤物节点额外结算 2% + 击退。
+@rpc("authority", "call_remote", "reliable")
+func _remote_shock_chain(refs: Array, power: int, stacks: Array, dir: Vector2 = Vector2.ZERO) -> void:
+	if multiplayer.is_server():
+		return
+	var bodies: Array = []
+	var vals: Array = []
+	var local_mask: Array = []
+	var local_id := multiplayer.get_unique_id()
+	for i in refs.size():
+		var ref = refs[i]
+		if not (ref is Array) or ref.size() < 2:
+			continue
+		var kind := str(ref[0])
+		var rid := int(ref[1])
+		var body = null
+		if kind == "e":
+			body = enemy_by_net_id.get(rid)
+		elif kind == "p":
+			if rid == local_id:
+				body = get_local_player()
+			else:
+				body = player_by_peer_id.get(rid)
+		elif kind == "s":
+			body = summoned_by_net_id.get(rid)
+		if body == null or not is_instance_valid(body):
+			continue
+		bodies.append(body)
+		vals.append(int(stacks[i]) if i < stacks.size() else 0)
+		if kind == "p":
+			local_mask.append(rid == local_id)
+		elif kind == "s":
+			local_mask.append(int(summoned_owner_by_net_id.get(rid, -1)) == local_id)
+		else:
+			local_mask.append(false)
+	if bodies.size() >= 2:
+		ShockChain.replay_remote(bodies, power, vals, dir, local_mask)
+
+
+# host buff apply/刷新时补一次易伤层数同步（中途加入/重连起步一致）。
+@rpc("authority", "call_remote", "reliable")
+func _remote_shock_vuln(net_id: int, stacks: int) -> void:
+	if multiplayer.is_server():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var manager = enemy.get("enemy_buff_manager")
+	if manager == null:
+		return
+	if manager.has_method("network_set_shock_vuln"):
+		manager.call("network_set_shock_vuln", stacks)
 
 
 # host buff 到期/移除 → 广播客机镜像同步移除
 func _on_enemy_buff_removed(body: Node, id: String) -> void:
 	if not is_lan_game or not multiplayer.is_server():
 		return
-	if body == null or not is_instance_valid(body) or not body.has_meta("net_id"):
+	var net_id := _live_enemy_net_id(body)
+	if net_id < 0:
 		return
-	rpc("_remote_enemy_buff_remove", int(body.get_meta("net_id")), id)
+	rpc("_remote_enemy_buff_remove", net_id, id)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -2118,6 +3360,606 @@ func _remote_enemy_buff_remove(net_id: int, id: String) -> void:
 	var resource = manager.current_buff[id].get("resource")
 	if resource != null:
 		manager.call("remove_buff", resource)
+
+
+# ---------------- 词条回合状态同步 ----------------
+
+func _bind_chip_sync() -> void:
+	if _chip_manager != null and is_instance_valid(_chip_manager):
+		return
+	_chip_manager = get_tree().get_first_node_in_group("ChipManager")
+	if _chip_manager == null:
+		if _chip_bind_retries < 120:
+			_chip_bind_retries += 1
+			call_deferred("_bind_chip_sync")
+		return
+	_chip_bind_retries = 0
+	if _chip_manager.has_signal("chips_changed"):
+		var state_cb := Callable(self, "_on_chip_state_changed")
+		if not _chip_manager.chips_changed.is_connected(state_cb):
+			_chip_manager.chips_changed.connect(state_cb)
+	if _chip_manager.has_signal("chip_assigned"):
+		var assigned_cb := Callable(self, "_on_chip_counts_changed")
+		if not _chip_manager.chip_assigned.is_connected(assigned_cb):
+			_chip_manager.chip_assigned.connect(assigned_cb)
+	if _chip_manager.has_signal("chip_released"):
+		var released_cb := Callable(self, "_on_chip_counts_changed")
+		if not _chip_manager.chip_released.is_connected(released_cb):
+			_chip_manager.chip_released.connect(released_cb)
+
+func _bind_field_sync() -> void:
+	if _field_manager != null and is_instance_valid(_field_manager):
+		return
+	_field_manager = get_tree().get_first_node_in_group("FieldModManager")
+	if _field_manager == null:
+		if _field_bind_retries < 600:
+			_field_bind_retries += 1
+			call_deferred("_bind_field_sync")
+		return
+	_field_bind_retries = 0
+	# 客机不本地生成壁垒：由 host 的 RPC 下发墙格/变体，避免两端各掷一套随机墙。
+	if not ExtensionHooks.field_mod_spawn_gate.is_valid():
+		ExtensionHooks.field_mod_spawn_gate = Callable(self, "_gate_field_spawn")
+	if _field_manager.has_signal("field_mod_started"):
+		var started_cb := Callable(self, "_on_field_mod_started")
+		if not _field_manager.field_mod_started.is_connected(started_cb):
+			_field_manager.field_mod_started.connect(started_cb)
+	if _field_manager.has_signal("field_mod_stopped"):
+		var stopped_cb := Callable(self, "_on_field_mod_stopped")
+		if not _field_manager.field_mod_stopped.is_connected(stopped_cb):
+			_field_manager.field_mod_stopped.connect(stopped_cb)
+	if _field_manager.has_method("get_active_effects"):
+		for effect in _field_manager.call("get_active_effects"):
+			_attach_field_effect(effect)
+			_attach_barricade_effect(effect)
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] bind manager=%s" % str(_field_manager.name))
+
+func _on_field_mod_started(_chip, effect) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	_attach_field_effect(effect)
+	_attach_orbital_effect(effect)
+	_attach_barricade_effect(effect)
+
+## 客机本地拦截壁垒场：host 才是唯一生成源，客机等 _remote_barricade_walls。
+func _gate_field_spawn(chip) -> bool:
+	if not is_lan_game or multiplayer.is_server():
+		return false
+	if chip == null:
+		return false
+	var scene: PackedScene = chip.chip_field_scene
+	if scene == null:
+		return false
+	return String(scene.resource_path).contains("barricade")
+
+func _attach_field_effect(effect) -> void:
+	if effect == null or not is_instance_valid(effect) or not effect.has_signal("wave_started"):
+		if FIELD_NET_DEBUG:
+			print("[etn_coop][field] skip effect=%s reason=invalid-or-no-wave" % str(effect))
+		return
+	_field_effect = effect
+	var started_cb := Callable(self, "_on_host_field_wave")
+	if not effect.wave_started.is_connected(started_cb):
+		effect.wave_started.connect(started_cb)
+	var activated_cb := Callable(self, "_on_host_field_activated")
+	if effect.has_signal("wave_activated") and not effect.wave_activated.is_connected(activated_cb):
+		effect.wave_activated.connect(activated_cb)
+	var ended_cb := Callable(self, "_on_host_field_ended")
+	if effect.has_signal("wave_ended") and not effect.wave_ended.is_connected(ended_cb):
+		effect.wave_ended.connect(ended_cb)
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] attach effect=%s activated=%s ended=%s" % [
+			str(effect.name),
+			str(effect.has_signal("wave_activated")),
+			str(effect.has_signal("wave_ended")),
+		])
+
+func _attach_orbital_effect(effect) -> void:
+	if effect == null or not is_instance_valid(effect) or not effect.has_signal("strike_marker_spawned"):
+		return
+	_orbital_effect = effect
+	var marker_cb := Callable(self, "_on_host_orbital_marker")
+	if not effect.strike_marker_spawned.is_connected(marker_cb):
+		effect.strike_marker_spawned.connect(marker_cb)
+	var detonate_cb := Callable(self, "_on_host_orbital_marker_detonated")
+	if effect.has_signal("strike_marker_detonated") and not effect.strike_marker_detonated.is_connected(detonate_cb):
+		effect.strike_marker_detonated.connect(detonate_cb)
+	var blast_cb := Callable(self, "_on_host_orbital_blast")
+	if effect.has_signal("strike_blast_fired") and not effect.strike_blast_fired.is_connected(blast_cb):
+		effect.strike_blast_fired.connect(blast_cb)
+	var ended_cb := Callable(self, "_on_host_orbital_wave_ended")
+	if effect.has_signal("strike_wave_ended") and not effect.strike_wave_ended.is_connected(ended_cb):
+		effect.strike_wave_ended.connect(ended_cb)
+
+func _attach_barricade_effect(effect) -> void:
+	if effect == null or not is_instance_valid(effect):
+		return
+	if not (effect is BarricadeEffect):
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][barricade] attach lan=%s server=%s" % [str(is_lan_game), str(multiplayer.is_server())])
+	_barricade_effect = effect
+	var built_cb := Callable(self, "_on_host_barricade_walls")
+	if effect.has_signal("walls_built") and not effect.walls_built.is_connected(built_cb):
+		effect.walls_built.connect(built_cb)
+	# on_start() 在 field_mod_started 之前就建完墙，signal 已经错过；这里补发首帧全量。
+	if is_lan_game and multiplayer.is_server():
+		var data: Dictionary = effect.get_wall_data()
+		_on_host_barricade_walls(data.get("cells", PackedVector2Array()), data.get("variants", PackedByteArray()))
+
+func _on_host_barricade_walls(cells: PackedVector2Array, variants: PackedByteArray) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if _barricade_effect == null or not is_instance_valid(_barricade_effect):
+		return
+	_barricade_walls_cache = {"cells": cells, "variants": variants}
+	# Boss 清墙会再次 emit walls_built；全量重发让客机直接替换，不做增量对齐。
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][barricade] host send cells=%d peers=%s" % [cells.size(), str(multiplayer.get_peers())])
+	rpc("_remote_barricade_walls", cells, variants)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_barricade_walls(cells: PackedVector2Array, variants: PackedByteArray) -> void:
+	if multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][barricade] client recv cells=%d" % cells.size())
+	_ensure_barricade_mirror()
+	if _barricade_mirror != null and is_instance_valid(_barricade_mirror):
+		_barricade_mirror.apply_network_walls(cells, variants)
+
+func _clear_barricade_mirror(fade_out: bool = false) -> void:
+	if _barricade_mirror != null and is_instance_valid(_barricade_mirror):
+		# 只有 host 主动 stop 才走淡出；重连/回合边界直接释放，避免旧墙残影压在新快照上。
+		if fade_out and _barricade_mirror.has_method("stop"):
+			_barricade_mirror.stop()
+		_barricade_mirror.queue_free()
+	_barricade_mirror = null
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_barricade_stop() -> void:
+	if multiplayer.is_server():
+		return
+	_clear_barricade_mirror(true)
+
+func _ensure_barricade_mirror() -> void:
+	if _barricade_mirror != null and is_instance_valid(_barricade_mirror):
+		return
+	# 兜底：若客机在 gate 就位前已本地生成过壁垒，先停掉，避免 host 镜像 + 本地墙两套。
+	var manager = _field_manager
+	if manager == null or not is_instance_valid(manager):
+		manager = get_tree().get_first_node_in_group("FieldModManager")
+	if manager != null and manager.has_method("get_active_effects"):
+		for e in manager.call("get_active_effects"):
+			if e is BarricadeEffect:
+				if e.has_method("stop"):
+					e.call("stop")
+				e.queue_free()
+	var scene := load("res://scenes/field_mods/barricade.tscn") as PackedScene
+	if scene == null:
+		push_warning("[etn_coop][field] barricade scene missing")
+		return
+	_barricade_mirror = scene.instantiate()
+	if _barricade_mirror == null:
+		return
+	_barricade_mirror.name = "FieldMod_BarricadeRemote"
+	var root := get_tree().get_first_node_in_group("FieldModRoot")
+	if root == null:
+		root = get_tree().current_scene
+	if root == null:
+		_barricade_mirror.queue_free()
+		_barricade_mirror = null
+		return
+	root.add_child(_barricade_mirror)
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][barricade] client mirror root=%s" % str(root.name))
+
+func _on_field_mod_stopped(_chip, effect) -> void:
+	var was_field: bool = effect != null and effect == _field_effect
+	var was_orbital: bool = effect != null and effect == _orbital_effect
+	var was_barricade: bool = effect != null and effect == _barricade_effect
+	if not was_field and not was_orbital and not was_barricade:
+		return
+	if was_field:
+		_field_effect = null
+	if was_orbital:
+		_orbital_effect = null
+	if was_barricade:
+		_barricade_effect = null
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] detach effect=%s orbital=%s barricade=%s" % [str(effect), was_orbital, was_barricade])
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if was_field:
+		rpc("_remote_field_stop")
+	if was_orbital:
+		rpc("_remote_orbital_clear")
+	if was_barricade:
+		_barricade_walls_cache.clear()
+		rpc("_remote_barricade_stop")
+
+func _on_host_field_wave(cells: PackedVector2Array, fog_points: PackedVector2Array) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] wave warning cells=%d points=%d" % [cells.size(), fog_points.size()])
+	rpc("_remote_field_wave", cells.slice(0, 256), fog_points.slice(0, 256), 1, 0)
+
+func _on_host_field_activated(cells: PackedVector2Array, fog_points: PackedVector2Array) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] wave active cells=%d points=%d" % [cells.size(), fog_points.size()])
+	rpc("_remote_field_wave", cells.slice(0, 256), fog_points.slice(0, 256), 2, 0)
+
+func _on_host_field_ended() -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] wave ended")
+	rpc("_remote_field_wave", PackedVector2Array(), PackedVector2Array(), 0, 0)
+
+func _on_host_orbital_marker(id: int, point: Vector2, warning_seconds: float) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_orbital_marker", id, point, warning_seconds)
+
+func _on_host_orbital_marker_detonated(id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_orbital_marker_done", id)
+
+func _on_host_orbital_blast(point: Vector2, radius: float, damage_ratio: float) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_orbital_blast", point, radius)
+	var slow_cfg := _orbital_slow_config()
+	for peer_id in player_by_peer_id.keys():
+		if int(peer_id) == multiplayer.get_unique_id():
+			continue
+		# 宽限期/刚断线的 peer 仍在 player_by_peer_id 里（保留镜像），但不能定向发包
+		if not _peer_online(int(peer_id)):
+			continue
+		var proxy = player_by_peer_id.get(peer_id)
+		if proxy == null or not is_instance_valid(proxy) or proxy.get("is_downed") == true:
+			continue
+		var stats = proxy.get("stats")
+		if stats == null or stats.hp <= 0:
+			continue
+		var body := proxy as Node2D
+		if body == null or body.global_position.distance_squared_to(point) > radius * radius:
+			continue
+		var amount := maxi(1, roundi(float(stats.max_hp) * damage_ratio))
+		rpc_id(int(peer_id), "_remote_orbital_damage", amount, point)
+		_send_orbital_player_slow(int(peer_id), slow_cfg)
+
+func _orbital_slow_config() -> Dictionary:
+	if _orbital_effect == null or not is_instance_valid(_orbital_effect):
+		return {}
+	if not _orbital_effect.has_method("get_player_slow_config"):
+		return {}
+	return _orbital_effect.call("get_player_slow_config")
+
+# 轨道炮击命中减速：复用既有 _remote_player_buff RPC，在客机本机给真实玩家挂 buff。
+# 数值从本体 effect 读取，避免与 orbital_barrage.gd 的 SLOW_VALUE 各写一份。
+func _send_orbital_player_slow(peer_id: int, cfg: Dictionary) -> void:
+	if not _peer_online(peer_id):
+		return
+	if cfg.is_empty():
+		return
+	var buff_path := str(cfg.get("buff_path", ""))
+	if buff_path == "" or not (cfg.get("value") is Array):
+		return
+	var value: Array = cfg["value"]
+	if value.is_empty():
+		return
+	var source_id := str(cfg.get("source_id", "orbital_barrage"))
+	rpc_id(peer_id, "_remote_player_buff", true, buff_path, value, source_id)
+
+func _on_host_orbital_wave_ended() -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_orbital_wave_ended")
+
+func _send_orbital_state_to_peer(peer_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if not _peer_online(peer_id):
+		return
+	if _orbital_effect == null or not is_instance_valid(_orbital_effect):
+		return
+	if not _orbital_effect.has_method("get_orbital_network_state"):
+		return
+	var state: Dictionary = _orbital_effect.call("get_orbital_network_state")
+	if state.is_empty():
+		return
+	rpc_id(peer_id, "_remote_orbital_state", state.get("markers", []))
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_marker(id: int, point: Vector2, warning_seconds: float) -> void:
+	if multiplayer.is_server():
+		return
+	var effect := _get_or_create_orbital_client_effect()
+	if effect != null:
+		effect.call("add_marker", id, point, warning_seconds)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_marker_done(id: int) -> void:
+	if multiplayer.is_server():
+		return
+	if _orbital_client_effect != null and is_instance_valid(_orbital_client_effect):
+		_orbital_client_effect.call("marker_detonated", id)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_blast(point: Vector2, radius: float) -> void:
+	if multiplayer.is_server():
+		return
+	var effect := _get_or_create_orbital_client_effect()
+	if effect != null:
+		effect.call("spawn_blast", point, radius)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_damage(amount: int, center: Vector2) -> void:
+	if multiplayer.is_server():
+		return
+	var player := get_local_player()
+	if player == null or not is_instance_valid(player) or player.get("is_downed") == true:
+		return
+	var health = player.get("health_component")
+	if health == null or not health.has_method("take_damage"):
+		return
+	var data := DamageData.make({
+		"damage": maxi(1, amount),
+		"type": GameTags.EXPLOSION_DAMAGE,
+		"source": GameTags.NEUTRAL,
+		"flags": GameTags.TRUE_DAMAGE,
+		"node": player,
+		"center": center,
+	})
+	health.call("take_damage", data)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_state(markers: Array) -> void:
+	if multiplayer.is_server():
+		return
+	var effect := _get_or_create_orbital_client_effect()
+	if effect != null:
+		effect.call("apply_state", markers)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_wave_ended() -> void:
+	if multiplayer.is_server():
+		return
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_orbital_clear() -> void:
+	if multiplayer.is_server():
+		return
+	_clear_orbital_client_effect()
+
+func _get_or_create_orbital_client_effect() -> Node:
+	if _orbital_client_effect != null and is_instance_valid(_orbital_client_effect):
+		return _orbital_client_effect
+	var scene := load("res://scenes/effects/orbital_barrage_remote.tscn") as PackedScene
+	if scene == null:
+		return null
+	var root := get_tree().get_first_node_in_group("SELayer")
+	if root == null:
+		root = get_tree().current_scene
+	if root == null:
+		return null
+	_orbital_client_effect = scene.instantiate()
+	root.add_child(_orbital_client_effect)
+	return _orbital_client_effect
+
+func _clear_orbital_client_effect() -> void:
+	if _orbital_client_effect == null or not is_instance_valid(_orbital_client_effect):
+		_orbital_client_effect = null
+		return
+	var effect := _orbital_client_effect
+	_orbital_client_effect = null
+	if effect.has_method("clear"):
+		effect.call("clear")
+	effect.queue_free()
+
+func _send_field_state_to_peer(peer_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if not _peer_online(peer_id):
+		return
+	if _field_effect == null or not is_instance_valid(_field_effect) or not _field_effect.has_method("get_network_state"):
+		return
+	var state: Dictionary = _field_effect.call("get_network_state")
+	if state.is_empty():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] send state peer=%d phase=%d" % [peer_id, int(state["phase"])])
+	rpc_id(peer_id, "_remote_field_wave", state["cells"], state["points"], int(state["phase"]), int(state["phase_ticks"]))
+
+func _send_barricade_state_to_peer(peer_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if not _peer_online(peer_id):
+		return
+	var data: Dictionary = _barricade_walls_cache
+	# 重连可能发生在首帧 walls_built 之前，或 cache 已被回合边界清掉；此时读现场。
+	if data.is_empty() and _barricade_effect != null and is_instance_valid(_barricade_effect):
+		if _barricade_effect.has_method("get_wall_data"):
+			var live: Variant = _barricade_effect.call("get_wall_data")
+			if live is Dictionary:
+				data = live
+	var cells: PackedVector2Array = data.get("cells", PackedVector2Array())
+	if cells.is_empty():
+		# 客机断线期间壁垒已结束：必须显式 stop，否则客机会一直留着旧 mirror。
+		rpc_id(peer_id, "_remote_barricade_stop")
+		return
+	rpc_id(peer_id, "_remote_barricade_walls", cells, data.get("variants", PackedByteArray()))
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_field_wave(cells: PackedVector2Array, fog_points: PackedVector2Array, phase: int, phase_ticks: int) -> void:
+	if multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] recv wave cells=%d points=%d phase=%d ticks=%d" % [cells.size(), fog_points.size(), phase, phase_ticks])
+	if _field_client_effect == null or not is_instance_valid(_field_client_effect):
+		var scene := load("res://scenes/field_mods/corruption_spread.tscn") as PackedScene
+		if scene == null:
+			if FIELD_NET_DEBUG:
+				print("[etn_coop][field] recv abort reason=scene")
+			return
+		var root := get_tree().get_first_node_in_group("FieldModRoot")
+		if root == null:
+			root = get_tree().current_scene
+		if root == null:
+			if FIELD_NET_DEBUG:
+				print("[etn_coop][field] recv abort reason=root")
+			return
+		_field_client_effect = scene.instantiate()
+		if not _field_client_effect.has_method("apply_remote_wave"):
+			if FIELD_NET_DEBUG:
+				print("[etn_coop][field] recv abort reason=no-apply_remote_wave")
+			_field_client_effect.queue_free()
+			_field_client_effect = null
+			return
+		_field_client_effect.set("is_remote", true)
+		root.add_child(_field_client_effect)
+		_field_client_effect.call("start", null)
+		if FIELD_NET_DEBUG:
+			print("[etn_coop][field] recv create effect=%s active=%s" % [str(_field_client_effect.name), str(_field_client_effect.get("active"))])
+	_field_client_effect.call("apply_remote_wave", cells, fog_points, phase, phase_ticks)
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] recv applied phase=%d band=%d fog=%s" % [
+			int(_field_client_effect.get("_phase")),
+			(_field_client_effect.get("_band_cells") as Array).size(),
+			str(_field_client_effect.get("_fog_field") != null),
+		])
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_field_stop() -> void:
+	if multiplayer.is_server():
+		return
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] recv stop")
+	_clear_field_effect()
+
+func _clear_field_effect() -> void:
+	if _field_client_effect == null or not is_instance_valid(_field_client_effect):
+		_field_client_effect = null
+		return
+	var effect := _field_client_effect
+	_field_client_effect = null
+	if FIELD_NET_DEBUG:
+		print("[etn_coop][field] clear effect=%s" % str(effect.name))
+	if effect.has_method("stop"):
+		effect.call("stop")
+	effect.queue_free()
+
+func _on_field_game_over(_player_dead: bool) -> void:
+	_clear_field_effect()
+	_clear_orbital_client_effect()
+
+func _on_chip_state_changed(_active_chips: Array, _counts: Array, _cap: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	_broadcast_chip_round_state()
+
+func _on_chip_counts_changed(_index: int, _count: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	_broadcast_chip_counts()
+
+func _broadcast_chip_round_state() -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if _chip_manager == null or not is_instance_valid(_chip_manager) or not _chip_manager.has_method("get_network_round_state"):
+		return
+	var state: Dictionary = _chip_manager.call("get_network_round_state")
+	rpc("_remote_chip_round_state", state.get("active_ids", []), int(state.get("cap", 0)), state.get("counts", []))
+
+func _broadcast_chip_counts() -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if _chip_manager == null or not is_instance_valid(_chip_manager) or not _chip_manager.has_method("get_chip_counts"):
+		return
+	rpc("_remote_chip_counts", _chip_manager.call("get_chip_counts"))
+
+func _send_chip_state_to_peer(peer_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	if not _peer_online(peer_id):
+		return
+	if _chip_manager == null or not is_instance_valid(_chip_manager) or not _chip_manager.has_method("get_network_round_state"):
+		return
+	var state: Dictionary = _chip_manager.call("get_network_round_state")
+	rpc_id(peer_id, "_remote_chip_round_state", state.get("active_ids", []), int(state.get("cap", 0)), state.get("counts", []))
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_chip_round_state(active_ids: Array, cap: int, counts: Array) -> void:
+	if multiplayer.is_server():
+		return
+	_pending_chip_round_state = {"active_ids": active_ids, "cap": cap, "counts": counts}
+	if _apply_pending_chip():
+		return
+	_schedule_chip_apply()
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_chip_counts(counts: Array) -> void:
+	if multiplayer.is_server():
+		return
+	_pending_chip_counts = counts
+	if _apply_pending_chip():
+		return
+	_schedule_chip_apply()
+
+
+# 客机在菜单/准备房/test_room 时没有 ChipManager（只有 main.tscn 才有，见 chip_manager.gd 入组），
+# 收到词条状态只能先缓存。这里**绝不能 call_deferred 自身**：那会在同一次 MessageQueue flush
+# 里无限重入（cm 仍为 null）→ 栈/队列爆掉 → signal 11。0.1.25 的「访客闪退」就是这样炸的，
+# 崩溃 backtrace 直指旧实现的 call_deferred 行。
+func _apply_pending_chip() -> bool:
+	var cm := get_tree().get_first_node_in_group("ChipManager")
+	if cm == null or not is_instance_valid(cm):
+		return false
+	if not _pending_chip_round_state.is_empty():
+		var st: Dictionary = _pending_chip_round_state
+		_pending_chip_round_state = {}
+		cm.call("apply_network_round_state", st.get("active_ids", []), int(st.get("cap", 0)), st.get("counts", []))
+	if not _pending_chip_counts.is_empty():
+		var counts: Array = _pending_chip_counts
+		_pending_chip_counts = []
+		cm.call("apply_network_counts", counts)
+	return true
+
+
+# 有界重试：每 CHIP_APPLY_RETRY_SEC 试一次，最多 CHIP_APPLY_RETRY_MAX 次（≈3s），超时丢弃并留痕。
+func _schedule_chip_apply() -> void:
+	if _chip_retry_running:
+		return
+	_chip_retry_running = true
+	_chip_retry_left = CHIP_APPLY_RETRY_MAX
+	var generation: int = _session_generation
+	while _chip_retry_left > 0 and is_inside_tree():
+		await get_tree().create_timer(CHIP_APPLY_RETRY_SEC).timeout
+		if not is_instance_valid(self) or generation != _session_generation:
+			break
+		_chip_retry_left -= 1
+		if _apply_pending_chip():
+			break
+	if not _pending_chip_round_state.is_empty() or not _pending_chip_counts.is_empty():
+		_pending_chip_round_state = {}
+		_pending_chip_counts = []
+		Trail.mark("chip_drop", "no ChipManager after %d retries" % CHIP_APPLY_RETRY_MAX)
+		push_warning("[etn_coop] chip state dropped: ChipManager never appeared")
+	_chip_retry_running = false
+
+
+# 场景就绪后立即补应用（不等 timer）
+func _flush_pending_chip() -> void:
+	if _pending_chip_round_state.is_empty() and _pending_chip_counts.is_empty():
+		return
+	if _apply_pending_chip():
+		_chip_retry_left = 0
 
 
 # 客户端：敌人受击 → 本地不结算，转交服务端权威处理（返回 true 跳过默认）。
@@ -2138,16 +3980,17 @@ func _intercept_enemy_damage(damage_data, owner) -> bool:
 		return false
 	var net_id: int = int(owner.get_meta("net_id"))
 	d.owner_peer = multiplayer.get_unique_id()
-	var predicted: int = _get_predicted_enemy_damage(owner, d.base_damage)
+	var hit_cfg: Dictionary = _prepare_enemy_hit(owner, d)
+	var predicted: int = int(hit_cfg.get("resolved_damage", 0))
 	_replay_hit_feedback(owner, d, predicted, false)
 	_predict_enemy_death(owner, predicted, net_id)
 	# 本地回放命中闭包（如 poison_ring 的 apply_buff 在此闭包内；host 转发伤害无闭包，不会重复）
 	for cb in d.on_damage_dealt:
 		if cb is Callable:
-			cb.call(owner, d.base_damage)
+			cb.call(owner, predicted)
 	# 附带客户端视角的受害者位置，供 host 做轻量回滚合理性校验
 	var victim_pos: Vector2 = (owner as Node2D).global_position if owner is Node2D else Vector2.ZERO
-	rpc_id(1, "_server_enemy_hit", net_id, _damage_to_dict(d), victim_pos)
+	_queue_enemy_hit(net_id, hit_cfg, victim_pos)
 	return true
 
 
@@ -2165,7 +4008,8 @@ func _handle_part_hit(part: Node, data) -> void:
 	if not _has_peer():
 		return
 	d.owner_peer = multiplayer.get_unique_id()
-	var predicted: int = _get_predicted_enemy_damage(part, d.base_damage)
+	var hit_cfg: Dictionary = _prepare_enemy_hit(part, d)
+	var predicted: int = int(hit_cfg.get("resolved_damage", 0))
 	_replay_hit_feedback(part, d, predicted, false)
 	var pstats = part.get("stats")
 	if pstats != null:
@@ -2181,8 +4025,8 @@ func _handle_part_hit(part: Node, data) -> void:
 				part.call("idle_state")
 	for cb in d.on_damage_dealt:
 		if cb is Callable:
-			cb.call(part, d.base_damage)
-	rpc_id(1, "_server_enemy_part_hit", int(part.get_meta("coop_owner_net_id")), int(part.get_meta("coop_part_index", -1)), _damage_to_dict(d))
+			cb.call(part, predicted)
+	_queue_part_hit(int(part.get_meta("coop_owner_net_id")), int(part.get_meta("coop_part_index", -1)), hit_cfg, (part as Node2D).global_position if part is Node2D else Vector2.ZERO)
 
 
 # host：把客机对部件的命中应用到真实部件的 HealthComponent（不抑制 → host 原生闪白/受击音 + damage_taken）
@@ -2204,11 +4048,12 @@ func _server_enemy_part_hit(net_id: int, part_index: int, cfg: Dictionary) -> vo
 	var component: Node = _health_component_of(part)
 	if component == null or not component.has_method("take_damage"):
 		return
-	var d: DamageData = DamageData.fill(null, _sanitize_for_authority(cfg))
+	var safe_cfg: Dictionary = _sanitize_for_authority(cfg)
+	var d: DamageData = DamageData.fill(null, safe_cfg)
 	if d == null:
 		return
 	d.owner_peer = multiplayer.get_remote_sender_id()
-	component.take_damage(d, true, false)
+	component.take_damage(d, true, false, int(safe_cfg.get("resolved_damage", -1)))
 
 
 # host：连接敌人各部件的 damage_taken → 广播部件 hp（host 自身 + 客机转发的唯一广播点）
@@ -2326,14 +4171,72 @@ func _gate_coin_pickup(coin, player, coin_mult) -> bool:
 		return false
 	if coin == null or player == null or coin.get("coin") == null:
 		return false
-	var value: int = int(ceil(float(coin.coin) * float(coin_mult)))
+	var effective_mult: float = 1.0 if coin.get("ignore_coin_mult") else float(coin_mult)
+	var value: int = _coin_value(int(coin.coin), effective_mult)
 	var pos: Vector2 = coin.global_position
 	var net_id: int = int(coin.get_meta("net_id")) if coin.has_meta("net_id") else -1
 	if multiplayer.is_server():
 		_do_shared_coin_pickup(net_id, value, pos, coin)
 	else:
-		rpc_id(1, "_server_pickup_coin", net_id, value, pos)
+		_sync_coin_multiplier(float(coin_mult))
+		send_evt_bytes += 64
+		if _net_sendable():
+			_tx_evt("coin", 96, false)
+			rpc_id(1, "_server_pickup_coin", net_id, value, pos)
 	return true
+
+
+# 客户端索尼克掉币：只上报给 host，由 host 生成并广播路径。
+func _gate_player_coin_drop(source, total: int, origin: Vector2) -> bool:
+	if not is_lan_game or multiplayer.is_server() or not _net_connected():
+		return false
+	if source == null or not is_instance_valid(source):
+		return false
+	var local := get_local_player()
+	if local == null or source != local:
+		return false
+	if total <= 0 or not (is_finite(origin.x) and is_finite(origin.y)):
+		return false
+	_tx_evt("coin", 96, false)
+	rpc_id(1, "_server_player_coin_drop", int(total), origin)
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_player_coin_drop(total: int, origin: Vector2) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _server_sender_ok():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if not _rate_allow_tokens(sender, "chip_sonic_drop", 30.0, 12.0):
+		return
+	if not (is_finite(origin.x) and is_finite(origin.y)):
+		return
+	if not _has_active_player_chip("chip_sonic"):
+		return
+	var proxy := _local_or_remote_player(sender)
+	if proxy == null or not is_instance_valid(proxy) or not (proxy is Node2D):
+		return
+	var pos := origin
+	var proxy_pos := (proxy as Node2D).global_position
+	if pos.distance_squared_to(proxy_pos) > 512.0 * 512.0:
+		pos = proxy_pos
+	var amount: int = clampi(total, 1, MAX_NET_STAT)
+	var root := get_tree().get_first_node_in_group("CoinRoot")
+	if root == null:
+		return
+	SonicDropScript.spawn_burst_at(root, pos, amount)
+
+
+func _has_active_player_chip(chip_id: String) -> bool:
+	var cm := get_tree().get_first_node_in_group("ChipManager")
+	if cm == null or not cm.has_method("get_active_player_chips"):
+		return false
+	for chip in cm.call("get_active_player_chips"):
+		if chip != null and str(chip.game_mode_id) == chip_id:
+			return true
+	return false
 
 
 func _gate_player_death(player) -> bool:
@@ -2383,8 +4286,14 @@ func _leave_session_local() -> void:
 func _on_round_start() -> void:
 	round_upgrade_ready_peers.clear()
 	_round_upgrade_hold = false
+	_round_upgrade_cover_ready = false
 	_credited_pyroxenes.clear()
 	_clear_round_visuals()
+	_chip_bind_retries = 0
+	_bind_chip_sync.call_deferred()
+	_field_bind_retries = 0
+	_bind_field_sync.call_deferred()
+	_broadcast_chip_round_state.call_deferred()
 
 
 # 回合边界清场兜底：释放上一回合残留的远端视觉/特效。
@@ -2396,6 +4305,7 @@ func _clear_round_visuals() -> void:
 	_pending_visual.clear()
 	_pending_visual_reliable.clear()
 	_follow_nodes.clear()
+	_effect_anchors.clear()
 	_follow_timer = 0.0
 	var root := get_tree().get_first_node_in_group("BulletRoot")
 	if root != null:
@@ -2410,6 +4320,8 @@ func _clear_round_visuals() -> void:
 				c.queue_free()
 	medkit_by_net_id.clear()
 	_medkit_consumed.clear()
+	_clear_barricade_mirror()
+	_barricade_walls_cache.clear()
 	# 本体回合边界已 queue_free 敌人，这里只剔除已失效的镜像引用
 	for k in enemy_by_net_id.keys():
 		var e = enemy_by_net_id[k]
@@ -2475,7 +4387,10 @@ func _on_character_event(player: Node, event_name: StringName, event_data: Dicti
 	if multiplayer.is_server():
 		rpc("_remote_character_event", pid, ev, event_data)
 	else:
-		rpc_id(1, "_server_character_event", ev, event_data)
+		if _evt_dedupe_allow("chev|%s" % ev, 100) and _tx_evt("char", 96):
+			send_evt_bytes += 96
+			if _net_sendable():
+				rpc_id(1, "_server_character_event", ev, event_data)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -2489,6 +4404,9 @@ func _server_character_event(event_name: String, event_data: Dictionary) -> void
 	var sender: int = multiplayer.get_remote_sender_id()
 	var safe_data: Dictionary = _sanitize_event_data(event_data)
 	_apply_character_event(sender, event_name, safe_data)
+	if not _tx_evt("char", 96):
+		return
+	snd_char_bytes += 96
 	rpc("_remote_character_event", sender, event_name, safe_data)
 
 
@@ -2502,6 +4420,11 @@ func _remote_character_event(peer_id: int, event_name: String, event_data: Dicti
 func _apply_character_event(peer_id: int, event_name: String, event_data: Dictionary) -> void:
 	var p = player_by_peer_id.get(peer_id)
 	if p == null or not is_instance_valid(p):
+		return
+	if event_name == "chihiro_ps_tier":
+		var ps = p.get_node_or_null("ChihiroPS")
+		if ps != null and ps.has_method("network_set_tier"):
+			ps.call("network_set_tier", int(event_data.get("tier", 0)))
 		return
 	if p.has_method("apply_network_character_event"):
 		p.call("apply_network_character_event", StringName(event_name), event_data)
@@ -2537,8 +4460,11 @@ func _handle_local_ako_chain(_player: Node, ev: String, data: Dictionary) -> voi
 			if chain_node != null and is_instance_valid(chain_node):
 				_ako_local_chain_nodes[idx] = chain_node
 			if multiplayer.is_server():
-				_apply_ako_lock(net_id, multiplayer.get_unique_id(), idx)
-				rpc("_remote_ako_event", multiplayer.get_unique_id(), "lock", idx, net_id, Vector2.ZERO)
+				if _apply_ako_lock(net_id, multiplayer.get_unique_id(), idx):
+					rpc("_remote_ako_event", multiplayer.get_unique_id(), "lock", idx, net_id, Vector2.ZERO)
+				else:
+					# 聚合实体（塔组根）不可锁：立即收回 host 本机链，不广播 lock
+					_ako_release_owner_chain(multiplayer.get_unique_id(), idx)
 			else:
 				if chain_node != null and is_instance_valid(chain_node):
 					chain_node.set_meta("coop_ako_host_drives", true)
@@ -2571,9 +4497,12 @@ func _server_ako_event(op: String, net_id: int, index: int, dir: Vector2) -> voi
 	elif op == "lock":
 		if not enemy_by_net_id.has(net_id):
 			return
-		_apply_ako_lock(net_id, sender, index)
-		_remote_ako_event(sender, "lock", index, net_id, Vector2.ZERO)
-		rpc("_remote_ako_event", sender, "lock", index, net_id, Vector2.ZERO)
+		if _apply_ako_lock(net_id, sender, index):
+			_remote_ako_event(sender, "lock", index, net_id, Vector2.ZERO)
+			rpc("_remote_ako_event", sender, "lock", index, net_id, Vector2.ZERO)
+		else:
+			# 不可冻结的聚合实体：不登记、不广播 lock，直接让 owner 收链
+			_ako_force_release_owner(sender, index)
 	elif op == "release":
 		var rec = _ako_lock_by_enemy.get(net_id)
 		if rec == null or int(rec.get("owner", -1)) != sender:
@@ -2609,22 +4538,28 @@ func _remote_ako_event(owner_peer: int, op: String, index: int, net_id: int, dir
 				rec3["state"] = 3
 
 
-# host：注册锁定 + 冻结真身（已策反则不冻）
-func _apply_ako_lock(net_id: int, owner_peer: int, index: int) -> void:
+# host：注册锁定 + 冻结真身（已策反则不冻）。
+# 只有带 frozen 的本体敌人可被锁/拖。塔组根这类聚合实体（Node2D，无 frozen）必须拒绝：
+# 写 frozen 会中断当前函数，且 _tick_ako_locks 会把整组 Boss 拉到 Ako 身边。
+# 返回 false 时调用方负责收回链，不得留下 _ako_lock_by_enemy 记录。
+func _apply_ako_lock(net_id: int, owner_peer: int, index: int) -> bool:
 	var enemy = enemy_by_net_id.get(net_id)
 	if enemy == null or not is_instance_valid(enemy):
-		return
+		return false
+	if enemy.get("frozen") == null:
+		return false
 	_ako_lock_by_enemy[net_id] = {"owner": owner_peer, "index": index, "msec": Time.get_ticks_msec()}
 	if enemy.has_method("is_converted") and enemy.is_converted():
 		enemy.frozen = false
 	else:
 		enemy.frozen = true
+	return true
 
 
-# host：解冻 + 注销
+# host：解冻 + 注销（聚合实体没有 frozen，跳过写入）
 func _apply_ako_unlock(net_id: int) -> void:
 	var enemy = enemy_by_net_id.get(net_id)
-	if enemy != null and is_instance_valid(enemy):
+	if enemy != null and is_instance_valid(enemy) and enemy.get("frozen") != null:
 		enemy.frozen = false
 	_ako_lock_by_enemy.erase(net_id)
 
@@ -2633,6 +4568,19 @@ func _apply_ako_unlock(net_id: int) -> void:
 func _ako_force_release_owner(owner_peer: int, idx: int) -> void:
 	if owner_peer != multiplayer.get_unique_id() and multiplayer.get_peers().has(owner_peer):
 		rpc_id(owner_peer, "_remote_ako_force_release", idx)
+
+
+# host：收回指定 owner 的链。远端 owner 走 RPC；本地 owner（host 自己玩 Ako）
+# 直接清登记并收招，覆盖「拒绝锁定」和 tick 兜底两条路径（否则 host 本机链会挂到自身超时）。
+func _ako_release_owner_chain(owner_peer: int, idx: int) -> void:
+	if owner_peer != multiplayer.get_unique_id():
+		_ako_force_release_owner(owner_peer, idx)
+		return
+	var chain = _ako_local_chain_nodes.get(idx)
+	_ako_local_chain_nodes.erase(idx)
+	_ako_local_lock.erase(idx)
+	if chain != null and is_instance_valid(chain) and chain.has_method("release_enemy"):
+		chain.release_enemy()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -2661,13 +4609,19 @@ func _tick_ako_locks() -> void:
 		var idx: int = int(rec.get("index", 0))
 		if enemy == null or not is_instance_valid(enemy) or not (enemy is Node2D):
 			_ako_lock_by_enemy.erase(net_id)
-			_ako_force_release_owner(owner_peer, idx)
+			_ako_release_owner_chain(owner_peer, idx)
+			continue
+		# 防御：锁定期间实体变成不可冻结（换池/重登记/聚合根）时不再拖拽，按释放处理
+		if enemy.get("frozen") == null:
+			_apply_ako_unlock(net_id)
+			rpc("_remote_ako_event", owner_peer, "release", idx, net_id, Vector2.ZERO)
+			_ako_release_owner_chain(owner_peer, idx)
 			continue
 		var owner = _local_or_remote_player(owner_peer)
 		if owner == null or not is_instance_valid(owner) or not (owner is Node2D):
 			_apply_ako_unlock(net_id)
 			rpc("_remote_ako_event", owner_peer, "release", idx, net_id, Vector2.ZERO)
-			_ako_force_release_owner(owner_peer, idx)
+			_ako_release_owner_chain(owner_peer, idx)
 			continue
 		if enemy.has_method("is_converted") and enemy.is_converted():
 			enemy.frozen = false
@@ -2680,13 +4634,13 @@ func _tick_ako_locks() -> void:
 			if enemy.is_in_group("BOSS"):
 				_apply_ako_unlock(net_id)
 				rpc("_remote_ako_event", owner_peer, "release", idx, net_id, Vector2.ZERO)
-				_ako_force_release_owner(owner_peer, idx)
+				_ako_release_owner_chain(owner_peer, idx)
 				continue
 			(enemy as Node2D).global_position = anchor + to_anchor.normalized() * AKO_MAX_RANGE
 		if now - int(rec.get("msec", now)) > AKO_LOCK_MAX_MSEC:
 			_apply_ako_unlock(net_id)
 			rpc("_remote_ako_event", owner_peer, "release", idx, net_id, Vector2.ZERO)
-			_ako_force_release_owner(owner_peer, idx)
+			_ako_release_owner_chain(owner_peer, idx)
 
 
 func _ensure_ako_chain_visual(owner_peer: int, index: int) -> Dictionary:
@@ -2715,12 +4669,14 @@ func _ensure_ako_chain_visual(owner_peer: int, index: int) -> Dictionary:
 func _disable_ako_chain_visual_nodes(node: Node) -> void:
 	for n in node.find_children("*", "", true, false):
 		if n is Area2D:
-			n.monitoring = false
-			n.monitorable = false
+			# 可能在物理回调/flush 期间执行：monitoring 类必须 deferred，否则刷
+			# "Can't change this state while flushing queries"（实测一局 320 条）。
+			n.set_deferred("monitoring", false)
+			n.set_deferred("monitorable", false)
 			n.collision_layer = 0
 			n.collision_mask = 0
 		elif n is CollisionShape2D:
-			n.disabled = true
+			n.set_deferred("disabled", true)
 
 
 func _tick_ako_chain_visuals(delta: float) -> void:
@@ -2835,7 +4791,7 @@ func dev_motion_probe() -> void:
 func _remote_round_end() -> void:
 	if multiplayer.is_server():
 		return
-	GameEvents.emit_round_end()
+	GameEvents.force_emit_round_end()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -2874,6 +4830,7 @@ func _gate_round_upgrade_end() -> bool:
 	# （保证所有端封面都完成再统一放后半，同时消除 gate 内同步重入 force_round_upgrade_end）
 	if not _round_upgrade_hold:
 		_round_upgrade_hold = true
+		_round_upgrade_cover_ready = false
 		var t = _transition()
 		if t != null and t.has_method("play_left_start"):
 			t.call("play_left_start")
@@ -2893,6 +4850,7 @@ func _gate_round_upgrade_cover_hold() -> bool:
 # 本体已消费「已封面」状态（在本体播后半揭示前回调），此处复位以便下一回合正常
 func _on_round_upgrade_cover_consumed() -> void:
 	_round_upgrade_hold = false
+	_round_upgrade_cover_ready = false
 
 
 # 全员就绪 / 收到 host 广播的推进 → 隐藏等待层（此时屏幕仍被过场深色板盖住，随后本体揭示）
@@ -2903,10 +4861,20 @@ func _on_round_upgrade_end_local() -> void:
 
 # 等前半过场到黑屏（left_end_start 在 t=0.5 发出），再显示等待层并上报本机就绪
 func _cover_then_report_ready() -> void:
+	var generation: int = _session_generation
 	var t = _transition()
 	if t != null:
 		await t.left_end_start
-	if not is_lan_game or not _round_upgrade_hold:
+	if generation != _session_generation or not is_lan_game or not _round_upgrade_hold:
+		return
+	_round_upgrade_cover_ready = true
+	_report_round_upgrade_ready()
+
+
+func _report_round_upgrade_ready() -> void:
+	if not _net_connected() or not _round_upgrade_hold or not _round_upgrade_cover_ready:
+		return
+	if not multiplayer.is_server() and not _hello_acked:
 		return
 	round_wait_show.emit()
 	var pid: int = multiplayer.get_unique_id()
@@ -2929,6 +4897,10 @@ func _on_projectile_spawned(bullet: Node, _owner: Node, _source_faction: int) ->
 	bullet.set_meta("_coop_ps_broadcast", true)
 	var scene_path: String = bullet.scene_file_path
 	if scene_path == "":
+		# 池化/运行期创建的实例可能拿不到 scene_file_path，导致该弹道永远不进广播队列
+		vempty += 1
+		if vempty <= 3:
+			Trail.mark("vis_empty_path", "node=%s script=%s" % [str(bullet.name), str(bullet.get_script())])
 		return
 	# 无 velocity → 爆炸/范围/一次性特效，走特效通道（纯表现）
 	if bullet.get("velocity") == null:
@@ -2943,7 +4915,7 @@ func _on_projectile_spawned(bullet: Node, _owner: Node, _source_faction: int) ->
 		# 含 network_get_beam_state 的持续光束（player_laser_beam）登记进跟随通道
 		if bullet.has_method("network_get_beam_state"):
 			_follow_nodes[effect_id] = bullet
-		_pending_effects.append({
+		var effect_entry: Dictionary = {
 			"s": scene_path,
 			"p": bullet.global_position,
 			"r": bullet.global_rotation,
@@ -2952,7 +4924,14 @@ func _on_projectile_spawned(bullet: Node, _owner: Node, _source_faction: int) ->
 			"m": "active_state",
 			"pr": props,
 			"eid": effect_id,
-		})
+		}
+		# 敌方持久发射器（塔的 laser_launcher）带上宿主实体锚点：
+		# 客机克隆按镜像节点逐帧跟随，避免宿主移动后激光/伤害洞留在生成点。
+		var anchor: Dictionary = _effect_anchor_of(bullet)
+		if not anchor.is_empty():
+			effect_entry["an"] = int(anchor.get("nid", 0))
+			effect_entry["ap"] = str(anchor.get("path", ""))
+		_queue_effect(effect_entry)
 		return
 	var sync_id: String = "%d_%d" % [multiplayer.get_unique_id(), _next_visual_id]
 	_next_visual_id += 1
@@ -2984,10 +4963,7 @@ func _on_projectile_spawned(bullet: Node, _owner: Node, _source_faction: int) ->
 		"m": "active_state",
 	}
 	# 一次性关键投射物（由生成方打 coop_reliable_visual meta）→ 可靠通道
-	if bullet.has_meta("coop_reliable_visual"):
-		_pending_visual_reliable.append(entry)
-	else:
-		_pending_visual.append(entry)
+	_queue_visual(entry, bullet.has_meta("coop_reliable_visual"))
 
 
 func _root_group_of(node: Node) -> String:
@@ -2999,6 +4975,91 @@ func _root_group_of(node: Node) -> String:
 		if gs in ["SELayer", "BulletRoot", "ForegroundLayer", "FloorLayer", "PlayerRoot", "EnemiesRoot", "EquipLayer"]:
 			return gs
 	return "SELayer"
+
+
+# ---------------- 远端特效锚点（laser_launcher 跟随宿主实体） ----------------
+
+# 只有激光发射器需要锚定：塔组根/子塔移动（链拖、击退、插值）时，
+# 客机克隆的激光与伤害洞必须跟着镜像发射器走。
+func _effect_anchor_of(node: Node) -> Dictionary:
+	if node == null or not is_instance_valid(node) or not (node is Node2D):
+		return {}
+	if str(node.scene_file_path) != LASER_LAUNCHER_SCENE:
+		return {}
+	var ent: Node = _net_entity_of(node)
+	if ent == null or not is_instance_valid(ent):
+		return {}
+	var nid: int = -1
+	var root: Node = ent
+	if ent.has_meta("coop_owner_net_id"):
+		nid = int(ent.get_meta("coop_owner_net_id"))
+		root = enemy_by_net_id.get(nid)
+	else:
+		nid = int(ent.get_meta("net_id", -1))
+	if nid <= 0 or root == null or not is_instance_valid(root) or not (root is Node2D):
+		return {}
+	var path: String = str((root as Node2D).get_path_to(node))
+	if not _is_safe_anchor_path(path):
+		return {}
+	return {"nid": nid, "path": path}
+
+
+func _is_safe_anchor_path(path: String) -> bool:
+	if path == "" or path.length() > MAX_ANCHOR_PATH_LEN:
+		return false
+	if path.begins_with("/") or path.contains("..") or path.contains(":"):
+		return false
+	return true
+
+
+# 客机：把 net_id + 相对路径解析成镜像树里的发射器节点（必须是 net entity 的后代、Node2D）。
+func _resolve_visual_anchor(net_id: int, path: String) -> Node:
+	if net_id <= 0 or not _is_safe_anchor_path(path):
+		return null
+	var root = enemy_by_net_id.get(net_id)
+	if root == null or not is_instance_valid(root) or not (root is Node):
+		return null
+	var anchor = (root as Node).get_node_or_null(NodePath(path))
+	if anchor == null or not is_instance_valid(anchor) or not (anchor is Node2D):
+		return null
+	if not (root as Node).is_ancestor_of(anchor):
+		return null
+	return anchor
+
+
+# 客机：登记「克隆 → 镜像锚点」。同一克隆被新 eid 复用时先清掉旧绑定，避免两个锚点互抢。
+func _bind_effect_anchor(effect_id: String, net_id: int, path: String) -> void:
+	if effect_id == "":
+		return
+	var anchor: Node = _resolve_visual_anchor(net_id, path)
+	if anchor == null:
+		return
+	var node = _visual.get_effect(effect_id)
+	if node == null or not (node is Node2D):
+		return
+	for eid in _effect_anchors.keys():
+		var rec: Dictionary = _effect_anchors[eid]
+		if rec.get("node") == node:
+			_effect_anchors.erase(eid)
+	_effect_anchors[effect_id] = {"node": node, "anchor": anchor}
+
+
+# 每物理帧把克隆贴到镜像锚点。锚点/克隆失效或克隆已 idle 时剪绑（池复用/回合清场自愈）。
+func _tick_effect_anchors() -> void:
+	if _effect_anchors.is_empty():
+		return
+	for eid in _effect_anchors.keys():
+		var rec: Dictionary = _effect_anchors[eid]
+		var node = rec.get("node")
+		var anchor = rec.get("anchor")
+		if node == null or not is_instance_valid(node) or not (node is Node2D) \
+				or anchor == null or not is_instance_valid(anchor) or not (anchor is Node2D):
+			_effect_anchors.erase(eid)
+			continue
+		if node.get("is_idle") != null and int(node.is_idle) == 1:
+			_effect_anchors.erase(eid)
+			continue
+		(node as Node2D).global_position = (anchor as Node2D).global_position
 
 
 func _on_projectile_despawned(bullet: Node) -> void:
@@ -3013,10 +5074,11 @@ func _on_projectile_despawned(bullet: Node) -> void:
 	if bullet.has_meta("net_visual_id"):
 		var sync_id: String = str(bullet.get_meta("net_visual_id"))
 		bullet.remove_meta("net_visual_id")
-		if multiplayer.is_server():
-			rpc("_despawn_visual_bullet", sync_id)
-		else:
-			rpc_id(1, "_server_despawn_visual_bullet", sync_id)
+		if _tx_evt("visual", 48):
+			if multiplayer.is_server():
+				rpc("_despawn_visual_bullet", sync_id)
+			else:
+				rpc_id(1, "_server_despawn_visual_bullet", sync_id)
 	if bullet.has_meta("net_effect_id"):
 		var effect_id: String = str(bullet.get_meta("net_effect_id"))
 		bullet.remove_meta("net_effect_id")
@@ -3024,7 +5086,8 @@ func _on_projectile_despawned(bullet: Node) -> void:
 		if multiplayer.is_server():
 			rpc("_despawn_visual_effect", effect_id)
 		else:
-			rpc_id(1, "_server_despawn_visual_effect", effect_id)
+			if _tx_evt("visual", 56):
+				rpc_id(1, "_server_despawn_visual_effect", effect_id)
 
 
 # ---------------- 受伤类道具（救生圈）清弹：host 权威半径清除 ----------------
@@ -3041,7 +5104,8 @@ func _on_enemy_bullet_clear(pos: Vector2, radius: float) -> void:
 	radius = clampf(radius, 0.0, MAX_ENEMY_BULLET_CLEAR_RADIUS)
 	_clear_enemy_projectiles_near(pos, radius)
 	if is_lan_game and not multiplayer.is_server():
-		rpc_id(1, "_server_enemy_bullet_clear", pos, radius)
+		if _evt_dedupe_allow("bclear", 50) and _tx_evt("proc", 96, false):
+			rpc_id(1, "_server_enemy_bullet_clear", pos, radius)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -3099,7 +5163,7 @@ func _on_any_projectile_hit(bullet: Node, _hit_body: Node) -> void:
 		scene_path = "res://scenes/bullet/bullet_smoke_2.tscn"
 	else:
 		return
-	_pending_effects.append({
+	_queue_effect({
 		"s": scene_path,
 		"p": bullet.global_position,
 		"r": 0.0,
@@ -3115,7 +5179,7 @@ func _on_explosion_effect(position: Vector2, is_big: bool) -> void:
 	if not is_lan_game:
 		return
 	var scene_path: String = "res://script/explosion.tscn" if is_big else "res://script/small_explosion.tscn"
-	_pending_effects.append({
+	_queue_effect({
 		"s": scene_path,
 		"p": position,
 		"r": 0.0,
@@ -3135,6 +5199,13 @@ func _on_hit_sfx(sfx_key: String, _position: Vector2) -> void:
 
 
 func _broadcast_hit_sfx(sfx_key: String) -> void:
+	if not _tx_evt("sfx", 64):
+		return
+	if str(_last_hit_sfx_key) == sfx_key and Time.get_ticks_msec() - _last_hit_sfx_msec < 50:
+		return
+	_last_hit_sfx_key = sfx_key
+	_last_hit_sfx_msec = Time.get_ticks_msec()
+	snd_sfx_bytes += 64
 	if multiplayer.is_server():
 		rpc("_remote_hit_sfx", sfx_key)
 	else:
@@ -3186,8 +5257,16 @@ func _remote_sfx_allowed(sfx_key: String) -> bool:
 # ---------------- 池化视觉节点「每次激活」广播 ----------------
 
 # 节点建一次后靠 active_state 复用的道具特效（镰刀/火场/毒环/冰环）：child_entered_tree 只首次触发，
-# 故在激活点显式广播（走 _remote_visual_node，接收端 spawn_visual_effect 纯视觉）
-func _on_visual_activated(node: Node) -> void:
+# 故在激活点显式广播（走 _remote_visual_node，接收端 spawn_visual_effect 纯视觉）。
+# params 为通用视觉参数（需可序列化）；实现 network_apply_visual 的节点会用它重放参数化表现。
+
+# 纯本机视觉（弹壳等）：不广播、也不接收别人的
+func _is_local_only_visual(path: String) -> bool:
+	for suffix in LOCAL_ONLY_VISUAL_SUFFIXES:
+		if path.ends_with(suffix):
+			return true
+	return false
+func _on_visual_activated(node: Node, params: Dictionary = {}) -> void:
 	if not is_lan_game or node == null or not is_instance_valid(node):
 		return
 	if node.has_meta("remote_visual") or node.has_meta("net_visual_id") or node.has_meta("coop_action_flash"):
@@ -3196,6 +5275,8 @@ func _on_visual_activated(node: Node) -> void:
 	node.set_meta("_coop_visual_broadcast", true)
 	var scene_path: String = str(node.scene_file_path)
 	if scene_path == "":
+		return
+	if _is_local_only_visual(scene_path):
 		return
 	var par := node.get_parent()
 	if par == null:
@@ -3211,15 +5292,46 @@ func _on_visual_activated(node: Node) -> void:
 		rot = (node as Node2D).global_rotation
 		sc = (node as Node2D).scale
 	var method: String = "active_state" if node.has_method("active_state") else ""
+	if node.has_method("network_apply_visual"):
+		method = "network_apply_visual"
 	var effect_id: String = _assign_effect_broadcast_id(node)
+	var safe_params: Dictionary = _sanitize_visual_params(params)
 	# 外部驱动的持续视觉（如 murky_hand_scythe 回程归位）登记进持续状态通道，
 	# 否则远端克隆会按本机玩家本地驱动、表现错位。
 	if effect_id != "" and (node.has_method("network_get_visual_state") or node.has_method("network_get_beam_state")):
 		_follow_nodes[effect_id] = node
+	# 视觉节点通道同样计入出口预算（道具视觉洪泛不能绕过预算）
+	if not _vis_budget_allow(180):
+		_note_visual_dropped(1)
+		return
 	if multiplayer.is_server():
-		rpc("_remote_visual_node", scene_path, pos, rot, sc, grp, method, effect_id)
+		rpc("_remote_visual_node", scene_path, pos, rot, sc, grp, method, effect_id, false, safe_params)
 	else:
-		rpc_id(1, "_server_visual_node", scene_path, pos, rot, sc, grp, method, effect_id)
+		if _vis_budget_allow(140 + scene_path.length()):
+			_tx_evt("visual", 140 + scene_path.length())
+			rpc_id(1, "_server_visual_node", scene_path, pos, rot, sc, grp, method, effect_id, safe_params)
+
+
+## 视觉参数白名单：只接受可序列化、有限大小的值，避免恶意包/异常类型。
+func _sanitize_visual_params(p) -> Dictionary:
+	var out: Dictionary = {}
+	if not (p is Dictionary):
+		return out
+	for k in (p as Dictionary).keys():
+		if out.size() >= 8:
+			break
+		var key := str(k)
+		if key == "" or key.length() > 24:
+			continue
+		var v = (p as Dictionary)[k]
+		if v is Vector2 or v is Vector2i or v is Color or v is bool or v is int:
+			out[key] = v
+		elif v is float:
+			if is_finite(float(v)):
+				out[key] = v
+		elif v is String and str(v).length() <= 120:
+			out[key] = str(v)
+	return out
 
 
 # 通用视觉通道：为节点分配一次性 net_effect_id 并连 tree_exiting，真正释放时广播 despawn。
@@ -3249,7 +5361,8 @@ func _on_visual_node_tree_exiting(node: Node) -> void:
 	if multiplayer.is_server():
 		rpc("_despawn_visual_effect", effect_id)
 	else:
-		rpc_id(1, "_server_despawn_visual_effect", effect_id)
+		if _tx_evt("visual", 56):
+			rpc_id(1, "_server_despawn_visual_effect", effect_id)
 
 
 # 拾取物生成（pyroxenes 等）→ 广播纯视觉副本
@@ -3261,6 +5374,116 @@ func _on_enemy_spawned(enemy_body: Node, scene_path: String) -> void:
 	if not is_lan_game or not multiplayer.is_server():
 		return
 	register_enemy_spawn(enemy_body, scene_path)
+	_flush_pending_enemy_buffs(enemy_body)
+	_bind_frenzy_sync(enemy_body)
+	_bind_corruption_sync(enemy_body)
+
+func _bind_frenzy_sync(enemy_body: Node) -> void:
+	if enemy_body == null or not is_instance_valid(enemy_body) or not enemy_body.has_meta("net_id"):
+		return
+	var manager = enemy_body.get("enemy_buff_manager")
+	if manager == null:
+		return
+	var comp = manager.find_child("FrenzyDelayDeathComponent", true, false)
+	if comp == null:
+		return
+	var net_id: int = int(enemy_body.get_meta("net_id"))
+	var start_cb := Callable(self, "_on_host_frenzy_burn_started").bind(net_id)
+	var finish_cb := Callable(self, "_on_host_frenzy_burn_finished").bind(net_id)
+	if comp.has_signal("burn_started") and not comp.burn_started.is_connected(start_cb):
+		comp.burn_started.connect(start_cb)
+	if comp.has_signal("burn_finished") and not comp.burn_finished.is_connected(finish_cb):
+		comp.burn_finished.connect(finish_cb)
+
+func _bind_corruption_sync(enemy_body: Node) -> void:
+	if enemy_body == null or not is_instance_valid(enemy_body):
+		return
+	var manager = enemy_body.get("enemy_buff_manager")
+	if manager == null:
+		return
+	var comp = manager.find_child("CorruptionFieldComponent", true, false)
+	if comp == null or not comp.has_signal("field_spawned"):
+		return
+	var cb := Callable(self, "_on_host_corruption_field_spawned")
+	if not comp.field_spawned.is_connected(cb):
+		comp.field_spawned.connect(cb)
+
+func _on_host_corruption_field_spawned(position: Vector2, lifetime: float) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_corruption_field", position, lifetime)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_corruption_field(position: Vector2, lifetime: float) -> void:
+	if multiplayer.is_server():
+		return
+	var layer: Node = null
+	var player_root: Node = get_tree().get_first_node_in_group("PlayerRoot")
+	if player_root != null:
+		layer = player_root.get_parent()
+	if layer == null:
+		layer = get_tree().get_first_node_in_group("SELayer")
+	if layer == null:
+		return
+	var field: Node = null
+	var pooled: Node = PoolManager.get_pool("corruption_field")
+	if pooled != null and is_instance_valid(pooled) and pooled.is_inside_tree() and int(pooled.get("is_idle")) == 1:
+		field = pooled
+	if field == null:
+		var scene := load("res://scenes/debuff/corruption_field.tscn") as PackedScene
+		if scene == null:
+			return
+		field = scene.instantiate()
+		if field == null:
+			return
+		layer.add_child(field)
+	if not (field is Node2D):
+		return
+	field.set("visual_only", false)
+	field.set("player_only", true)
+	field.set("self_life", maxi(1, int(round(lifetime))))
+	(field as Node2D).global_position = position
+	if field.has_method("active_state"):
+		field.call("active_state")
+
+
+func _on_host_frenzy_burn_started(duration: float, net_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_frenzy_burn_started", net_id, duration)
+
+func _on_host_frenzy_burn_finished(net_id: int) -> void:
+	if not is_lan_game or not multiplayer.is_server():
+		return
+	rpc("_remote_frenzy_burn_finished", net_id)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_frenzy_burn_started(net_id: int, duration: float) -> void:
+	if multiplayer.is_server():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var manager = enemy.get("enemy_buff_manager")
+	if manager == null:
+		return
+	var comp = manager.find_child("FrenzyDelayDeathComponent", true, false)
+	if comp != null and comp.has_method("network_begin_burn"):
+		comp.call("network_begin_burn", duration)
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_frenzy_burn_finished(net_id: int) -> void:
+	if multiplayer.is_server():
+		return
+	var enemy = enemy_by_net_id.get(net_id)
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var manager = enemy.get("enemy_buff_manager")
+	if manager == null:
+		return
+	var comp = manager.find_child("FrenzyDelayDeathComponent", true, false)
+	if comp != null and comp.has_method("network_finish_burn"):
+		comp.call("network_finish_burn")
 
 
 func _on_summoned_spawned(summoned: Node, scene_path: String) -> void:
@@ -3346,7 +5569,8 @@ func _on_summoned_action(summoned: Node, action: String, sfx_key: String, fx_sce
 	if multiplayer.is_server():
 		rpc("_remote_summoned_action", net_id, action, sfx_key, fx_scene, fx_pos, fx_rot, action_dur)
 	else:
-		rpc_id(1, "_server_summoned_action", net_id, action, sfx_key, fx_scene, fx_pos, fx_rot, action_dur)
+		if _evt_dedupe_allow("sact|%d|%s" % [net_id, str(action)], 100) and _tx_evt("proc", 140):
+			rpc_id(1, "_server_summoned_action", net_id, action, sfx_key, fx_scene, fx_pos, fx_rot, action_dur)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -3392,9 +5616,11 @@ func _on_coin_spawned(coin: Node, value: int) -> void:
 		return
 	if coin == null or not is_instance_valid(coin) or value <= 0:
 		return
-	# 抛物线金币（Boss coin_box）：drop() 里 active_state() 早于 curve 构建 → 延后一帧读轨迹再广播
-	if coin.get_parent() is PathFollow2D:
-		_register_parabola_coin.call_deferred(coin)
+	# 代码弹道金币（coin_box / 索尼克）：drop() 先把弹道状态建好再 active_state()，
+	# 因此这里可以同步向节点要轨迹（world 折线 + 总时长），不再需要延后一帧读 curve。
+	var drop := coin.get_parent()
+	if drop != null and drop.has_method("get_trajectory"):
+		_register_parabola_coin(coin)
 		return
 	var net_id: int = next_coin_net_id
 	next_coin_net_id += 1
@@ -3403,7 +5629,7 @@ func _on_coin_spawned(coin: Node, value: int) -> void:
 	rpc("_spawn_coin_remote", net_id, coin.global_position, int(coin.coin), bool(coin.pick_up))
 
 
-# host：抛物线金币登记 + 广播世界坐标折线
+# host：代码弹道金币登记 + 广播世界坐标折线与总时长
 func _register_parabola_coin(coin: Node) -> void:
 	if not is_lan_game or not multiplayer.is_server():
 		return
@@ -3411,24 +5637,37 @@ func _register_parabola_coin(coin: Node) -> void:
 		return
 	if coin.has_meta("net_id"):
 		return
-	var pf := coin.get_parent()
-	var parabola := pf.get_parent() if pf != null else null
-	if parabola == null or not is_instance_valid(parabola):
+	var drop := coin.get_parent()
+	if drop == null or not is_instance_valid(drop):
 		return
 	var pts := PackedVector2Array()
-	var curve = parabola.get("curve")
-	if curve is Curve2D and (curve as Curve2D).point_count > 0:
-		pts = (curve as Curve2D).get_baked_points()
-		var origin: Vector2 = (parabola as Node2D).global_position if parabola is Node2D else Vector2.ZERO
-		for i in pts.size():
-			pts[i] = origin + pts[i]
-	else:
+	var dur: float = PARABOLA_DURATION
+	if drop.has_method("get_trajectory"):
+		var traj = drop.get_trajectory()
+		if traj is Dictionary:
+			var raw = traj.get("points", PackedVector2Array())
+			if raw is PackedVector2Array:
+				pts = raw
+			dur = float(traj.get("duration", PARABOLA_DURATION))
+	if pts.size() == 0:
 		pts = PackedVector2Array([(coin as Node2D).global_position if coin is Node2D else Vector2.ZERO])
+	if not is_finite(dur) or dur <= 0.0:
+		dur = PARABOLA_DURATION
 	var net_id: int = next_coin_net_id
 	next_coin_net_id += 1
 	coin.set_meta("net_id", net_id)
 	coin_by_net_id[net_id] = coin
-	rpc("_remote_parabola_coin", net_id, pts, int(coin.coin), bool(coin.pick_up))
+	rpc(
+		"_remote_parabola_coin",
+		net_id,
+		pts,
+		dur,
+		int(coin.coin),
+		bool(coin.pick_up),
+		bool(coin.get("ignore_auto_pick")),
+		bool(coin.get("ignore_coin_mult")),
+		bool(coin.get("personal_pickup"))
+	)
 
 
 func _on_player_downed(player: Node) -> void:
@@ -3439,6 +5678,8 @@ func _on_player_downed(player: Node) -> void:
 	var pid: int = multiplayer.get_unique_id()
 	down_peer_ids[pid] = true
 	_show_motion_down()
+	# 联机倒地等价于单机死亡：补一次 GameOver 音效（只本机播，避免多人叠音）
+	SoundManager.play_sfx_once("GameOver")
 	if multiplayer.is_server():
 		rpc("_remote_player_down_changed", pid, true)
 		_check_team_game_over()
@@ -3485,6 +5726,13 @@ func _show_motion_down() -> void:
 func _hide_motion_down() -> void:
 	if _motion != null and is_instance_valid(_motion):
 		_motion.call("hide_down")
+
+
+# 只在遮罩当前不可见时再显示：重连收尾/校正倒地态时避免重复触发慢动作（request_slow）。
+func _ensure_motion_down_visible() -> void:
+	if _motion != null and is_instance_valid(_motion) and bool(_motion.get("visible")):
+		return
+	_show_motion_down()
 
 
 # 结算（game over，胜/负）时清除本地倒地黑白遮罩；game_over_page 自身按胜负的 grayscale 不受影响
@@ -3671,6 +5919,7 @@ func _on_pyroxenes_gain(amount: int, node: Node = null) -> void:
 		for peer in multiplayer.get_peers():
 			rpc_id(peer, "_apply_shared_pyroxenes_remote", amount, key)
 	else:
+		_tx_evt("coin", 80, false)
 		rpc_id(1, "_server_shared_pyroxenes_gain", amount, key)
 
 
@@ -3826,30 +6075,68 @@ func request_local_player_change(path: String, position: Vector2) -> void:
 		_replace_player_for_peer(local_id, path, position)
 		rpc("_replace_player_remote", local_id, path, position)
 	else:
-		rpc_id(1, "_server_request_player_change", path, position)
+		_req_send("change", {"path": path, "pos": position})
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_request_player_change(path: String, position: Vector2) -> void:
+func _server_request_player_change(path: String, position: Vector2, token: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
 		return
+	var sender: int = multiplayer.get_remote_sender_id()
 	var resolved_path: String = _resolve_scene_path(path)
 	if resolved_path == "" or not _is_safe_remote_path(resolved_path, [SAFE_PLAYER_PREFIX, "res://mods/"], [".tscn"]):
 		push_warning("[etn_coop] reject unsafe player change scene: %s" % path)
+		rpc_id(sender, "_change_ack", token, false, "unsafe_scene")
 		return
 	path = resolved_path
 	if not (is_finite(position.x) and is_finite(position.y)):
+		rpc_id(sender, "_change_ack", token, false, "bad_position")
 		return
-	var sender: int = multiplayer.get_remote_sender_id()
+	if str(selected_player_scene_by_peer.get(sender, "")) == path:
+		rpc_id(sender, "_change_ack", token, true, "")
+		return
 	_replace_player_for_peer(sender, path, position)
 	rpc("_replace_player_remote", sender, path, position)
+	rpc_id(sender, "_change_ack", token, true, "")
+	Trail.mark("chg_host", "peer=%d path=%s" % [sender, path])
 
 
 @rpc("authority", "call_remote", "reliable")
 func _replace_player_remote(peer_id: int, path: String, position: Vector2) -> void:
 	_replace_player_for_peer(peer_id, path, position)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _change_ack(token: int, ok: bool, reason: String) -> void:
+	_req_ack(token, ok, reason)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _select_ready_ack(token: int) -> void:
+	_req_ack(token, true)
+
+
+# 换角色后重抓 PlayerData 基础值：base_max_hp / base_max_ammo / base_bullet_shoot_time /
+# base_bullet_damage 等都来自 player.stats，新角色实例化后必须重新采集，否则后续属性重算
+# 会把上一个角色的基础值写回新角色（表现：模型换了、数值还是上个角色）。
+func _rebase_player_data_after_switch(p: Node) -> void:
+	if p == null or not is_instance_valid(p):
+		return
+	if p.get("player_card") == null or p.get("stats") == null:
+		Trail.mark("player_switch_rebase_skip", "missing player_card/stats")
+		return
+	PlayerData.get_player()
+	PlayerData.get_player_base_ability()
+	PlayerData.emit_set_player()
+	PlayerData.update_player_ability()
+	var st = p.get("stats")
+	if st != null:
+		Trail.mark("player_switch_rebased", "hp=%d ammo=%d shoot=%d dmg=%d" % [
+			int(st.get("max_hp")), int(st.get("max_ammo")),
+			int(st.get("bullet_shoot_time")), int(st.get("bullet_damage")),
+		])
 
 
 func _replace_player_for_peer(peer_id: int, path: String, position: Vector2) -> void:
@@ -3872,11 +6159,15 @@ func _replace_player_for_peer(peer_id: int, path: String, position: Vector2) -> 
 		p.set_meta("peer_id", peer_id)
 		root.add_child(p)
 		if p is Node2D:
-			(p as Node2D).global_position = position
+			# 与玩家状态同步路径一致地夹回地图内，避免换人/重连用图外坐标瞬移
+			(p as Node2D).global_position = MapBounds.nearest_inside(position)
 		player_scene_by_peer[peer_id] = path
 		_ensure_local_proxy(p)
 		_attach_name_tag(p, peer_id)
 		PlayerData.player = p
+		# 换角色后必须重抓基础值：PlayerData.base_*（max_hp/max_ammo/bullet_shoot_time/
+		# bullet_damage…）仍停在上一个角色，后续任何属性重算都会把旧值写回新角色。
+		_rebase_player_data_after_switch(p)
 		# 换人后本机 PlayerRoot 可能刚被 test_room 重置清过，补生远端镜像
 		_schedule_respawn_remotes()
 	else:
@@ -3900,6 +6191,7 @@ func _replace_player_for_peer(peer_id: int, path: String, position: Vector2) -> 
 
 var item_visual_by_peer: Dictionary = {}   # owner_peer -> Array[Node]
 var item_ids_by_peer: Dictionary = {}      # owner_peer -> Array[String]（镜像重生后据此重建视觉）
+var item_states_by_peer: Dictionary = {}   # owner_peer -> 内部道具最近一次显示快照
 
 func _on_local_ability_upgrade_added(upgrade, _current_upgrade) -> void:
 	if not is_lan_game or upgrade == null:
@@ -3912,27 +6204,62 @@ func _on_local_ability_upgrade_added(upgrade, _current_upgrade) -> void:
 # 视觉清单在 CoopItemVisuals（本体无 upgrade→视觉 数据源，故枚举）。
 @rpc("any_peer", "call_remote", "reliable")
 func _remote_item_visual(owner_peer: int, item_id: String) -> void:
+	var visual := _ensure_item_visual(owner_peer, item_id)
+	if visual != null:
+		_apply_cached_item_state(owner_peer, item_id, visual)
+
+
+func _ensure_item_visual(owner_peer: int, item_id: String) -> Node:
 	if owner_peer == multiplayer.get_unique_id():
-		return
-	if not _is_safe_item_id(item_id):
-		return
+		return null
+	if not _is_safe_item_id(item_id) or (ItemVisuals.mount_for(item_id) == "" and not ItemVisuals.is_internal(item_id)):
+		return null
+	if not player_scene_by_peer.has(owner_peer) and not player_by_peer_id.has(owner_peer):
+		return null
+	# 登记早于镜像创建，避免入场/补生期间丢掉已收到的道具。
+	if not item_ids_by_peer.has(owner_peer):
+		item_ids_by_peer[owner_peer] = []
+	if not item_ids_by_peer[owner_peer].has(item_id):
+		item_ids_by_peer[owner_peer].append(item_id)
+	for existing in item_visual_by_peer.get(owner_peer, []):
+		if is_instance_valid(existing) and existing.get_meta("coop_item_id", "") == item_id:
+			return existing
 	var mirror = player_by_peer_id.get(owner_peer)
 	if mirror == null or not is_instance_valid(mirror):
-		return
+		return null
 	var visual: Node = ItemVisuals.build_icon(get_tree(), mirror, item_id)
 	if visual == null:
 		visual = ItemVisuals.build_internal_visual(mirror, item_id)
 	if visual == null:
 		print("[etn_coop] item-visual peer=%d id=%s none" % [owner_peer, item_id])
-		return
+		return null
 	print("[etn_coop] item-visual peer=%d id=%s node=%s" % [owner_peer, item_id, visual.name])
-	if not item_ids_by_peer.has(owner_peer):
-		item_ids_by_peer[owner_peer] = []
-	if not item_ids_by_peer[owner_peer].has(item_id):
-		item_ids_by_peer[owner_peer].append(item_id)
+	visual.set_meta("coop_item_id", item_id)
 	if not item_visual_by_peer.has(owner_peer):
 		item_visual_by_peer[owner_peer] = []
 	item_visual_by_peer[owner_peer].append(visual)
+	return visual
+
+
+func _apply_cached_item_state(peer_id: int, item_id: String, visual: Node) -> void:
+	var state: Dictionary = item_states_by_peer.get(peer_id, {}).get(item_id, {})
+	var driver := visual.get_node_or_null("CoopVisualDriver")
+	if driver != null and not state.is_empty():
+		driver.apply_state(state)
+
+
+func _apply_item_states(peer_id: int, states: Dictionary) -> void:
+	if peer_id == multiplayer.get_unique_id():
+		return
+	# 空字典 = 发送端「本帧无变化」，沿用已有缓存（不能当成"道具全丢"清空）
+	if states.is_empty():
+		return
+	item_states_by_peer[peer_id] = ItemState.sanitize(states)
+	# 持续快照也能补建错过获取消息的动态道具；丢包由下次快照恢复。
+	for id in item_states_by_peer[peer_id]:
+		var visual := _ensure_item_visual(peer_id, id)
+		if visual != null:
+			_apply_cached_item_state(peer_id, id, visual)
 
 
 func _clear_item_visuals() -> void:
@@ -3953,6 +6280,7 @@ func _clear_peer_item_visuals(peer_id: int) -> void:
 	if mirror != null and is_instance_valid(mirror):
 		mirror.remove_meta("coop_last_follow_icon")
 	item_ids_by_peer.erase(peer_id)
+	item_states_by_peer.erase(peer_id)
 	var arr = item_visual_by_peer.get(peer_id)
 	if arr == null:
 		return
@@ -3981,11 +6309,9 @@ func _rebuild_peer_item_visuals(peer_id: int) -> void:
 	if mirror.has_meta("coop_last_follow_icon"):
 		mirror.remove_meta("coop_last_follow_icon")
 	for id in ids:
-		var visual: Node = ItemVisuals.build_icon(get_tree(), mirror, str(id))
-		if visual == null:
-			visual = ItemVisuals.build_internal_visual(mirror, str(id))
+		var visual := _ensure_item_visual(peer_id, str(id))
 		if visual != null:
-			item_visual_by_peer[peer_id].append(visual)
+			_apply_cached_item_state(peer_id, str(id), visual)
 
 
 # 重置/换角色后重建所有远端 peer 的道具视觉：不依赖镜像是否被 reset_clear_unit 释放，
@@ -4047,7 +6373,8 @@ func _on_local_test_room_reset() -> void:
 	if multiplayer.is_server():
 		_respawn_remote_players()
 	else:
-		rpc_id(1, "_client_scene_ready")
+		_local_scene_ready_path = current_scene_path
+	rpc_id(1, "_client_scene_ready")
 	_despawn_owned_summons_local()
 	# 不再无差别清 item_visual_by_peer（那是别的 peer 的视觉）；按记录 id 重建以保留他人道具
 	_rebuild_all_remote_item_visuals.call_deferred()
@@ -4105,7 +6432,15 @@ func _on_visual_root_child_entered(child: Node) -> void:
 	if not is_lan_game:
 		return
 	# 延迟一帧：等 ProjectileSpawner 的 _on_projectile_spawned 打完 _coop_ps_broadcast 标记再判定
-	_maybe_broadcast_visual_node.call_deferred(child)
+	_maybe_broadcast_visual_id.call_deferred(child.get_instance_id(), _session_generation)
+
+
+func _maybe_broadcast_visual_id(instance_id: int, generation: int) -> void:
+	if generation != _session_generation:
+		return
+	var child := instance_from_id(instance_id) as Node
+	if child != null and is_instance_valid(child) and child.is_inside_tree():
+		_maybe_broadcast_visual_node(child)
 
 func _layer_group_of(par: Node) -> String:
 	for grp in ["SELayer", "ForegroundLayer", "BulletRoot", "EquipLayer", "FloorLayer", "PlayerRoot", "CoinRoot"]:
@@ -4123,8 +6458,14 @@ func _maybe_broadcast_visual_node(child: Node) -> void:
 	# 召唤物开火闪光由 _on_summoned_action 统一广播，跳过 SELayer 通用广播避免重复
 	if child.has_meta("coop_action_flash"):
 		return
+	# 参数化视觉（network_apply_visual）必须显式带参数广播；child_entered_tree 的无参通道会漏参数
+	if child.has_method("network_apply_visual"):
+		return
 	var scene_path: String = str(child.scene_file_path)
 	if scene_path == "":
+		return
+	# 弹壳等纯本机表现：不做广播（否则接收端因带参 active_state 无法激活，白白浪费带宽）
+	if _is_local_only_visual(scene_path):
 		return
 	# UI 飘字（伤害数字 / "RELOAD!" / 道具提示）内容动态、各端各自本地生成，不广播；
 	# 若广播，接收端克隆不会调 start(text)，会显示场景占位文本 "123456789" 且不消失。
@@ -4158,10 +6499,15 @@ func _maybe_broadcast_visual_node(child: Node) -> void:
 		sc = (child as Node2D).scale
 	var method: String = "active_state" if child.has_method("active_state") else ""
 	var effect_id: String = _assign_effect_broadcast_id(child)
+	if not _vis_budget_allow(180):
+		_note_visual_dropped(1)
+		return
 	if multiplayer.is_server():
-		rpc("_remote_visual_node", scene_path, pos, rot, sc, grp, method, effect_id)
+		rpc("_remote_visual_node", scene_path, pos, rot, sc, grp, method, effect_id, false, {})
 	else:
-		rpc_id(1, "_server_visual_node", scene_path, pos, rot, sc, grp, method, effect_id)
+		if _vis_budget_allow(120 + scene_path.length()):
+			_tx_evt("visual", 120 + scene_path.length())
+			rpc_id(1, "_server_visual_node", scene_path, pos, rot, sc, grp, method, effect_id, {})
 
 
 # 把非 Summoned 的持久身体接入现有召唤同步（仅视觉镜像 + 变换同步）
@@ -4178,7 +6524,7 @@ func _register_persistent_body(child: Node, scene_path: String) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_visual_node(scene_path: String, pos: Vector2, rot: float, sc: Vector2, grp: String, method: String, effect_id: String = "") -> void:
+func _server_visual_node(scene_path: String, pos: Vector2, rot: float, sc: Vector2, grp: String, method: String, effect_id: String = "", params: Dictionary = {}) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -4191,23 +6537,26 @@ func _server_visual_node(scene_path: String, pos: Vector2, rot: float, sc: Vecto
 		return
 	var g: String = grp if SAFE_VISUAL_GROUPS.has(grp) else "SELayer"
 	var m: String = method if SAFE_VISUAL_METHODS.has(method) else "active_state"
+	var safe_params: Dictionary = _sanitize_visual_params(params)
 	# 客机来源：no_hole=true，禁止开"伤害洞"；转发给其余端同样带 no_hole
-	_remote_visual_node(scene_path, pos, rot, sc, g, m, effect_id, true)
+	_remote_visual_node(scene_path, pos, rot, sc, g, m, effect_id, true, safe_params)
 	for peer in multiplayer.get_peers():
 		if peer != sender:
-			rpc_id(peer, "_remote_visual_node", scene_path, pos, rot, sc, g, m, effect_id, true)
+			rpc_id(peer, "_remote_visual_node", scene_path, pos, rot, sc, g, m, effect_id, true, safe_params)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _remote_visual_node(scene_path: String, pos: Vector2, rot: float, sc: Vector2, grp: String, method: String, effect_id: String = "", no_hole: bool = false) -> void:
+func _remote_visual_node(scene_path: String, pos: Vector2, rot: float, sc: Vector2, grp: String, method: String, effect_id: String = "", no_hole: bool = false, params: Dictionary = {}) -> void:
 	if scene_path == "":
 		return
-	_visual.spawn_visual_effect(get_tree(), scene_path, pos, rot, sc, grp, method, {}, effect_id, not no_hole)
+	_visual.spawn_visual_effect(get_tree(), scene_path, pos, rot, sc, grp, method, params, effect_id, not no_hole)
 
 
 # ---------------- 玩家同步 ----------------
 
 func _reset_player_sync() -> void:
+	_midrun_scene_sent.clear()
+	Trail.mark("reset_sync", "players=%d items=%d summons=%d" % [player_by_peer_id.size(), item_visual_by_peer.size(), summoned_by_net_id.size()])
 	battle_active = false
 	_state_timer = 0.0
 	_credited_pyroxenes.clear()
@@ -4224,6 +6573,7 @@ func _reset_player_sync() -> void:
 	_pending_visual.clear()
 	_pending_effects.clear()
 	_follow_nodes.clear()
+	_effect_anchors.clear()
 	_follow_timer = 0.0
 	_remote_fx_last_ms.clear()
 	_remote_flash_last_ms.clear()
@@ -4244,6 +6594,7 @@ func _reset_player_sync() -> void:
 	next_summoned_net_id = 1
 	_clear_item_visuals()
 	item_ids_by_peer.clear()
+	item_states_by_peer.clear()
 	_reset_ako_state()
 	_hide_motion_down()
 	_visual_roots_hooked.clear()
@@ -4293,6 +6644,9 @@ func _reset_run_state() -> void:
 	round_upgrade_ready_peers.clear()
 	_round_upgrade_hold = false
 	round_wait_hide.emit()
+	_round_upgrade_cover_ready = false
+	coin_multiplier_by_peer.clear()
+	_last_sent_coin_multiplier = -1.0
 	_set_select_pause(false)
 	_respawn_token += 1
 	_diag_pending.clear()
@@ -4300,14 +6654,117 @@ func _reset_run_state() -> void:
 	_delivery_samples.clear()
 	_diag_elapsed = 0.0
 	_rate_window_msec = 0
-	_returning_to_menu_due_to_close = false
+	# 注意：_returning_to_menu_due_to_close 不在这里复位。close_connection 会调用本函数，
+	# 而在退房协程内部 close 之后仍要继续「提示 → 过场 → 回主菜单」；标志被清掉会导致
+	# 重复触发退房/重复转场。该标志只由 _begin_session_epoch（新会话）清除。
 	_last_heartbeat_send_msec = 0
 	_last_host_packet_msec = 0
+	_host_miss_count = 0
+	_host_miss_check_msec = 0
 	_hello_sent_msec = 0
 	_hello_acked = false
 	_relay_connect_in_flight = false
 	net_extrap_events = 0
 	net_hard_snaps = 0
+	net_snap_96_160 = 0
+	net_snap_160_320 = 0
+	net_snap_gt320 = 0
+	net_visual_dropped = 0
+	net_item_state_skipped = 0
+	_visual_drop_announced = false
+	_diag_log_timer = 0.0
+	_worst_frame_ms = 0.0
+	_diag_prev_vis = 0
+	_diag_prev_mb = 0
+	_last_peak_win = 0
+	send_state_bytes = 0
+	send_items_bytes = 0
+	send_fwd_bytes = 0
+	bdrop = 0
+	_items_send_msec = 0
+	_last_items_sig = 0
+	_aux_bucket_bytes = 0.0
+	_aux_bucket_msec = 0
+	send_snap_bytes = 0
+	send_vis_bytes = 0
+	send_follow_bytes = 0
+	send_evt_bytes = 0
+	_diag_prev_state_b = 0
+	_diag_prev_snap_b = 0
+	_diag_prev_vis_b = 0
+	_diag_prev_follow_b = 0
+	_diag_prev_evt_b = 0
+	_pending_chip_round_state = {}
+	_pending_chip_counts = []
+	_chip_retry_left = 0
+	_abr_scale = 1.0
+	_abr_rtt_baseline = 0.0
+	_abr_bad_since_msec = 0
+	_abr_good_since_msec = 0
+	_abr_last_eval_msec = 0
+	_abr_shed_level = 0
+	_abr_shed_until_msec = 0
+	_vis_bucket_bytes = 0.0
+	_vis_bucket_msec = 0
+	_abr_downshifts = 0
+	_relay_budget_bound = false
+	_congested_peers.clear()
+	_last_items_sig = 0
+	vis_tx = 0
+	vis_rx = 0
+	vis_skip_throttle = 0
+	vempty = 0
+	vn_reject = 0
+	vflash = 0
+	rpush = 0
+	rrx = 0
+	rsp = 0
+	_enemy_fast_mode = false
+	_enemy_rate_timer = 0.0
+	_enemy_rate_prev_bytes = 0
+	_roster_resend_timer = 0.0
+	_flash_idle_state.clear()
+	_death_fx_played.clear()
+	_pending_hits.clear()
+	_hit_flush_msec = 0
+	_summoned_state_msec.clear()
+	_buff_dedupe_msec.clear()
+	_evt_bucket_bytes = 0.0
+	_evt_bucket_msec = 0
+	_abr_flood_streak = 0
+	_abr_tx_prev_msec = 0
+	_gun_shoot_msec = 0
+	_last_hit_sfx_msec = 0
+	hitch_n = 0
+	rejoin_ms = 0
+	_pending_buffs.clear()
+	_pending_drone.clear()
+	_tx_cat_bytes.clear()
+	_tx_cat_prev.clear()
+	_tx_cat_bucket.clear()
+	_tx_evt_rate_kb = 0.0
+	_tx_cat_prev.clear()
+	_buff_sent_msec.clear()
+	_relay_buff_sig.clear()
+	tx_cats_text = ""
+	buff_tx_bytes = 0
+	buff_skip = 0
+	buff_ovf = 0
+	buff_reset = 0
+	_buff_flood_streak = 0
+	_follow_pressure_until = 0
+	_gap_streak = 0
+	tx_top_cat = ""
+	cli_flood_n = 0
+	_cli_flood_until = 0
+	_cli_flood_streak = 0
+	_cli_tx_prev_msec = 0
+	_join_warning_acked = false
+	_join_warning_open = false
+	_vis_dump_seen.clear()
+	_missing_iframe_warned.clear()
+	_diag_prev_tx_bytes = 0
+	_diag_prev_rx_bytes = 0
 	_enemy_snap_tick = 0
 	_enemy_snap_next_tick.clear()
 	net_remote_frames = 0
@@ -4334,7 +6791,11 @@ func _reset_run_state() -> void:
 
 # 返回标题后延迟关闭连接（先让 return_to_menu/断线包发出，再释放 ENet/端口）
 func _close_transport_soon() -> void:
+	var generation: int = _session_generation
+	var source_peer = multiplayer.multiplayer_peer
 	await get_tree().create_timer(0.3).timeout
+	if generation != _session_generation or multiplayer.multiplayer_peer != source_peer:
+		return
 	if transport != null or is_lan_game or is_relay:
 		close_connection(true)
 
@@ -4342,10 +6803,24 @@ func _close_transport_soon() -> void:
 func _on_first_round_add() -> void:
 	if not is_lan_game:
 		return
+	Trail.mark("first_round", "scene=%s paused=%s phase=%d" % [current_scene_path, str(get_tree().paused), _flow_phase])
+	_flush_pending_chip()
+	# 选人/难度页会全局暂停世界；若暂停残留，玩家看到的是"黑屏卡死"（与崩溃混淆）。
+	# 只在「本机确实处于联机选人流程」时解除，避免误解除关卡自身的暂停。
+	if get_tree().paused and (_select_flow_active or _flow_phase in [FlowPhase.SELECT, FlowPhase.ALL_READY]):
+		Trail.mark("unpause", "first_round")
+		_set_select_pause(false)
 	battle_active = true
 	first_round_emitted = true
+	_chip_bind_retries = 0
+	_bind_chip_sync.call_deferred()
+	_broadcast_chip_round_state.call_deferred()
 	if multiplayer.is_server():
-		player_scene_by_peer[multiplayer.get_unique_id()] = local_player_scene_path
+		var roster_scene: String = _roster_scene_of_local()
+		if roster_scene != "":
+			player_scene_by_peer[multiplayer.get_unique_id()] = roster_scene
+		else:
+			Trail.mark("roster_empty", "host battle start without scene path")
 		rpc("_client_sync_roster", player_scene_by_peer)
 		print("[etn_coop] host battle start, roster=%s" % str(player_scene_by_peer))
 		_ensure_team_stat(multiplayer.get_unique_id())
@@ -4359,21 +6834,6 @@ func _on_first_round_add() -> void:
 	_report_local_name()
 	_schedule_respawn_remotes()
 	_refresh_medkit_mods.call_deferred()
-	# 支援 EX 费用归一化：本体 get_card 的 has_card 分支可能不置 ex_cost（依赖 now_lv>0），
-	# 会让 ex_cost 停在 0 → EX 开局即用且可无限连放。此处延迟到 game_add_support 之后再兜底。
-	_normalize_support_cost.call_deferred()
-
-
-# 修正本机支援 EX 费用：优先按本体语义 get_card(game_support) 同步，再兜底直接写 ex_cost。
-# 仅在 LAN 下由 _on_first_round_add 调用；单机走本体菜单 get_card 路径，不属于本 mod 职责。
-func _normalize_support_cost() -> void:
-	var card = SupportData.game_support
-	if card == null or str(card.support_id) == "null":
-		return
-	SupportData.get_card(card)
-	if SupportData.ex_cost <= 0:
-		SupportData.ex_cost = int(card.ex_cost)
-	SupportData.now_cost = 0
 
 
 # 场景进入后延迟补生远端镜像：本体 test_room.reset_data → reset_clear_unit 会 queue_free
@@ -4434,7 +6894,11 @@ func _place_and_refresh_local_player() -> void:
 
 
 func _ensure_local_proxy(player: Node) -> void:
-	if player == null or player.has_node("CoopPlayerProxy"):
+	if player == null:
+		return
+	# 记录"本机玩家节点当前"的时刻：轮询只有在节点比选择更新时才允许改记录
+	_local_player_spawn_msec = Time.get_ticks_msec()
+	if player.has_node("CoopPlayerProxy"):
 		return
 	# 本地 proxy 仅缓存/meta（setup 本地分支提前返回），不注册进 player_by_peer_id，
 	# 避免 _reset_player_sync 误释放本地玩家。
@@ -4442,6 +6906,25 @@ func _ensure_local_proxy(player: Node) -> void:
 	proxy.name = "CoopPlayerProxy"
 	player.add_child(proxy)
 	proxy.setup(multiplayer.get_unique_id(), true)
+
+
+# LAN 重连必换 peer id：本地玩家的 peer_id meta / 本地 proxy 必须跟着改，
+# 否则 get_local_player() 只能回落 "Player" 组，且 _gate_player_buff_apply/remove 会把
+# 打在本机身上的光环 buff 误判成「他人镜像」转发到旧 id 而丢失。
+func _refresh_local_peer_identity() -> void:
+	if not _has_peer():
+		return
+	var p := get_local_player()
+	if p == null or not is_instance_valid(p):
+		return
+	var pid: int = multiplayer.get_unique_id()
+	if p.has_meta("peer_id") and int(p.get_meta("peer_id")) == pid:
+		return
+	p.set_meta("peer_id", pid)
+	p.set_meta("is_local_player", true)
+	var proxy = p.get_node_or_null("CoopPlayerProxy")
+	if proxy != null and proxy.get("peer_id") != null:
+		proxy.set("peer_id", pid)
 
 
 func _spawn_position_for_peer(peer_id: int) -> Vector2:
@@ -4489,21 +6972,75 @@ func _find_node_named(root: Node, wanted: String) -> Node:
 	return null
 
 
+# 清掉所有远端镜像（单机→开房、重复开房时用）：节点 + 所有按 peer 的字典。
+func _clear_all_remote_players() -> void:
+	var tree := get_tree()
+	if tree == null:
+		return
+	var root := tree.get_first_node_in_group("PlayerRoot")
+	if root != null:
+		for c in root.get_children():
+			if str(c.name).begins_with("CoopRemote_"):
+				c.queue_free()
+	for p in tree.get_nodes_in_group("RemotePlayer"):
+		if p != null and is_instance_valid(p):
+			p.queue_free()
+	player_by_peer_id.clear()
+	player_proxy_by_peer_id.clear()
+	player_scene_by_peer.clear()
+	player_name_by_peer.clear()
+
+
 func spawn_remote_player(peer_id: int, scene_path: String) -> void:
-	if peer_id == multiplayer.get_unique_id():
+	if peer_id == _uid_safe():
 		return
 	if player_by_peer_id.has(peer_id) and is_instance_valid(player_by_peer_id[peer_id]):
-		return
+		var existing = player_by_peer_id[peer_id]
+		# 角色切换：同一 peer 换了场景 → 释放旧镜像并重建，否则会一直显示旧角色（或切换后消失）
+		if scene_path == "" or str(existing.scene_file_path) == scene_path:
+			return
+		# 立即摘除，不能只 queue_free：释放是帧末的，下面的 meta 扫描会再次抓到"将死"的旧镜像
+		# 并"复用"它 → 新角色不生成、旧节点随后释放 → 客机看不到（表现为概率性失败）。
+		existing.remove_from_group("RemotePlayer")
+		existing.set_meta("peer_id", -1)
+		var old_parent: Node = existing.get_parent()
+		if old_parent != null:
+			old_parent.remove_child(existing)
+		existing.queue_free()
+		player_by_peer_id.erase(peer_id)
+		player_proxy_by_peer_id.erase(peer_id)
+		Trail.mark("remote_player_respawn", "peer=%d -> %s" % [peer_id, scene_path])
+		rsp += 1
 	if scene_path == "":
 		return
 	var root := get_tree().get_first_node_in_group("PlayerRoot")
 	if root == null:
 		return
+	# 二次守卫：字典可能刚被 _reset_player_sync 清过，但节点还在 → 复用而不是再造一个。
+	# 按 peer meta 扫描（不依赖 CoopRemote_<id> 名字：Godot 撞名会改名，导致守卫漏判）。
+	for child in root.get_children():
+		if not is_instance_valid(child):
+			continue
+		if int(child.get_meta("peer_id", -1)) != peer_id:
+			continue
+		if not child.is_in_group("RemotePlayer"):
+			continue
+		player_by_peer_id[peer_id] = child
+		push_warning("[etn_coop] duplicate spawn blocked peer=%d (reuse by meta)" % peer_id)
+		return
 	var scene := load(scene_path) as PackedScene
 	if scene == null:
 		push_warning("[etn_coop] 无法加载玩家场景：%s" % scene_path)
-		return
+		Trail.mark("remote_player_fail", "peer=%d scene=%s" % [peer_id, scene_path])
+		# 客机缺该角色资源时不要让玩家直接"消失"：回退默认模型，至少能看见位置
+		if scene_path != DEFAULT_PLAYER_SCENE:
+			scene = load(DEFAULT_PLAYER_SCENE) as PackedScene
+		if scene == null:
+			return
 	var p: Node = scene.instantiate()
+	_mark_mirror_pending(p)
+	# 同一角色的多份镜像/本机角色会共享贴图材质 → 受击闪白会串到别人身上；镜像单独复制材质。
+	_isolate_mirror_materials(p)
 	p.name = "CoopRemote_%d" % peer_id
 	p.set_meta("peer_id", peer_id)
 	# 必须先移出 "Player" 组再入树：镜像场景根默认带 groups=["Player"]，若先 add_child，
@@ -4524,6 +7061,7 @@ func spawn_remote_player(peer_id: int, scene_path: String) -> void:
 	_attach_player_proxy(p, peer_id)
 	_attach_name_tag(p, peer_id)
 	_rebuild_peer_item_visuals(peer_id)
+	Trail.mark("spawn_remote", "peer=%d scene=%s gen=%d" % [peer_id, scene_path, _session_generation])
 	print("[etn_coop] spawned remote player peer=%d scene=%s" % [peer_id, scene_path])
 
 
@@ -4543,11 +7081,894 @@ func _get_player_proxy(peer_id: int) -> Node:
 	return null
 
 
+# ---------------- 中继追赶 / 诊断 ----------------
+
+# 当前还有多少帧没被消费（仅中继有意义）。LAN 走 ENet 不可靠通道，无需此机制。
+func _relay_backlog() -> int:
+	if not is_relay or transport == null or transport.peer == null:
+		return 0
+	if not transport.peer.has_method("backlog_count"):
+		return 0
+	return int(transport.peer.call("backlog_count"))
+
+
+func _relay_backlog_peak() -> int:
+	# 峰值由 diag 每窗口「取走」（take_backlog_peak）后会清零，F4 显示最近一个窗口的峰值。
+	return _last_peak_win
+
+
+# 中继落后时是否丢弃纯表现包。判据只能用 backlog：分帧后剩余帧在之后才被读出，
+# 「按包年龄丢弃」在突发场景下永远不触发。
+func _visual_backlog_drop() -> bool:
+	if VISUAL_BACKLOG_DROP <= 0:
+		return false
+	return _relay_backlog() >= VISUAL_BACKLOG_DROP
+
+
+# ---------------- 出口预算 / ABR ----------------
+
+# 服务端声明的出口预算（KiB/s）；LAN 返回 INF（不限制）。
+func _link_egress_kib() -> float:
+	if not is_relay:
+		return INF
+	if transport != null and transport.peer != null and transport.peer.get("link_egress_kib") != null:
+		var v: float = float(transport.peer.get("link_egress_kib"))
+		if v > 0.0:
+			return v
+	return DEFAULT_EGRESS_KIB
+
+
+# 本机发送预算：主机按扇出分摊，客机只发给 host（扇出=1）。
+func _tx_budget_kib() -> float:
+	if not is_relay:
+		return INF
+	var peers_n: int = multiplayer.get_peers().size() if _has_peer() else 0
+	var total_players: int = maxi(2, peers_n + 1)
+	# 留 20% 余量给协议开销/重传/控制帧：按 100% 链路切预算必被背压反噬
+	var usable: float = _link_egress_kib() * BUDGET_HEADROOM
+	if not _is_server_safe():
+		# 客机只拿自己那一份（旧实现误用 host 公式，单机可发到 250 KB/s）
+		return clampf(usable * 0.14, CLIENT_BUDGET_MIN_KIB, CLIENT_BUDGET_MAX_KIB) * _abr_scale
+	var fanout: int = maxi(1, total_players - 1)
+	var client_allow: float = BUDGET_PER_CLIENT_KIB * float(total_players - 1)
+	var host_budget: float = (usable - client_allow) / float(fanout)
+	return clampf(host_budget, HOST_BUDGET_MIN_KIB, HOST_BUDGET_MAX_KIB) * _abr_scale
+
+
+# 视觉通道字节令牌桶：rate = 预算 × VIS_SHARE，桶容量 = 1 秒的量。
+func _vis_budget_allow(cost: int) -> bool:
+	if not is_relay:
+		return true
+	var rate_bytes: float = _tx_budget_kib() * 1024.0 * ABR_LOW_VIS_SHARE
+	if rate_bytes <= 1.0:
+		return false
+	var now: int = Time.get_ticks_msec()
+	if _vis_bucket_msec == 0:
+		_vis_bucket_msec = now
+		_vis_bucket_bytes = rate_bytes
+	var dt: float = float(now - _vis_bucket_msec) / 1000.0
+	_vis_bucket_msec = now
+	_vis_bucket_bytes = minf(rate_bytes, _vis_bucket_bytes + dt * rate_bytes)
+	if _vis_bucket_bytes >= float(cost):
+		_vis_bucket_bytes -= float(cost)
+		return true
+	return false
+
+
+# 非视觉通道（玩家状态 / host 扇出）的出口预算：与视觉共享总预算的另一半。
+# 超预算时允许跳帧——这些 RPC 本来就是 unreliable_ordered，跳一帧由插值兜住。
+var _aux_bucket_bytes: float = 0.0
+var _aux_bucket_msec: int = 0
+var bdrop: int = 0
+
+# ---------------- 事件通道预算（命中/特效/召唤/硬币/场上效果共用） ----------------
+# 与状态通道分开：状态丢了会卡操作，事件丢了只是少一个特效/音效。
+const EVT_BUDGET_SHARE: float = 0.25
+var _evt_bucket_bytes: float = 0.0
+var _evt_bucket_msec: int = 0
+var evt_drop: int = 0
+var snd_sfx_bytes: int = 0
+var snd_summ_bytes: int = 0
+var snd_coin_bytes: int = 0
+var snd_char_bytes: int = 0
+var _summoned_state_msec: Dictionary = {}
+var _last_hit_sfx_key: String = ""
+var _last_hit_sfx_msec: int = 0
+var _buff_dedupe_msec: Dictionary = {}
+var _pending_buffs: Dictionary = {}
+var _buff_flush_msec: int = 0
+var _char_event_last_msec: Dictionary = {}
+var _gun_shoot_msec: int = 0
+
+
+func _evt_budget_allow(bytes: int, category: String = "") -> bool:
+	if not is_relay:
+		return true
+	var rate: float = _tx_budget_kib() * 1024.0 * EVT_BUDGET_SHARE
+	if rate <= 1.0:
+		evt_drop += 1
+		return false
+	var now: int = Time.get_ticks_msec()
+	if _evt_bucket_msec == 0:
+		_evt_bucket_msec = now
+		_evt_bucket_bytes = rate
+	var dt: float = float(now - _evt_bucket_msec) / 1000.0
+	_evt_bucket_msec = now
+	_evt_bucket_bytes = minf(rate, _evt_bucket_bytes + dt * rate)
+	if _evt_bucket_bytes >= float(bytes):
+		_evt_bucket_bytes -= float(bytes)
+		return true
+	evt_drop += 1
+	_evt_dropped_by_cat[category] = int(_evt_dropped_by_cat.get(category, 0)) + 1
+	return false
+
+
+var _evt_dropped_by_cat: Dictionary = {}
+
+
+# ---------------- 客机上行事件分类计量 + 分类配额 ----------------
+# 每个客机→主机的事件 RPC 都要先过 _tx_evt(category, bytes)：
+# 既用于 diag 的按类别拆分，也用于按类别限流（避免 buff/特效把命中挤掉）。
+const EVT_CAT_SHARE := {
+	"buff": 0.30, "part": 0.15, "visual": 0.20, "char": 0.10,
+	"coin": 0.10, "sfx": 0.05, "proc": 0.10, "follow": 0.10,
+}
+var _tx_cat_bytes: Dictionary = {}
+var _follow_pressure_until: int = 0
+var _tx_cat_prev: Dictionary = {}
+var _tx_cat_bucket: Dictionary = {}
+var _tx_evt_rate_kb: float = 0.0
+var tx_top_cat: String = ""
+var _gap_streak: int = 0
+var buff_skip: int = 0
+var buff_ovf: int = 0
+var buff_reset: int = 0
+var _buff_flood_streak: int = 0
+var buff_tx_bytes: int = 0
+var cli_flood_n: int = 0
+var _cli_flood_until: int = 0
+var _cli_flood_streak: int = 0
+var _cli_tx_prev_bytes: int = 0
+var _cli_tx_prev_msec: int = 0
+
+
+var _relay_buff_sig: Dictionary = {}
+var _buff_sent_msec: Dictionary = {}
+var tx_cats_text: String = ""
+
+
+# 玩家/召唤物 buff 中继去重：首次生效、叠层变化、移除必发；同值重复只做 1s 心跳
+func _relay_buff_allow(key: String, apply: bool, value: Array) -> bool:
+	var now: int = Time.get_ticks_msec()
+	var sig: String = str(value)
+	var st = _relay_buff_sig.get(key)
+	if apply:
+		# 叠层型 buff 每次施加都要送达：这里只记录状态（供 remove 判断是否真的在身）
+		_relay_buff_sig[key] = {"on": true, "sig": sig, "msec": now}
+		return true
+	if st == null or not bool(st.get("on", false)):
+		return false
+	_relay_buff_sig.erase(key)
+	return true
+
+
+func _evt_dedupe_allow(key: String, msec: int) -> bool:
+	var now: int = Time.get_ticks_msec()
+	if now - int(_buff_dedupe_msec.get(key, 0)) < msec:
+		return false
+	_buff_dedupe_msec[key] = now
+	if _buff_dedupe_msec.size() > 512:
+		for k in _buff_dedupe_msec.keys():
+			if now - int(_buff_dedupe_msec[k]) > 10000:
+				_buff_dedupe_msec.erase(k)
+	return true
+
+
+# ---------------- 可靠请求（选人 / 就绪 / 换角色） ----------------
+# 单次 RPC 会因未握手/通道拥塞而静默丢失，这里统一成「pending + 重发 + ack」。
+var _midrun_scene_sent: Dictionary = {}
+var _local_scene_ready_path: String = ""
+var _battle_scene_loading: String = ""
+var _req_pending: Dictionary = {}
+var _req_seq: int = 0
+var _req_timeout_n: int = 0
+var _urgent_until: int = 0
+
+
+func _req_send(kind: String, payload: Dictionary, timeout_ms: int = 8000) -> void:
+	_req_seq += 1
+	_req_pending[kind] = {
+		"payload": payload,
+		"token": _req_seq,
+		"tries": 0,
+		"next_ms": 0,
+		"deadline": Time.get_ticks_msec() + timeout_ms,
+	}
+	_urgent_until = Time.get_ticks_msec() + 1500
+	_req_tick()
+
+
+func _req_tick() -> void:
+	if _req_pending.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	for kind in _req_pending.keys():
+		var r: Dictionary = _req_pending[kind]
+		if now >= int(r.get("deadline", 0)):
+			_req_pending.erase(kind)
+			_req_timeout_n += 1
+			Trail.mark("req_timeout", "kind=%s tries=%d" % [kind, int(r.get("tries", 0))])
+			continue
+		if now < int(r.get("next_ms", 0)):
+			continue
+		if not _net_connected():
+			r["next_ms"] = now + 300
+			continue
+		r["tries"] = int(r.get("tries", 0)) + 1
+		r["next_ms"] = now + 500
+		_urgent_until = maxi(_urgent_until, now + 1500)
+		var token: int = int(r.get("token", 0))
+		var p: Dictionary = r.get("payload", {})
+		match kind:
+			"select":
+				if int(r.get("tries", 0)) > 3:
+					_req_pending.erase(kind)
+					continue
+				rpc_id(1, "_server_player_selected", str(p.get("path", "")), token)
+			"ready":
+				rpc_id(1, "_server_select_ready", bool(p.get("ready", false)), token)
+			"change":
+				rpc_id(1, "_server_request_player_change", str(p.get("path", "")), p.get("pos", Vector2.ZERO), token)
+		_req_pending[kind] = r
+
+
+func _req_ack(token: int, ok: bool = true, reason: String = "") -> void:
+	if token == 0:
+		return
+	for kind in _req_pending.keys():
+		var r: Dictionary = _req_pending[kind]
+		if int(r.get("token", -1)) != token:
+			continue
+		_req_pending.erase(kind)
+		if ok:
+			Trail.mark("req_ack", "kind=%s token=%d" % [kind, token])
+		else:
+			Trail.mark("req_fail", "kind=%s token=%d reason=%s" % [kind, token, reason])
+			if kind == "change":
+				show_coop_toast("换人失败：%s" % reason)
+		return
+
+
+func _tx_evt(category: String, bytes: int, dropable: bool = true) -> bool:
+	if not is_relay:
+		_tx_cat_bytes[category] = int(_tx_cat_bytes.get(category, 0)) + bytes
+		return true
+	if _urgent_until > Time.get_ticks_msec() and category != "hit":
+		# 选人/换人请求待确认期间，其它事件让路（不记账，直接丢弃）
+		return false
+	if category == "hit" or not dropable:
+		# 命中与玩法关键路径：只记账，绝不丢
+		_tx_cat_bytes[category] = int(_tx_cat_bytes.get(category, 0)) + bytes
+		return true
+	var now: int = Time.get_ticks_msec()
+	var share: float = float(EVT_CAT_SHARE.get(category, 0.05))
+	var rate: float = _tx_budget_kib() * 1024.0 * share
+	if _cli_flood_until > now:
+		rate *= 0.5
+	if rate <= 1.0:
+		evt_drop += 1
+		_evt_dropped_by_cat[category] = int(_evt_dropped_by_cat.get(category, 0)) + 1
+		return false
+	var rec: Array = _tx_cat_bucket.get(category, [rate, 0])
+	var tokens: float = float(rec[0])
+	var last: int = int(rec[1])
+	if last > 0:
+		tokens = minf(rate, tokens + float(maxi(0, now - last)) / 1000.0 * rate)
+	else:
+		tokens = rate
+	if tokens >= float(bytes):
+		_tx_cat_bucket[category] = [tokens - float(bytes), now]
+		_tx_cat_bytes[category] = int(_tx_cat_bytes.get(category, 0)) + bytes
+		return true
+	_tx_cat_bucket[category] = [tokens, now]
+	evt_drop += 1
+	_evt_dropped_by_cat[category] = int(_evt_dropped_by_cat.get(category, 0)) + 1
+	return false
+
+
+# 窗口结算：供 diag 输出「本窗口事件总量 / 占比最高的类别」
+func _tx_cat_window() -> void:
+	var total: int = 0
+	var top: String = ""
+	var top_v: int = 0
+	for k in _tx_cat_bytes.keys():
+		var v: int = int(_tx_cat_bytes[k])
+		var d: int = v - int(_tx_cat_prev.get(k, 0))
+		total += d
+		if d > top_v:
+			top_v = d
+			top = str(k)
+	var ranked: Array = []
+	for k2 in _tx_cat_bytes.keys():
+		var d2: int = int(_tx_cat_bytes[k2]) - int(_tx_cat_prev.get(k2, 0))
+		if d2 > 0:
+			ranked.append([str(k2), float(d2) / 1024.0 / maxf(0.5, DIAG_INTERVAL)])
+	ranked.sort_custom(func(a, b): return float(a[1]) > float(b[1]))
+	var parts: PackedStringArray = []
+	for i2 in range(mini(3, ranked.size())):
+		parts.append("%s:%.1f" % [ranked[i2][0], ranked[i2][1]])
+	tx_cats_text = ",".join(parts)
+	_tx_cat_prev = _tx_cat_bytes.duplicate()
+	_tx_evt_rate_kb = float(total) / 1024.0 / maxf(0.5, DIAG_INTERVAL)
+	tx_top_cat = top
+
+
+
+func _aux_budget_allow(bytes: int) -> bool:
+	if not is_relay:
+		return true
+	if bytes <= 0:
+		return true
+	var rate_bytes: float = _tx_budget_kib() * 1024.0 * (1.0 - ABR_LOW_VIS_SHARE)
+	if rate_bytes <= 1.0:
+		bdrop += 1
+		return false
+	var now: int = Time.get_ticks_msec()
+	if _aux_bucket_msec == 0:
+		_aux_bucket_msec = now
+		_aux_bucket_bytes = rate_bytes
+	var dt: float = float(now - _aux_bucket_msec) / 1000.0
+	_aux_bucket_msec = now
+	_aux_bucket_bytes = minf(rate_bytes, _aux_bucket_bytes + dt * rate_bytes)
+	if _aux_bucket_bytes >= float(bytes):
+		_aux_bucket_bytes -= float(bytes)
+		return true
+	bdrop += 1
+	return false
+
+func _abr_active() -> bool:
+	return is_relay
+
+
+# 快照间隔 / 实体上限：拥塞时降频降量（只在中继下生效）。
+func _snapshot_interval() -> float:
+	var base: float = ENEMY_SNAPSHOT_INTERVAL_FAST if _enemy_fast_mode else ENEMY_SNAPSHOT_INTERVAL
+	if not _abr_active():
+		return base
+	return base * (1.0 + (1.0 - _abr_scale) * 1.5)
+
+
+func _snapshot_entity_limit() -> int:
+	if not _abr_active() or _abr_scale >= ABR_LOW_SNAPSHOT_AT:
+		return enemy_snapshot_batch_limit
+	return maxi(8, int(enemy_snapshot_batch_limit / 2))
+
+
+func _follow_interval_scale() -> float:
+	var base: float = 2.0 if _follow_pressure_until > Time.get_ticks_msec() else 1.0
+	if not _abr_active():
+		return base
+	return base * (1.0 + (1.0 - _abr_scale))
+
+
+# 延迟绑定 relay 的预算/劝降信号（三种建连路径共用；重复调用无副作用）
+func _bind_relay_budget_signals() -> void:
+	if _relay_budget_bound or transport == null or transport.peer == null:
+		return
+	_relay_budget_bound = true
+	var peer = transport.peer
+	if peer.has_signal("relay_shed") and not peer.relay_shed.is_connected(_on_relay_shed):
+		peer.relay_shed.connect(_on_relay_shed)
+	if peer.has_signal("relay_link_budget_changed") and not peer.relay_link_budget_changed.is_connected(_on_link_budget_changed):
+		peer.relay_link_budget_changed.connect(_on_link_budget_changed)
+	if peer.has_signal("relay_peer_congested") and not peer.relay_peer_congested.is_connected(_on_peer_congested):
+		peer.relay_peer_congested.connect(_on_peer_congested)
+	# room_created 可能早于本函数第一次执行：补记一次已声明的预算
+	var egress: float = 0.0
+	if peer.get("link_egress_kib") != null:
+		egress = float(peer.get("link_egress_kib"))
+	if egress > 0.0:
+		var mbps: float = 0.0
+		if peer.get("link_mbps") != null:
+			mbps = float(peer.get("link_mbps"))
+		_on_link_budget_changed(egress, mbps)
+
+
+func _on_link_budget_changed(egress_kib: float, mbps: float) -> void:
+	Trail.mark("link_budget", "egress=%.1fKiB/s mbps=%.1f" % [egress_kib, mbps])
+
+
+# 服务端通告某客机拥塞：level>=2 时 host 对该 peer 停发视觉（只降可丢通道）
+func _on_peer_congested(peer_id: int, level: int) -> void:
+	if peer_id <= 0:
+		return
+	if level <= 0:
+		_congested_peers.erase(peer_id)
+	else:
+		_congested_peers[peer_id] = level
+	Trail.mark("congested", "peer=%d level=%d" % [peer_id, level])
+
+
+func _skip_visual_for(peer_id: int) -> bool:
+	return is_relay and int(_congested_peers.get(peer_id, 0)) >= 2
+
+
+# 道具视觉态的内容签名（键值排序后取 hash，Dictionary 顺序不同不影响）
+# 道具视觉态量化：phase/动画进度是连续量，不量化会让"变化才发"退化为每包全量
+func _quantize_items(items: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	var ids: Array = items.keys()
+	ids.sort()
+	if ids.size() > 24:
+		ids = ids.slice(0, 24)
+	for id in ids:
+		var st = items[id]
+		if not (st is Dictionary):
+			continue
+		var q: Dictionary = {}
+		for k in st.keys():
+			var v = st[k]
+			match String(k):
+				"phase":
+					q[k] = roundf(float(v) * 32.0) / 32.0
+				"speed":
+					q[k] = roundf(float(v) * 1000.0) / 1000.0
+				"scale":
+					q[k] = roundf(float(v) * 100.0) / 100.0
+				"facing":
+					q[k] = signf(float(v))
+				"animations":
+					if v is Array:
+						var arr: Array = []
+						for a in v:
+							if a is Array and a.size() >= 2:
+								arr.append([str(a[0]), roundf(float(a[1]) * 20.0) / 20.0, bool(a[2]) if a.size() > 2 else false])
+						q[k] = arr
+				_:
+					q[k] = v
+		out[str(id)] = q
+	return out
+
+func _items_signature(items: Dictionary) -> int:
+	var parts: Array[String] = []
+	for k in items.keys():
+		var v = items[k]
+		if v is Dictionary:
+			var sub: Array[String] = []
+			for kk in v.keys():
+				sub.append("%s=%s" % [str(kk), str(v[kk])])
+			sub.sort()
+			parts.append("%s{%s}" % [str(k), ",".join(sub)])
+		else:
+			parts.append("%s=%s" % [str(k), str(v)])
+	parts.sort()
+	return hash("\n".join(parts))
+
+
+func _on_relay_shed(level: int, ttl_ms: int) -> void:
+	_abr_shed_level = level
+	_abr_shed_until_msec = Time.get_ticks_msec() + ttl_ms
+	var cap: float = 1.0
+	if level >= 2:
+		cap = ABR_MIN_SCALE
+	elif level >= 1:
+		cap = 0.6
+	if _abr_scale > cap:
+		_abr_scale = cap
+		_trim_pending_visual()
+		_abr_downshifts += 1
+		Trail.mark("abr", "shed level=%d ttl=%d scale=%.2f budget=%.0f" % [level, ttl_ms, _abr_scale, _tx_budget_kib()])
+
+
+# 每 500ms 评估一次：RTT 持续恶化或收到 shed → 乘 0.6；连续 8s 正常 → 乘 1.15（上限 1.0）。
+func _abr_tick() -> void:
+	if not _abr_active():
+		_abr_scale = 1.0
+		_abr_shed_until_msec = 0
+		return
+	_bind_relay_budget_signals()
+	var now: int = Time.get_ticks_msec()
+	if now - _abr_last_eval_msec < ABR_EVAL_INTERVAL_MSEC:
+		return
+	_abr_last_eval_msec = now
+	if net_rtt_ms > 0.0:
+		if _abr_rtt_baseline <= 0.0 or net_rtt_ms < _abr_rtt_baseline:
+			_abr_rtt_baseline = net_rtt_ms
+		# EWMA：单次尖峰不再直接判拥塞（旧实现靠瞬时 RTT，导致 0.4↔1.0 反复抖动）
+		_abr_rtt_ewma = net_rtt_ms if _abr_rtt_ewma <= 0.0 else (_abr_rtt_ewma * 0.7 + net_rtt_ms * 0.3)
+	var threshold: float = maxf(200.0, _abr_rtt_baseline * 2.5)
+	var send_fail: int = 0
+	if transport != null and transport.peer != null and transport.peer.get("send_fail_count") != null:
+		send_fail = int(transport.peer.get("send_fail_count"))
+	var rtt_bad: bool = _abr_rtt_ewma > threshold
+	_abr_rtt_bad_streak = _abr_rtt_bad_streak + 1 if rtt_bad else 0
+	# 自洪泛看门狗：自己发得太猛（RTT 反馈滞后 1-2s）时也要降档
+	var tx_rate_kb: float = 0.0
+	if transport != null and transport.peer != null and transport.peer.get("tx_bytes") != null:
+		var txb: int = int(transport.peer.get("tx_bytes"))
+		if _abr_tx_prev_msec > 0:
+			var dt_ms: int = now - _abr_tx_prev_msec
+			if dt_ms >= 200:
+				tx_rate_kb = float(txb - _abr_tx_prev_bytes) / 1024.0 / (float(dt_ms) / 1000.0)
+				_abr_tx_prev_bytes = txb
+				_abr_tx_prev_msec = now
+		else:
+			_abr_tx_prev_bytes = txb
+			_abr_tx_prev_msec = now
+	var tgt_budget: float = _tx_budget_kib()
+	var flood_bad: bool = tgt_budget > 0.0 and not is_inf(tgt_budget) and tx_rate_kb > tgt_budget * 1.3
+	_abr_flood_streak = _abr_flood_streak + 1 if flood_bad else 0
+	var congested: bool = (_abr_shed_until_msec > now) or send_fail > 0 or _abr_rtt_bad_streak >= ABR_RTT_BAD_SAMPLES or _abr_flood_streak >= 2
+	if congested:
+		_abr_good_since_msec = 0
+		if _abr_bad_since_msec == 0:
+			_abr_bad_since_msec = now
+		elif now - _abr_bad_since_msec >= ABR_BAD_HOLD_MSEC and _abr_scale > ABR_MIN_SCALE:
+			_abr_scale = maxf(ABR_MIN_SCALE, _abr_scale * ABR_DOWN_STEP)
+			_abr_bad_since_msec = now
+			_trim_pending_visual()
+			_abr_downshifts += 1
+			Trail.mark("abr", "down scale=%.2f rtt=%.0f ewma=%.0f base=%.0f shed=%d fail=%d budget=%.0f" % [
+				_abr_scale, net_rtt_ms, _abr_rtt_ewma, _abr_rtt_baseline, _abr_shed_level, send_fail, _tx_budget_kib()])
+	else:
+		_abr_bad_since_msec = 0
+		_abr_rtt_bad_streak = 0
+		if _abr_shed_until_msec <= now:
+			_abr_shed_level = 0
+		if _abr_good_since_msec == 0:
+			_abr_good_since_msec = now
+		elif now - _abr_good_since_msec >= ABR_GOOD_HOLD_MSEC and _abr_scale < 1.0:
+			_abr_scale = minf(1.0, _abr_scale * ABR_UP_STEP)
+			_abr_good_since_msec = now
+			_abr_upshifts += 1
+			Trail.mark("abr", "up scale=%.2f rtt=%.0f budget=%.0f" % [_abr_scale, net_rtt_ms, _tx_budget_kib()])
+
+
+# 降档时不再清空整帧特效：只裁剪到最新 24 条，避免"火焰/特效时有时无"
+func _trim_pending_visual() -> void:
+	for name in ["_pending_visual", "_pending_effects"]:
+		var q: Array = get(name)
+		if q.size() <= 24:
+			continue
+		var drop: int = q.size() - 24
+		set(name, q.slice(drop))
+		vis_drop_abr += drop
+		_note_visual_dropped(drop)
+
+func _note_visual_dropped(count: int) -> void:
+	if count > 0:
+		net_visual_dropped += count
+	if _visual_drop_announced:
+		return
+	_visual_drop_announced = true
+	var peers_n: int = multiplayer.get_peers().size() if _has_peer() else 0
+	push_warning("[etn_coop] visual drop engaged backlog=%d peers=%d" % [_relay_backlog(), peers_n])
+
+
+# 敌人镜像平滑误差上报（供 diag 的 smerr 使用）
+func note_enemy_smooth_err(err_px: float) -> void:
+	if err_px > net_enemy_smooth_err:
+		net_enemy_smooth_err = err_px
+
+
+# 帧时间监视（_process 的 delta 是真实帧时间，含渲染）+ 2s 落一行诊断。
+func _process(delta: float) -> void:
+	var _t0: int = Time.get_ticks_usec()
+	var frame_ms: float = delta * 1000.0
+	if frame_ms > _worst_frame_ms:
+		_worst_frame_ms = frame_ms
+	if frame_ms > 120.0:
+		hitch_n += 1
+		Trail.mark("frame_hitch", "dt=%.0f fps=%d scene=%s" % [frame_ms, Engine.get_frames_per_second(), current_scene_path])
+	_abr_tick()
+	if not (is_lan_game or is_relay):
+		_perf_process_usec = Time.get_ticks_usec() - _t0
+		return
+	# 枪口火焰等"池化节点每次激活"的视觉：child_entered_tree 只会在首次入树广播一次，
+	# 之后复用同一节点开火就不会再广播。这里按 is_idle 1→0 的跳变补发。
+	_flash_watch_timer += delta
+	if _flash_watch_timer >= 0.1:
+		_flash_watch_timer = 0.0
+		_watch_flash_visuals()
+	# 角色切换/场景重载后的 roster 收敛（0.5s 检查，2s 兜底重推）
+	_roster_check_timer += delta
+	if _roster_check_timer >= 0.5:
+		_roster_check_timer = 0.0
+		_sync_local_player_scene(delta)
+	# Ako 链子：锁目标变化（0.2s）+ 克隆跟随施法者（0.1s）
+	_chain_watch_timer += delta
+	if _chain_watch_timer >= 0.2:
+		_chain_watch_timer = 0.0
+		_watch_chain_locks()
+	if not _chain_clones.is_empty():
+		_tick_chain_clones()
+	_diag_log_timer += delta
+	_perf_process_usec = Time.get_ticks_usec() - _t0
+	if _diag_log_timer < DIAG_INTERVAL:
+		return
+	_diag_log_timer = 0.0
+	_emit_diag_line()
+	_worst_frame_ms = 0.0
+
+
+# 角色切换/场景重载后的 roster 收敛：
+# - host：本地角色场景变了就推 roster；战斗中每 2s 再无条件重推一次（几字节，保证重载后也能恢复镜像）
+# - client：自己的角色场景变了就上报 host
+func _sync_local_player_scene(_delta: float) -> void:
+	if not _net_connected() or not battle_active:
+		return
+	var uid: int = multiplayer.get_unique_id()
+	var want: String = _roster_scene_of_local()
+	if want == "":
+		return
+	# 选择宽限：刚选完角色时本机节点还是旧角色，轮询若照着节点上报会把新选择回滚掉
+	# （表现为"选了 hoshino 进去却是 aris_armed"）。这里只允许"比选择更新的节点"改记录。
+	if Time.get_ticks_msec() - _selection_set_msec < SELECTION_GRACE_MSEC:
+		Trail.mark("roster_override_suppressed", "grace node=%s recorded=%s" % [want, str(selected_player_scene_by_peer.get(uid, ""))])
+		return
+	if _local_player_spawn_msec <= _selection_set_msec:
+		Trail.mark("roster_override_suppressed", "stale_node node=%s recorded=%s" % [want, str(selected_player_scene_by_peer.get(uid, ""))])
+		return
+	if multiplayer.is_server():
+		if str(player_scene_by_peer.get(uid, "")) != want:
+			player_scene_by_peer[uid] = want
+			selected_player_scene_by_peer[uid] = want
+			local_player_scene_path = want
+			_roster_resend_timer = 0.0
+			rpc("_client_sync_roster", player_scene_by_peer)
+			rpush += 1
+			Trail.mark("roster_push", "auto scene=%s" % want)
+		else:
+			_roster_resend_timer += 0.5
+			if _roster_resend_timer >= 2.0:
+				_roster_resend_timer = 0.0
+				rpc("_client_sync_roster", player_scene_by_peer)
+				rpush += 1
+	else:
+		if str(selected_player_scene_by_peer.get(uid, "")) != want:
+			# 节点比"选择"新却与选择不符：说明进场景时被换成了别的角色 → 先按选择修一次
+			if not _selection_repair_done and _selected_scene != "" and _selected_scene != want:
+				_selection_repair_done = true
+				Trail.mark("selection_mismatch", "node=%s record=%s repair" % [want, _selected_scene])
+				var lp := get_local_player()
+				var pos: Vector2 = Vector2.ZERO
+				if lp is Node2D:
+					pos = (lp as Node2D).global_position
+				_replace_player_for_peer(uid, _selected_scene, pos)
+				return
+			selected_player_scene_by_peer[uid] = want
+			local_player_scene_path = want
+			_req_send("select", {"path": want})
+			Trail.mark("local_scene_report", "auto scene=%s" % want)
+
+
+func _watch_flash_visuals() -> void:
+	if not _net_connected():
+		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	var layer := tree.get_first_node_in_group("SELayer")
+	if layer == null:
+		return
+	var seen: Dictionary = {}
+	for child in layer.get_children():
+		if child == null or not is_instance_valid(child):
+			continue
+		if child.has_meta("remote_visual"):
+			continue
+		var sp: String = str(child.scene_file_path)
+		if not sp.contains("flash"):
+			continue
+		if child.get("is_idle") == null:
+			continue
+		var iid: int = child.get_instance_id()
+		seen[iid] = true
+		var cur: int = int(child.get("is_idle"))
+		# 首次看到时用当前值做基线：首次入树的广播由 child_entered_tree 负责，避免重复
+		var prev: int = int(_flash_idle_state.get(iid, cur))
+		if cur == 0 and prev != 0:
+			_on_visual_activated(child)
+			vflash += 1
+		_flash_idle_state[iid] = cur
+	if _flash_idle_state.size() > 128:
+		for k in _flash_idle_state.keys():
+			if not seen.has(k):
+				_flash_idle_state.erase(k)
+
+
+func _proxy_bpk_sum() -> int:
+	var total: int = 0
+	for k in enemy_proxy_by_net_id.keys():
+		var pr = enemy_proxy_by_net_id[k]
+		if pr != null and is_instance_valid(pr) and pr.get("bpk") != null:
+			total += int(pr.get("bpk"))
+	return total
+
+
+func _proxy_hpresync_sum() -> int:
+	var total: int = 0
+	for k in enemy_proxy_by_net_id.keys():
+		var pr = enemy_proxy_by_net_id[k]
+		if pr != null and is_instance_valid(pr) and pr.get("stat_hresync") != null:
+			total += int(pr.get("stat_hresync"))
+	return total
+
+func _emit_diag_line() -> void:
+	var role: String = "host" if _is_server_safe() else "client"
+	var peers_n: int = multiplayer.get_peers().size() if _has_peer() else 0
+	var delay_ms: float = SnapshotBuffer.compute_delay(STATE_SEND_INTERVAL, net_rtt_ms, net_jitter_ms) * 1000.0
+	var extrap_rate: float = 0.0
+	if net_remote_frames > 0:
+		extrap_rate = 100.0 * float(net_extrap_frames) / float(net_remote_frames)
+	var send_fail: int = 0
+	var overload: int = 0
+	var tx_kb: float = 0.0
+	var rx_kb: float = 0.0
+	var backlog_now: int = 0
+	var backlog_peak_win: int = 0
+	if transport != null and transport.peer != null:
+		if transport.peer.get("send_fail_count") != null:
+			send_fail = int(transport.peer.send_fail_count)
+		if transport.peer.get("_overload_dropped") != null:
+			overload = int(transport.peer.get("_overload_dropped"))
+		if transport.peer.get("tx_bytes") != null:
+			var tx_now: int = int(transport.peer.get("tx_bytes"))
+			var rx_now: int = int(transport.peer.get("rx_bytes"))
+			tx_kb = float(tx_now - _diag_prev_tx_bytes) / 1024.0 / DIAG_INTERVAL
+			rx_kb = float(rx_now - _diag_prev_rx_bytes) / 1024.0 / DIAG_INTERVAL
+			_diag_prev_tx_bytes = tx_now
+			_diag_prev_rx_bytes = rx_now
+		if transport.peer.has_method("take_backlog_peak"):
+			backlog_peak_win = int(transport.peer.call("take_backlog_peak"))
+			_last_peak_win = backlog_peak_win
+		backlog_now = _relay_backlog()
+	var vis_rate: float = float(net_visual_dropped - _diag_prev_vis) / DIAG_INTERVAL
+	_diag_prev_vis = net_visual_dropped
+	# 分类发送字节（本窗口）：用于判断带宽大头是状态/快照/视觉/跟随
+	var st_kb: float = float(send_state_bytes - _diag_prev_state_b) / 1024.0 / DIAG_INTERVAL
+	var sn_kb: float = float(send_snap_bytes - _diag_prev_snap_b) / 1024.0 / DIAG_INTERVAL
+	var vs_kb: float = float(send_vis_bytes - _diag_prev_vis_b) / 1024.0 / DIAG_INTERVAL
+	var fw_kb: float = float(send_follow_bytes - _diag_prev_follow_b) / 1024.0 / DIAG_INTERVAL
+	var ev_kb: float = float(send_evt_bytes - _diag_prev_evt_b) / 1024.0 / DIAG_INTERVAL
+	var it_kb: float = float(send_items_bytes - _diag_prev_items_b) / 1024.0 / DIAG_INTERVAL
+	var fwd_kb: float = float(send_fwd_bytes - _diag_prev_fwd_b) / 1024.0 / DIAG_INTERVAL
+	_diag_prev_state_b = send_state_bytes
+	_diag_prev_snap_b = send_snap_bytes
+	_diag_prev_vis_b = send_vis_bytes
+	_diag_prev_follow_b = send_follow_bytes
+	_diag_prev_evt_b = send_evt_bytes
+	_diag_prev_items_b = send_items_bytes
+	_diag_prev_fwd_b = send_fwd_bytes
+	# MapBounds 的位置拉回次数（壁垒局"移动被传回去"的直接证据）：本机玩家被拽一次就 +1。
+	var mb_win: int = 0
+	var mb_last: String = ""
+	var mb_node = get_node_or_null("/root/MapBounds")
+	if mb_node != null and mb_node.get("pull_count") != null:
+		var mb_now: int = int(mb_node.get("pull_count"))
+		mb_win = mb_now - _diag_prev_mb
+		_diag_prev_mb = mb_now
+		if mb_win > 0:
+			mb_last = str(mb_node.get("last_pull"))
+			Trail.mark("mb_pull", "n=%d %s" % [mb_win, mb_last])
+	var budget_now: float = _tx_budget_kib()
+	var budget_num: float = -1.0 if is_inf(budget_now) else budget_now
+	# buff 硬闸：连续 2 个窗口发送量过高 → 清空待发队列，防止再次堵死中继
+	if float(buff_tx_bytes) / 1024.0 / maxf(0.5, DIAG_INTERVAL) > 30.0:
+		_buff_flood_streak += 1
+	else:
+		_buff_flood_streak = 0
+	if _buff_flood_streak >= 2:
+		_buff_flood_streak = 0
+		buff_reset += 1
+		_pending_buffs.clear()
+		_pending_relay.clear()
+		Trail.mark("buff_reset", "tx=%dKB" % (buff_tx_bytes / 1024))
+	_tx_cat_window()
+	# 未走任何预算的字节（state/snap/vis/follow/items/fwd/events 之外）
+	var tx_gap_kb: float = maxf(0.0, tx_kb - (st_kb + sn_kb + vs_kb + fw_kb + it_kb + fwd_kb + _tx_evt_rate_kb))
+	if tx_gap_kb > maxf(6.0, tx_kb * 0.15):
+		_gap_streak += 1
+		if _gap_streak >= 2:
+			_gap_streak = 0
+			Trail.mark("tx_gap", "gap=%.1fK tx=%.1fK top=%s" % [tx_gap_kb, tx_kb, tx_top_cat])
+	else:
+		_gap_streak = 0
+	var line: String = "fps=%d worst=%.1fms role=%s peers=%d relay=%s rtt=%.0f jit=%.0f delay=%.0f extrap=%.0f%% snaps=%d snap_hi=%d/%d/%d backlog=%d peak=%d vis/s=%.1f skip=%d tx=%.0fKB/s rx=%.0fKB/s sfail=%d overload=%d snd_state=%.1f snd_snap=%.1f snd_vis=%.1f snd_follow=%.1f snd_evt=%.1f snd_items=%.1f snd_fwd=%.1f snd_hit=%d snd_sfx=%d snd_summ=%d evt_drop=%d hit_merge=%d bdrop=%d hitch=%d vcap=%d vbttl=%d bpk=%d hpres=%d rejoin=%d tx_evt=%.1f tx_top=%s tx_gap=%.1f tx_cats=%s buff_tx=%.1f buff_skip=%d buff_q=%d buff_ovf=%d buff_reset=%d live=%d vis_gc=%d req=%d req_to=%d abr_dn=%d abr_up=%d visdrop=%d ovf=%d dcap=%d budget=%.0f abr=%.2f shed=%d codec_err=%d vtx=%d vrx=%d vsp=%d vl=%d vg=%d vd=%d vt=%d va=%d vnv=%d vemp=%d vnr=%d vfl=%d fxttl=%d rp=%d rr=%d rs=%d smerr=%.1f efast=%d mb=%d scene=%s" % [
+		Engine.get_frames_per_second(), _worst_frame_ms, role, peers_n, str(is_relay),
+		net_rtt_ms, net_jitter_ms, delay_ms, extrap_rate, net_hard_snaps,
+		net_snap_96_160, net_snap_160_320, net_snap_gt320,
+		backlog_now, backlog_peak_win, vis_rate, net_item_state_skipped,
+		tx_kb, rx_kb, send_fail, overload, st_kb, sn_kb, vs_kb, fw_kb, ev_kb, it_kb, fwd_kb,
+		snd_hit_bytes, snd_sfx_bytes, snd_summ_bytes, evt_drop, hit_merge, bdrop,
+		hitch_n, int(_visual.get("stat_vcap")), int(_visual.get("stat_vbttl")), _proxy_bpk_sum(), _proxy_hpresync_sum(), rejoin_ms,
+		_tx_evt_rate_kb, tx_top_cat, tx_gap_kb, tx_cats_text, float(buff_tx_bytes) / 1024.0 / maxf(0.5, DIAG_INTERVAL), buff_skip, _pending_buffs.size(), buff_ovf, buff_reset, int(_visual.call("_live_count")), int(_visual.get("stat_vis_gc")), _req_pending.size(), _req_timeout_n,
+		_abr_downshifts, _abr_upshifts, vis_drop_abr, vis_overflow, _delaycap,
+		budget_num, _abr_scale, _abr_shed_level, net_vis_codec_err,
+		vis_tx, vis_rx, _visual.stat_spawn_ok, _visual.stat_load_fail, _visual.stat_group_fail,
+		_visual.stat_dedupe_skip, vis_skip_throttle, _visual.stat_arity_skip,
+		_visual.stat_invisible, vempty, vn_reject, vflash, _visual.stat_fx_ttl,
+		rpush, rrx, rsp, net_enemy_smooth_err, 1 if _enemy_fast_mode else 0,
+		mb_win, current_scene_path,
+	]
+	net_enemy_smooth_err = 0.0
+	# 双写：coop_trail 供结构化检索；print 保证即使玩家关掉 network_trail 也会落到
+	# user://logs/ETN_debug.log（project.godot 已开 file_logging），诊断数据不会丢。
+	Trail.mark("diag", line)
+	print("[etn_coop] diag " + line)
+	# [PERF]：定位"中期掉帧"用，细到子系统耗时与镜像/特效数量
+	var selayer_n: int = 0
+	var sl := get_tree().get_first_node_in_group("SELayer") if get_tree() != null else null
+	if sl != null:
+		selayer_n = sl.get_child_count()
+	var fx_n: int = 0
+	if _visual != null and is_instance_valid(_visual):
+		var by_id = _visual.get("_by_effect_id")
+		if by_id is Dictionary:
+			fx_n = by_id.size()
+	var trail_now: int = 0
+	var trail_bytes: int = Trail.bytes()
+	if _perf_trail_bytes > 0:
+		trail_now = maxi(0, trail_bytes - _perf_trail_bytes)
+	_perf_trail_bytes = trail_bytes
+	if delay_ms >= SnapshotBuffer.DELAY_MAX * 1000.0 - 1.0:
+		_delaycap += 1
+	var perf_line: String = "[PERF] phys=%.2fms process=%.2fms snapT=%.1fms visT=%.1fms mirrors(enemy=%d player=%d summon=%d) selayer=%d effects=%d trail_kb=%.1f defer=%d" % [
+		float(_perf_phys_usec) / 1000.0, float(_perf_process_usec) / 1000.0,
+		float(_perf_snap_usec) / 1000.0, float(_perf_vis_usec) / 1000.0,
+		enemy_by_net_id.size(), player_by_peer_id.size(), summoned_by_net_id.size(),
+		selayer_n, fx_n, float(trail_now) / 1024.0, vis_defer,
+	]
+	Trail.mark("perf", perf_line)
+	print(perf_line)
+	_perf_snap_usec = 0
+	_perf_vis_usec = 0
+	snd_hit_bytes = 0
+	snd_sfx_bytes = 0
+	snd_summ_bytes = 0
+	evt_drop = 0
+	hit_merge = 0
+	hit_n = 0
+
+
+func _tick_enemy_rate(delta: float) -> void:
+	# 先判 peer：离线时 multiplayer.is_server()/get_peers() 会内部调 get_unique_id 并每帧报错刷日志
+	if not _has_peer() or not _net_connected() or not battle_active:
+		return
+	if not _is_server_safe():
+		return
+	if multiplayer.get_peers().is_empty():
+		return
+	_enemy_rate_timer += delta
+	if _enemy_rate_timer < 2.0:
+		return
+	_enemy_rate_timer = 0.0
+	var total: int = send_state_bytes + send_snap_bytes + send_vis_bytes + send_follow_bytes + send_evt_bytes
+	var used_kib: float = float(total - _enemy_rate_prev_bytes) / 1024.0 / 2.0
+	_enemy_rate_prev_bytes = total
+	var budget: float = _tx_budget_kib()
+	if not is_finite(budget) or budget <= 0.0:
+		return
+	# 阈值带迟滞：<45% 提频、>65% 降频，避免在边界反复切换
+	if not _enemy_fast_mode and used_kib < budget * 0.45:
+		_enemy_fast_mode = true
+		Trail.mark("enemy_rate", "fast used=%.0f budget=%.0f" % [used_kib, budget])
+	elif _enemy_fast_mode and used_kib > budget * 0.65:
+		_enemy_fast_mode = false
+		Trail.mark("enemy_rate", "slow used=%.0f budget=%.0f" % [used_kib, budget])
+
+
 func _physics_process(delta: float) -> void:
+	var _t0: int = Time.get_ticks_usec()
+	# 10s 一次内存心跳（自带节流）：跨局泄漏/内存涨爆与原生崩溃的区分依据
+	var _peer_count: int = multiplayer.get_peers().size() if _has_peer() else 0
+	Trail.heartbeat("peers=%d battle=%s phase=%d lan=%s" % [_peer_count, str(battle_active), _flow_phase, str(is_lan_game)])
+	_tick_enemy_rate(delta)
 	_tick_boss_cinematic()
 	_sync_local_melee_hook()
 	_tick_ako_locks()
 	_tick_ako_chain_visuals(delta)
+	_tick_effect_anchors()
 	_update_coin_trajectories()
 	_update_network_diagnostics(delta)
 	_network_heartbeat(delta)
@@ -4557,7 +7978,7 @@ func _physics_process(delta: float) -> void:
 	_update_client_handshake_timeout()
 	_update_rejoin_timeouts()
 	_tick_reconnect(delta)
-	if is_lan_game and multiplayer.is_server() and battle_active:
+	if is_lan_game and _is_server_safe() and _net_sendable() and battle_active:
 		_team_stats_timer -= delta
 		if _team_stats_timer <= 0.0:
 			_team_stats_timer = TEAM_STATS_INTERVAL
@@ -4568,8 +7989,10 @@ func _physics_process(delta: float) -> void:
 			_sim_report_timer = 0.0
 			_emit_sim_report()
 	if not is_lan_game or not battle_active:
+		_perf_phys_usec = Time.get_ticks_usec() - _t0
 		return
 	if not _net_connected():
+		_perf_phys_usec = Time.get_ticks_usec() - _t0
 		return
 	_state_timer -= delta
 	if _state_timer <= 0.0:
@@ -4578,12 +8001,23 @@ func _physics_process(delta: float) -> void:
 	if multiplayer.is_server():
 		_snapshot_timer -= delta
 		if _snapshot_timer <= 0.0:
-			_snapshot_timer = ENEMY_SNAPSHOT_INTERVAL
+			_snapshot_timer = _snapshot_interval()
+			var _s0: int = Time.get_ticks_usec()
 			_send_enemy_snapshot()
+			_perf_snap_usec += Time.get_ticks_usec() - _s0
 		_server_update_rescue(delta)
+	_flush_enemy_hits()
+	_req_tick()
+	_flush_client_buffs()
+	_flush_client_relay_buffs()
+	_flush_client_procs()
+	_tick_client_tx_flood()
+	var _v0: int = Time.get_ticks_usec()
 	_flush_visuals()
+	_perf_vis_usec += Time.get_ticks_usec() - _v0
 	if not _follow_nodes.is_empty():
 		_flush_follow_states(delta)
+	_perf_phys_usec = Time.get_ticks_usec() - _t0
 
 
 func _send_local_player_state() -> void:
@@ -4600,12 +8034,14 @@ func _send_local_player_state() -> void:
 	elif p.get("velocity") != null and (p.velocity as Vector2).length() > 5.0:
 		state = 1
 	var look: Vector2 = p.global_position + Vector2.RIGHT
-	if p.get("crosshair_pos") != null and p.crosshair_pos != Vector2.ZERO:
+	if p.get("crosshair_pos") is Vector2:
 		look = p.crosshair_pos
 	var hp: int = int(p.stats.hp)
+	_sync_coin_multiplier(float(p.stats.coin_mult))
 	var max_hp: int = int(p.stats.max_hp)
 	var t_hp: int = int(p.stats.t_hp)
 	var max_t_hp: int = int(p.stats.max_t_hp)
+	var corruption: int = int(p.stats.corruption) if p.stats.get("corruption") != null else 0
 	var ammo: int = 0
 	if p.stats.get("ammo") != null:
 		ammo = int(p.stats.ammo)
@@ -4619,10 +8055,44 @@ func _send_local_player_state() -> void:
 		var h = p.call("get_network_heading_direction")
 		if h is Vector2:
 			heading = h
-	if multiplayer.is_server():
-		rpc("_apply_player_state", multiplayer.get_unique_id(), pos, vel, look, hp, ammo, sprite_y, state, cstate, heading, max_hp, t_hp, max_t_hp)
+	# 道具视觉态：量化 + 独立 5Hz 节流。phase/动画进度每帧都在变，若不量化，
+	# "变化才发"会退化成"每包全量"，道具多时上行会被撑到几十 KB/s（进而被 host 扇出放大）。
+	var items_now: int = Time.get_ticks_msec()
+	var items: Dictionary = {}
+	if items_now - _items_send_msec >= ITEMS_SEND_INTERVAL_MSEC:
+		var quantized: Dictionary = _quantize_items(ItemState.capture(p))
+		var items_sig: int = _items_signature(quantized)
+		if items_sig != _last_items_sig:
+			_last_items_sig = items_sig
+			items = quantized
+			_items_send_msec = items_now
 	else:
-		rpc_id(1, "_server_receive_player_state", pos, vel, look, hp, ammo, sprite_y, state, cstate, heading, max_hp, t_hp, max_t_hp)
+		items = {}
+	send_items_bytes += _est_items_bytes(items)
+	send_state_bytes += 96 + _est_items_bytes(items)
+	# 本机一次 NaN/Inf（物理异常、除零）经此包会污染所有客机的镜像 transform 且不可自愈。
+	# 客机上报路径已由 _sanitize_player_state 处理，这里补上房主广播路径的同等校验。
+	if not (is_finite(pos.x) and is_finite(pos.y) and is_finite(vel.x) and is_finite(vel.y)
+			and is_finite(look.x) and is_finite(look.y) and is_finite(sprite_y)
+			and is_finite(heading.x) and is_finite(heading.y)):
+		return
+	# 出口预算：状态包（含放大后的 items）也计入，超预算就跳这一帧（unreliable_ordered，插值兜住）
+	if not _aux_budget_allow(96 + _est_items_bytes(items)):
+		return
+	if _is_server_safe():
+		rpc("_apply_player_state", _local_peer_id_safe(), pos, vel, look, hp, ammo, sprite_y, state, cstate, heading, max_hp, t_hp, max_t_hp, items, corruption)
+	else:
+		rpc_id(1, "_server_receive_player_state", pos, vel, look, hp, ammo, sprite_y, state, cstate, heading, max_hp, t_hp, max_t_hp, items, corruption)
+
+
+# 本机 peer id 的安全读取：断线瞬间 get_unique_id() 可能返回 0，会把状态键写成 0。
+func _local_peer_id_safe() -> int:
+	if not _has_peer():
+		return 1
+	var id: int = multiplayer.get_unique_id()
+	if id > 0:
+		_last_known_peer_id = id
+	return _last_known_peer_id
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -4658,9 +8128,19 @@ func _spawn_remote_player(peer_id: int, scene_path: String) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _client_sync_roster(roster: Dictionary) -> void:
+	rrx += 1
 	for pid in roster.keys():
-		player_scene_by_peer[int(pid)] = str(roster[pid])
-		spawn_remote_player(int(pid), str(roster[pid]))
+		var path: String = str(roster[pid])
+		# 空路径会清掉有效记录并让镜像直接消失：保留原值，不当成"没选角色"
+		if path == "":
+			continue
+		player_scene_by_peer[int(pid)] = path
+		spawn_remote_player(int(pid), path)
+	# 开战前对账：host 记录与"我明确选择"不同 → 弹窗让玩家决定（选人界面最后一道保险）
+	if not battle_active and _selected_scene != "" and not _selection_dialog_open:
+		var mine: String = str(roster.get(multiplayer.get_unique_id(), ""))
+		if mine != "" and mine != _selected_scene:
+			_show_selection_mismatch(mine)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 1)
@@ -4668,7 +8148,7 @@ func _server_receive_player_state(
 	position: Vector2, velocity: Vector2, look_position: Vector2,
 	hp: int, ammo: int, sprite_y: float = -17.0, state: int = 0,
 	character_state: int = 0, heading: Vector2 = Vector2.ZERO, max_hp: int = -1,
-	t_hp: int = 0, max_t_hp: int = -1
+	t_hp: int = 0, max_t_hp: int = -1, items: Dictionary = {}, corruption: int = 0
 ) -> void:
 	if not multiplayer.is_server():
 		return
@@ -4677,14 +8157,25 @@ func _server_receive_player_state(
 	var peer_id: int = multiplayer.get_remote_sender_id()
 	if not _rate_allow_tokens(peer_id, "pstate", 45.0, 15.0):
 		return
-	var safe: Array = _sanitize_player_state(position, velocity, look_position, hp, ammo, sprite_y, state, character_state, heading, max_hp, t_hp, max_t_hp)
+	var safe: Array = _sanitize_player_state(position, velocity, look_position, hp, ammo, sprite_y, state, character_state, heading, max_hp, t_hp, max_t_hp, corruption)
 	if safe.is_empty():
 		return
 	# 镜像坐标夹回地图内（客机谎报图外坐标会拉仇恨/扰乱；MapBounds 未就绪时原样返回，安全）
 	if MapBounds != null:
 		safe[0] = MapBounds.nearest_inside(safe[0] as Vector2)
-	_apply_player_state(peer_id, safe[0], safe[1], safe[2], safe[3], safe[4], safe[5], safe[6], safe[7], safe[8], safe[9], safe[10], safe[11])
-	rpc("_apply_player_state", peer_id, safe[0], safe[1], safe[2], safe[3], safe[4], safe[5], safe[6], safe[7], safe[8], safe[9], safe[10], safe[11])
+	var safe_items: Dictionary = ItemState.sanitize(items)
+	_apply_player_state(peer_id, safe[0], safe[1], safe[2], safe[3], safe[4], safe[5], safe[6], safe[7], safe[8], safe[9], safe[10], safe[11], safe_items, safe[12])
+	# host 扇出也计入出口预算：客机状态 ×(N-1) 是 3 人局最容易把 host 上传顶爆的一路
+	if _aux_budget_allow(96 + _est_items_bytes(safe_items)):
+		send_fwd_bytes += 96 + _est_items_bytes(safe_items)
+		if _congested_peers.is_empty():
+			rpc("_apply_player_state", peer_id, safe[0], safe[1], safe[2], safe[3], safe[4], safe[5], safe[6], safe[7], safe[8], safe[9], safe[10], safe[11], safe_items, safe[12])
+		else:
+			# 慢客机（level>=1）不再转发"别人的"状态，优先保住它自己的操作
+			for _pid in multiplayer.get_peers():
+				if int(_congested_peers.get(_pid, 0)) >= 1:
+					continue
+				rpc_id(_pid, "_apply_player_state", peer_id, safe[0], safe[1], safe[2], safe[3], safe[4], safe[5], safe[6], safe[7], safe[8], safe[9], safe[10], safe[11], safe_items, safe[12])
 
 
 @rpc("authority", "call_remote", "unreliable_ordered", 1)
@@ -4692,14 +8183,20 @@ func _apply_player_state(
 	peer_id: int, position: Vector2, velocity: Vector2, look_position: Vector2,
 	hp: int, ammo: int, sprite_y: float = -17.0, state: int = 0,
 	character_state: int = 0, heading: Vector2 = Vector2.ZERO, max_hp: int = -1,
-	t_hp: int = 0, max_t_hp: int = -1
+	t_hp: int = 0, max_t_hp: int = -1, items: Dictionary = {}, corruption: int = 0
 ) -> void:
 	# 客户端：收到房主的玩家状态即视为房主存活（战斗期 ~20Hz，比心跳更密）
 	if not multiplayer.is_server():
 		_last_host_packet_msec = Time.get_ticks_msec()
 	var proxy: Node = _get_player_proxy(peer_id)
 	if proxy != null and proxy.has_method("apply_state"):
-		proxy.apply_state(position, velocity, look_position, hp, ammo, sprite_y, state, character_state, heading, max_hp, t_hp, max_t_hp)
+		proxy.apply_state(position, velocity, look_position, hp, ammo, sprite_y, state, character_state, heading, max_hp, t_hp, max_t_hp, corruption)
+	# 落后时只跳「道具视觉刷新」，位置照常应用：道具状态每 50ms 全量重发，跳一次不丢数值；
+	# 而一次道具刷新要遍历全部道具并比对外观，突发积压时是明显浪费。
+	if _visual_backlog_drop():
+		net_item_state_skipped += 1
+		return
+	_apply_item_states(peer_id, items)
 
 
 # ---------------- 玩家 ID / 头顶名牌 ----------------
@@ -4931,7 +8428,65 @@ func register_enemy_spawn(enemy: Node, scene_path: String) -> void:
 		if not comp.damage_taken.is_connected(dmg_cb):
 			comp.damage_taken.connect(dmg_cb)
 	_connect_enemy_parts(enemy, net_id)
-	rpc("_spawn_enemy_remote", net_id, scene_path, enemy.global_position, max_hp, hp, hp_multiplier, damage_multiplier, _enemy_part_hps(enemy))
+	_connect_enemy_despawn(enemy)
+	rpc("_spawn_enemy_remote", net_id, scene_path, enemy.global_position, max_hp, hp, hp_multiplier, damage_multiplier, _enemy_part_hps(enemy), str(enemy.get_meta("chip_id", "")))
+
+
+# 镜像出生在 (0,0) 时先挂"待首帧"标记：MapBounds 会跳过它们，避免整批被拽进地图
+func _mark_mirror_pending(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	node.set_meta("coop_pending_snapshot", true)
+	var tree := get_tree()
+	if tree == null:
+		node.remove_meta("coop_pending_snapshot")
+		return
+	_clear_mirror_pending_later(node, tree)
+
+
+func _clear_mirror_pending_later(node: Node, tree: SceneTree) -> void:
+	await tree.create_timer(1.5).timeout
+	if node != null and is_instance_valid(node) and node.has_meta("coop_pending_snapshot"):
+		node.remove_meta("coop_pending_snapshot")
+
+# 镜像材质隔离：同一场景的多份实例共享 SubResource 材质，受击闪白/描边会互相串联。
+# 只对镜像做 duplicate()，本机实体保持共享（省内存）。
+var _mirror_mat_sites: Dictionary = {}   # scene_path -> Array[NodePath]（需要复制的材质位点，按场景缓存）
+
+
+func _duplicate_mirror_materials_full(root: Node) -> void:
+	for n in root.find_children("*", "CanvasItem", true, false):
+		var item := n as CanvasItem
+		if item == null or item.material == null:
+			continue
+		if item.material is ShaderMaterial or item.material is CanvasItemMaterial:
+			item.material = item.material.duplicate()
+
+
+func _isolate_mirror_materials(root: Node) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var key: String = str(root.scene_file_path)
+	if key == "":
+		_duplicate_mirror_materials_full(root)
+		return
+	# 首次按场景遍历一次并记住"哪些节点有材质"；之后只复制这些位点，省掉每次的 find_children
+	var sites = _mirror_mat_sites.get(key)
+	if sites == null:
+		sites = []
+		for n in root.find_children("*", "CanvasItem", true, false):
+			var item := n as CanvasItem
+			if item == null or item.material == null:
+				continue
+			if item.material is ShaderMaterial or item.material is CanvasItemMaterial:
+				sites.append(root.get_path_to(n))
+		_mirror_mat_sites[key] = sites
+	for path in sites:
+		var n2 = root.get_node_or_null(path)
+		if n2 is CanvasItem:
+			var ci := n2 as CanvasItem
+			if ci.material != null:
+				ci.material = ci.material.duplicate()
 
 
 func _attach_enemy_proxy(enemy: Node, net_id: int, server_owned: bool) -> void:
@@ -5000,6 +8555,7 @@ func _register_existing_test_room_enemies() -> void:
 			if enemy.get("stats") != null and enemy.stats.has_signal("is_dead"):
 				_connect_enemy_dead(enemy)
 			_connect_enemy_parts(enemy, net_id)
+			_connect_enemy_despawn(enemy)
 			_attach_enemy_proxy(enemy, net_id, true)
 		else:
 			_attach_enemy_proxy(enemy, net_id, false)
@@ -5352,6 +8908,7 @@ func dev_resend_existing() -> void:
 		return
 	for id in multiplayer.get_peers():
 		_send_existing_enemies_to_peer(int(id))
+		_send_boss_visual_states_to_peer(int(id))
 	print("[etn_coop] dev-resend existing to peers=%d enemies=%d" % [multiplayer.get_peers().size(), enemy_by_net_id.size()])
 
 
@@ -5488,6 +9045,31 @@ func _connect_enemy_dead(enemy: Node) -> void:
 		enemy.stats.is_dead.connect(dead_cb, CONNECT_ONE_SHOT)
 
 
+# 非死亡移除同步：host 的「乱入 Boss 离场 / round_end 清场 / game_over」等路径直接 queue_free，
+# 不会 emit is_dead；若不广播，客机镜像（含自带 BossHP 血条）会永久残留
+# （main.enemy_clear_unit 明确跳过 "BOSS" 组，没有其它回收通道）。
+# 死亡路径先由 _on_server_enemy_dead 抹掉映射、节点之后才离树，故本回调对普通死亡必然早退，
+# 既不截断客机死亡动画，也不影响原来的 BOSS_DEATH_DESPAWN_SEC 兜底。
+func _connect_enemy_despawn(enemy: Node) -> void:
+	if enemy == null or not is_instance_valid(enemy):
+		return
+	var cb := Callable(self, "_on_server_enemy_exiting").bind(enemy)
+	if not enemy.tree_exiting.is_connected(cb):
+		enemy.tree_exiting.connect(cb)
+
+
+func _on_server_enemy_exiting(enemy: Node) -> void:
+	if not is_lan_game or not multiplayer.is_server() or not _net_connected():
+		return
+	if enemy == null or not is_instance_valid(enemy) or not enemy.has_meta("net_id"):
+		return
+	var net_id: int = int(enemy.get_meta("net_id"))
+	if enemy_by_net_id.get(net_id) != enemy:
+		return
+	_forget_enemy_net_id(net_id)
+	rpc("_despawn_enemy_remote", net_id)
+
+
 func _on_server_enemy_dead(enemy: Node) -> void:
 	if not _net_connected():
 		return
@@ -5534,9 +9116,35 @@ func _play_enemy_death_remote(net_id: int, icon: String, position: Vector2) -> v
 	if multiplayer.is_server():
 		return
 	var enemy = enemy_by_net_id.get(net_id)
-	if enemy != null and is_instance_valid(enemy) and enemy.has_method("play_network_death"):
+	if enemy != null and is_instance_valid(enemy):
+		if enemy.has_method("play_network_death"):
+			return
+		# 客机已预测致死并播过死亡演出：host 确认时不要再播一次（否则死亡动画/粒子放两遍）
+		if enemy.get_meta("predicted_dead", false):
+			return
+	if _death_fx_recent(net_id):
 		return
+	_mark_death_fx(net_id)
 	_play_enemy_death(icon, position)
+
+
+# 死亡演出去重：预测致死与 host 确认可能各触发一次，按 net_id 记录最近一次播放
+var _death_fx_played: Dictionary = {}
+
+func _mark_death_fx(net_id: int) -> void:
+	if net_id <= 0:
+		return
+	_death_fx_played[net_id] = Time.get_ticks_msec()
+	if _death_fx_played.size() > 128:
+		var now: int = Time.get_ticks_msec()
+		for k in _death_fx_played.keys():
+			if now - int(_death_fx_played[k]) > 10000:
+				_death_fx_played.erase(k)
+
+func _death_fx_recent(net_id: int) -> bool:
+	if net_id <= 0 or not _death_fx_played.has(net_id):
+		return false
+	return Time.get_ticks_msec() - int(_death_fx_played[net_id]) < 3000
 
 
 func _play_enemy_death(icon: String, position: Vector2) -> void:
@@ -5562,6 +9170,35 @@ func _play_enemy_death(icon: String, position: Vector2) -> void:
 	SoundManager.play_sfx("DeadSounds")
 
 
+# 慢客机：level>=2 时只发它附近 ≤900px 的敌人（快照裁剪），减少其下行压力
+func _filter_snapshot_for_peer(peer_id: int, ids: PackedInt32Array, pos: PackedVector2Array, states: PackedInt32Array, conv: PackedInt32Array, gauge: PackedInt32Array, level: int) -> Array:
+	var out_ids := PackedInt32Array()
+	var out_pos := PackedVector2Array()
+	var out_states := PackedInt32Array()
+	var out_conv := PackedInt32Array()
+	var out_gauge := PackedInt32Array()
+	var center := Vector2.ZERO
+	var has_center: bool = false
+	if level >= 2:
+		var mirror = player_by_peer_id.get(peer_id)
+		if mirror != null and is_instance_valid(mirror) and mirror is Node2D:
+			center = (mirror as Node2D).global_position
+			has_center = true
+	var n: int = ids.size() / 2
+	for k in n:
+		if has_center:
+			var p: Vector2 = pos[k * 2]
+			if p.distance_squared_to(center) > 900.0 * 900.0:
+				continue
+		out_ids.append(ids[k * 2])
+		out_ids.append(ids[k * 2 + 1])
+		out_pos.append(pos[k * 2])
+		out_pos.append(pos[k * 2 + 1])
+		out_states.append(states[k])
+		out_conv.append(conv[k])
+		out_gauge.append(gauge[k])
+	return [out_ids, out_pos, out_states, out_conv, out_gauge]
+
 func _send_enemy_snapshot() -> void:
 	if multiplayer.get_peers().is_empty():
 		return
@@ -5585,7 +9222,6 @@ func _send_enemy_snapshot() -> void:
 			hp = int(enemy.stats.hp)
 		var pos: Vector2 = enemy.global_position
 		var vel: Vector2 = enemy.velocity if enemy.get("velocity") != null else Vector2.ZERO
-		_record_enemy_pos(net_id, now, pos)
 		var st: int = -1
 		var sm = enemy.get("state_machine")
 		if sm != null and is_instance_valid(sm):
@@ -5622,18 +9258,40 @@ func _send_enemy_snapshot() -> void:
 			_enemy_snap_next_tick.erase(k)
 	var total: int = ids_and_hp.size() / 2
 	var i: int = 0
-	var limit: int = maxi(1, enemy_snapshot_batch_limit)
+	var limit: int = maxi(1, _snapshot_entity_limit())
+	var congested: Array = []
+	for pid in multiplayer.get_peers():
+		if int(_congested_peers.get(pid, 0)) > 0:
+			congested.append(pid)
 	while i < total:
 		var n: int = mini(limit, total - i)
-		rpc(
-			"_enemy_snapshot",
-			ids_and_hp.slice(i * 2, (i + n) * 2),
-			positions_and_velocities.slice(i * 2, (i + n) * 2),
-			states.slice(i, i + n),
-			conv_flags.slice(i, i + n),
-			gauges.slice(i, i + n)
-		)
-		net_snapshot_sends += 1
+		var c_ids: PackedInt32Array = ids_and_hp.slice(i * 2, (i + n) * 2)
+		var c_pos: PackedVector2Array = positions_and_velocities.slice(i * 2, (i + n) * 2)
+		var c_states: PackedInt32Array = states.slice(i, i + n)
+		var c_conv: PackedInt32Array = conv_flags.slice(i, i + n)
+		var c_gauge: PackedInt32Array = gauges.slice(i, i + n)
+		if congested.is_empty():
+			rpc("_enemy_snapshot", c_ids, c_pos, c_states, c_conv, c_gauge)
+			net_snapshot_sends += 1
+			send_snap_bytes += n * 20 + 24
+		else:
+			for pid in multiplayer.get_peers():
+				if congested.has(pid):
+					continue
+				rpc_id(pid, "_enemy_snapshot", c_ids, c_pos, c_states, c_conv, c_gauge)
+				net_snapshot_sends += 1
+				send_snap_bytes += n * 20 + 24
+			for pid in congested:
+				var lvl: int = int(_congested_peers.get(pid, 0))
+				var step: int = 2 if lvl <= 1 else 3
+				if _enemy_snap_tick % step != 0:
+					continue
+				var f: Array = _filter_snapshot_for_peer(pid, c_ids, c_pos, c_states, c_conv, c_gauge, lvl)
+				if (f[0] as PackedInt32Array).is_empty():
+					continue
+				rpc_id(pid, "_enemy_snapshot", f[0], f[1], f[2], f[3], f[4])
+				net_snapshot_sends += 1
+				send_snap_bytes += (f[0] as PackedInt32Array).size() / 2 * 20 + 24
 		net_snapshot_entities += n
 		i += n
 
@@ -5655,7 +9313,29 @@ func _snapshot_cadence_mult(enemy: Node) -> int:
 	return 3
 
 
+func _send_boss_visual_states_to_peer(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not _peer_online(peer_id):
+		return
+	for net_id in enemy_by_net_id.keys():
+		var enemy = enemy_by_net_id[net_id]
+		if enemy == null or not is_instance_valid(enemy):
+			continue
+		if not enemy.has_method("get_network_boss_visual_state"):
+			continue
+		var state = enemy.call("get_network_boss_visual_state")
+		if not (state is Dictionary) or state.is_empty():
+			continue
+		if bool(state.get("left", false)):
+			rpc_id(peer_id, "_remote_boss_event", "goliath_visual", {"fn": "destroy_left_arm_visual", "net_id": int(net_id)})
+		if bool(state.get("right", false)):
+			rpc_id(peer_id, "_remote_boss_event", "goliath_visual", {"fn": "destroy_right_arm_visual", "net_id": int(net_id)})
+
+
 func _send_existing_enemies_to_peer(peer_id: int) -> void:
+	if not _peer_online(peer_id):
+		return
 	for net_id in enemy_by_net_id.keys():
 		var enemy = enemy_by_net_id[net_id]
 		if enemy == null or not is_instance_valid(enemy):
@@ -5673,7 +9353,7 @@ func _send_existing_enemies_to_peer(peer_id: int) -> void:
 			hp = int(enemy.stats.hp)
 			hp_multiplier = float(enemy.stats.max_hp_mult)
 			damage_multiplier = float(enemy.stats.Enemy_damage_mult)
-		rpc_id(peer_id, "_spawn_enemy_remote", int(net_id), str(enemy_scene_by_net_id[net_id]), enemy.global_position, max_hp, hp, hp_multiplier, damage_multiplier, _enemy_part_hps(enemy))
+		rpc_id(peer_id, "_spawn_enemy_remote", int(net_id), str(enemy_scene_by_net_id[net_id]), enemy.global_position, max_hp, hp, hp_multiplier, damage_multiplier, _enemy_part_hps(enemy), str(enemy.get_meta("chip_id", "")))
 
 
 func _reset_enemy_sync() -> void:
@@ -5684,9 +9364,18 @@ func _reset_enemy_sync() -> void:
 	_snapshot_timer = 0.0
 	_enemy_snap_cache.clear()
 	last_attacker_by_net_id.clear()
-	_enemy_pos_history.clear()
+	_pending_enemy_buff_events.clear()
 	net_hits_accepted = 0
 	net_hits_rejected = 0
+
+
+# 采集发生在预测扣血/命中闭包之前，避免满血条件、距离与对象池状态被后续动作改变。
+func _prepare_enemy_hit(enemy: Node, data: DamageData) -> Dictionary:
+	var component: Node = _health_component_of(enemy)
+	var resolved: int = int(component.resolve_damage(data)) if component != null else 0
+	var cfg: Dictionary = _damage_to_dict(data)
+	cfg["resolved_damage"] = resolved
+	return cfg
 
 
 func _damage_to_dict(d: DamageData) -> Dictionary:
@@ -5726,7 +9415,7 @@ func _health_component_of(node: Node) -> Node:
 func _spawn_enemy_remote(
 	net_id: int, scene_path: String, position: Vector2,
 	max_hp: int = 0, hp: int = 0, hp_multiplier: float = 1.0, damage_multiplier: float = 1.0,
-	part_hps: PackedInt32Array = PackedInt32Array()
+	part_hps: PackedInt32Array = PackedInt32Array(), chip_id: String = ""
 ) -> void:
 	if multiplayer.is_server() or enemy_by_net_id.has(net_id):
 		return
@@ -5735,8 +9424,13 @@ func _spawn_enemy_remote(
 	if root == null or scene == null:
 		return
 	var enemy: Node = scene.instantiate()
+	_mark_mirror_pending(enemy)
+	# 同一场景的多份镜像会共享贴图材质 → 受击闪白会串（A 被打 B 也闪）。镜像单独复制材质。
+	_isolate_mirror_materials(enemy)
 	root.add_child(enemy)
 	enemy.global_position = position
+	if chip_id != "":
+		enemy.set_meta("chip_id", chip_id)
 	_attach_enemy_proxy(enemy, net_id, false)
 	if enemy.get("stats") != null and enemy.stats != null:
 		enemy.stats.max_hp_mult = hp_multiplier
@@ -5854,10 +9548,8 @@ func _server_enemy_hit(net_id: int, cfg: Dictionary, victim_pos: Vector2) -> voi
 	if component == null or not component.has_method("take_damage"):
 		return
 	var attacker: int = multiplayer.get_remote_sender_id()
-	# 客户端视角受害者位置非有限（NaN/INF）→ 视为未同步，跳过回滚合理性校验而不误伤合法命中
-	if not (is_finite(victim_pos.x) and is_finite(victim_pos.y)):
-		victim_pos = Vector2.ZERO
-	# 轻量合理性校验（保持客户端权威，仅拦明显异常：尸体/超距/回滚位置不符）
+	# victim_pos 仅为协议兼容保留，不再参与校验（回滚合理性校验已按信任模型移除）
+	# 轻量校验：只拦「已死亡的敌人」（玩法正确性），其余放行
 	if not _validate_enemy_hit(enemy, attacker, victim_pos):
 		net_hits_rejected += 1
 		return
@@ -5868,78 +9560,253 @@ func _server_enemy_hit(net_id: int, cfg: Dictionary, victim_pos: Vector2) -> voi
 	last_attacker_by_net_id[net_id] = attacker
 	# 抑制本体自然表现（飘字/闪白），由 mod 按来源频率统一回放（host 侧客机命中 = 远程来源）
 	var hp_before: int = int(enemy.stats.hp) if enemy.get("stats") != null else 0
-	component.take_damage(data, true, true)
+	# 命中数字取真实结算回调；HP 差只用于记分，避免截断斩杀的过量伤害。
+	var hit_amount: Array[int] = [0]
+	data.on_damage_dealt.append(func(_target, amount): hit_amount[0] = int(amount))
+	component.take_damage(data, true, true, int(safe_cfg.get("resolved_damage", -1)))
 	var hp_after: int = int(enemy.stats.hp) if enemy.get("stats") != null else 0
-	var actual: int = maxi(0, hp_before - hp_after)
+	var actual: int = hit_amount[0]
 	if actual > 0:
-		_add_team_damage(attacker, actual)
+		_add_team_damage(attacker, maxi(0, hp_before - hp_after))
 		var killed: bool = hp_before > 0 and hp_after <= 0
 		_replay_hit_feedback(enemy, data, actual, true)
-		rpc("_remote_hit_feedback", net_id, actual, safe_cfg, attacker, true)
-		if attacker != multiplayer.get_unique_id():
+		for _fp in multiplayer.get_peers():
+			if _fp == attacker:
+				continue
+			rpc_id(_fp, "_remote_hit_feedback", net_id, actual, safe_cfg, attacker, true)
+		if attacker != multiplayer.get_unique_id() and _peer_online(attacker):
 			# 归属端在本机发射 enemy_damage_taken(_dead) 触发其道具/PS（host 端已被 suppress_proc 抑制）
 			rpc_id(attacker, "_remote_enemy_proc", net_id, actual, _damage_to_dict(data), killed, _enemy_score(enemy))
 
 
-# host 记录敌人位置历史（供命中回滚合理性校验）
-func _record_enemy_pos(net_id: int, t: int, p: Vector2) -> void:
-	var arr = _enemy_pos_history.get(net_id)
-	if arr == null:
-		arr = []
-		_enemy_pos_history[net_id] = arr
-	arr.append({"t": t, "p": p})
-	while arr.size() > HIT_HISTORY_MAX:
-		arr.remove_at(0)
-
-
-# 轻量命中校验：目标存活 + 攻击者距离 + 客户端所见位置与 host 历史轨迹相符（favor-the-shooter）
-func _validate_enemy_hit(enemy: Node, attacker: int, victim_pos: Vector2) -> bool:
-	if enemy.get("stats") != null and enemy.stats != null and int(enemy.stats.hp) <= 0 and not bool(enemy.stats.get("is_test_target")):
-		return false
-	var ap = _local_or_remote_player(attacker)
-	if ap is Node2D and enemy is Node2D:
-		if (ap as Node2D).global_position.distance_to((enemy as Node2D).global_position) > HIT_VALIDATE_MAX_DIST:
-			return false
-	# 回滚合理性：仅当客户端上报了有效位置且 host 有历史时校验（(0,0) 视为未同步 → 跳过，避免误伤）
-	if victim_pos.length_squared() > 1.0 and enemy is Node2D and enemy.has_meta("net_id"):
-		var expected: Vector2 = _enemy_expected_pos(int(enemy.get_meta("net_id")))
-		if expected != Vector2.INF and victim_pos.distance_to(expected) > HIT_VALIDATE_TOL:
-			return false
-	return true
-
-
-# 估算攻击者视角时刻该敌人的位置（host 历史中最接近 now - (rtt/2 + 插值延迟) 的点）
-func _enemy_expected_pos(net_id: int) -> Vector2:
-	var arr = _enemy_pos_history.get(net_id)
-	if arr == null or arr.is_empty():
-		return Vector2.INF
-	var interp_ms: float = SnapshotBuffer.compute_delay(ENEMY_SNAPSHOT_INTERVAL, net_rtt_ms, net_jitter_ms) * 1000.0
-	var target_t: int = Time.get_ticks_msec() - int(net_rtt_ms * 0.5 + interp_ms)
-	var best_p: Vector2 = Vector2.INF
-	var best_dt: int = 1 << 30
-	for e in arr:
-		var dt: int = absi(int(e["t"]) - target_t)
-		if dt < best_dt:
-			best_dt = dt
-			best_p = e["p"]
-	return best_p
+# 命中校验只剩「目标存活」这一玩法正确性检查；位置回滚与超距拦截属反作弊，
+# 已按好友房默认可信的信任模型移除（见 docs/LEARNINGS.md「联机信任模型」）。
+# attacker / victim_pos 保留为参数占位，避免改动 RPC 签名与协议。
+func _validate_enemy_hit(enemy: Node, _attacker: int, _victim_pos: Vector2) -> bool:
+	return not (enemy.get("stats") != null and enemy.stats != null and int(enemy.stats.hp) <= 0 and not bool(enemy.stats.get("is_test_target")))
 
 
 # ---------------- 子弹/视觉同步 ----------------
 
+# 纯表现队列入队（封顶）：超限丢弃新条目——视觉缺失可接受，优先保住带宽与帧时间。
+func _queue_visual(entry: Dictionary, reliable: bool) -> void:
+	if reliable:
+		if _pending_visual_reliable.size() < PENDING_VISUAL_RELIABLE_MAX:
+			_pending_visual_reliable.append(entry)
+	elif _pending_visual.size() < PENDING_VISUAL_MAX:
+		_pending_visual.append(entry)
+
+
+func _queue_effect(entry: Dictionary) -> void:
+	# 一次性特效（无 eid）带兜底 TTL：远端克隆若没等到 idle_state，由它保证不永久残留
+	if str(entry.get("eid", "")) == "" and not entry.has("ttl"):
+		entry["ttl"] = 2500
+	if _pending_effects.size() < PENDING_EFFECT_MAX:
+		_pending_effects.append(entry)
+
+
+func _vis_out_codec():
+	if _vis_codec_out == null:
+		_vis_codec_out = VisualCodecScript.new()
+		_vis_codec_out.setup(BULLET_PROP_NAMES, EFFECT_PROP_NAMES)
+	return _vis_codec_out
+
+
+func _vis_in_codec(sender: int):
+	var c = _vis_codec_in.get(sender)
+	if c == null:
+		c = VisualCodecScript.new()
+		c.setup(BULLET_PROP_NAMES, EFFECT_PROP_NAMES)
+		_vis_codec_in[sender] = c
+	return c
+
+
+# 解码收到的视觉批；失败时计数并留痕（二进制不可读，必须可观测）
+func _decode_visual_batch(packed: PackedByteArray, sender: int) -> Array:
+	if packed == null or packed.is_empty():
+		return []
+	var out: Array = _vis_in_codec(sender).decode_batch(packed)
+	if out.is_empty() and packed.size() > 2:
+		net_vis_codec_err += 1
+		if net_vis_codec_err <= 3:
+			Trail.mark("vis_codec", "decode failed sender=%d bytes=%d" % [sender, packed.size()])
+	vis_rx += out.size()
+	if _vis_dump:
+		for e in out:
+			if not (e is Dictionary):
+				continue
+			var sc: String = str(e.get("s", ""))
+			if _vis_dump_seen.has(sc):
+				continue
+			_vis_dump_seen[sc] = true
+			Trail.mark("vis_entry", "rx sender=%d %s" % [sender, JSON.stringify(e)])
+	return out
+
+
+# 每帧最多发送的视觉条目：大波次（爆炸/弹幕）拆到多帧，避免单帧编码+广播尖峰
+const VIS_MAX_PER_FRAME: int = 24
+const VIS_QUEUE_MAX: int = 200
+
+
+func _take_visual_batch(queue_name: String) -> Array:
+	var queue: Array = get(queue_name)
+	if queue.is_empty():
+		return []
+	# 上限兜底：极端战斗下若每帧 24 条仍追不上，丢最旧的，避免队列无限增长
+	if queue.size() > VIS_QUEUE_MAX:
+		var drop: int = queue.size() - VIS_QUEUE_MAX
+		set(queue_name, queue.slice(drop))
+		vis_overflow += drop
+		_note_visual_dropped(drop)
+		queue = get(queue_name)
+	if queue.size() <= VIS_MAX_PER_FRAME:
+		set(queue_name, [])
+		return queue
+	var take: Array = queue.slice(0, VIS_MAX_PER_FRAME)
+	set(queue_name, queue.slice(VIS_MAX_PER_FRAME))
+	vis_defer += int(get(queue_name).size())
+	return take
+
+
+# 转场期预热高频视觉场景（实例化 + 释放）：把资源加载/节点构建的尖刺挪出战斗
+func _prewarm_visuals() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	var layer := tree.get_first_node_in_group("SELayer")
+	if layer == null:
+		return
+	for sp in ["res://scenes/weapon/player_bullet.tscn", "res://scenes/weapon/muzzle_flash.tscn", "res://scenes/effects/explosion.tscn"]:
+		if not ResourceLoader.exists(sp):
+			continue
+		var scene := load(sp) as PackedScene
+		if scene == null:
+			continue
+		var n: Node = scene.instantiate()
+		if n == null:
+			continue
+		layer.add_child(n)
+		if n is Node2D:
+			(n as Node2D).global_position = Vector2(-10000.0, -10000.0)
+		n.set_meta("coop_prewarm", true)
+		_finish_prewarm(tree, n)
+
+
+func _finish_prewarm(tree: SceneTree, node: Node) -> void:
+	await tree.process_frame
+	if node != null and is_instance_valid(node):
+		node.queue_free()
+
+# ---------------- 命中合并（高射速角色的主要带宽来源） ----------------
+# 每发子弹命中原本各发一条 RPC（含 _damage_to_dict 大字典）→ 客机上行可达 140+ KB/s。
+# 现在按目标合并到 100ms 窗口内一条，伤害求和、暴击取或、只带精简字段。
+
+const HIT_MERGE_MSEC: int = 100
+const HIT_MERGE_MAX: int = 24
+var _pending_hits: Dictionary = {}
+var _hit_flush_msec: int = 0
+var snd_hit_bytes: int = 0
+var hit_n: int = 0
+var hit_merge: int = 0
+
+
+func _compact_hit_cfg(cfg: Dictionary) -> Dictionary:
+	# 只去掉体积最大且 host 不需要的字段（source_node 是完整节点路径字符串）
+	# 其余 damage/type/source/flags/knockback/direction/center 必须保留：它们决定伤害类型与手感
+	var out: Dictionary = cfg.duplicate(true)
+	out.erase("source_node")
+	return out
+
+
+func _queue_enemy_hit(net_id: int, cfg: Dictionary, victim_pos: Vector2) -> void:
+	if not is_lan_game or multiplayer.is_server():
+		return
+	var key: String = str(net_id)
+	var rec = _pending_hits.get(key)
+	if rec == null:
+		_pending_hits[key] = {
+			"dmg": int(cfg.get("resolved_damage", 0)),
+			"crit": bool(cfg.get("crit", false)),
+			"cfg": _compact_hit_cfg(cfg),
+			"pos": victim_pos,
+			"count": 1,
+		}
+	else:
+		rec["dmg"] = int(rec["dmg"]) + int(cfg.get("resolved_damage", 0))
+		rec["crit"] = bool(rec["crit"]) or bool(cfg.get("crit", false))
+		rec["pos"] = victim_pos
+		rec["count"] = int(rec["count"]) + 1
+		_pending_hits[key] = rec
+
+
+# 部件命中并入同一个合并窗口（key 用 net_id#part），避免多部件 BOSS 每次命中发一条
+func _queue_part_hit(net_id: int, part_index: int, cfg: Dictionary, victim_pos: Vector2) -> void:
+	if not is_lan_game or multiplayer.is_server():
+		return
+	var key: String = "%d#%d" % [net_id, part_index]
+	var rec = _pending_hits.get(key)
+	if rec == null:
+		_pending_hits[key] = {
+			"dmg": int(cfg.get("resolved_damage", 0)),
+			"crit": bool(cfg.get("crit", false)),
+			"cfg": _compact_hit_cfg(cfg),
+			"pos": victim_pos,
+			"count": 1,
+			"part": [net_id, part_index],
+		}
+	else:
+		rec["dmg"] = int(rec["dmg"]) + int(cfg.get("resolved_damage", 0))
+		rec["crit"] = bool(rec["crit"]) or bool(cfg.get("crit", false))
+		rec["pos"] = victim_pos
+		rec["count"] = int(rec["count"]) + 1
+		_pending_hits[key] = rec
+
+func _flush_enemy_hits() -> void:
+	if _pending_hits.is_empty():
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _hit_flush_msec < HIT_MERGE_MSEC and _pending_hits.size() < HIT_MERGE_MAX:
+		return
+	_hit_flush_msec = now
+	var sendable: bool = _net_sendable()
+	for key in _pending_hits.keys():
+		var rec: Dictionary = _pending_hits[key]
+		_pending_hits.erase(key)
+		var cfg: Dictionary = rec.get("cfg", {})
+		cfg["resolved_damage"] = int(rec.get("dmg", 0))
+		cfg["crit"] = bool(rec.get("crit", false))
+		var count: int = int(rec.get("count", 1))
+		hit_n += count
+		hit_merge += maxi(0, count - 1)
+		var bytes: int = 120 + int(rec.get("dmg", 0)) % 7
+		snd_hit_bytes += bytes
+		if rec.has("part"):
+			var pk: Array = rec["part"]
+			if _tx_evt("part", bytes) and sendable:
+				rpc_id(1, "_server_enemy_part_hit", int(pk[0]), int(pk[1]), cfg)
+		else:
+			_tx_evt("hit", bytes)
+			if sendable:
+				rpc_id(1, "_server_enemy_hit", int(key), cfg, rec.get("pos", Vector2.ZERO))
+var _vis_sweep_msec: int = 0
+
+
 func _flush_visuals() -> void:
-	if not _pending_visual.is_empty():
-		var batch: Array = _pending_visual.duplicate()
-		_pending_visual.clear()
-		_send_visual_batches(batch, "_spawn_visual_bullet_batch", "_server_visual_bullet_batch")
-	if not _pending_visual_reliable.is_empty():
-		var rbatch: Array = _pending_visual_reliable.duplicate()
-		_pending_visual_reliable.clear()
-		_send_visual_batches(rbatch, "_spawn_visual_bullet_reliable_batch", "_server_visual_bullet_reliable_batch")
-	if not _pending_effects.is_empty():
-		var ebatch: Array = _pending_effects.duplicate()
-		_pending_effects.clear()
-		_send_visual_batches(ebatch, "_spawn_visual_effect_batch", "_server_visual_effect_batch")
+	var _sweep_now: int = Time.get_ticks_msec()
+	if _sweep_now - _vis_sweep_msec > 5000:
+		_vis_sweep_msec = _sweep_now
+		_visual.sweep_idle_visuals()
+	var batch: Array = _take_visual_batch("_pending_visual")
+	if not batch.is_empty():
+		_send_visual_batches(batch, "_spawn_visual_bullet_batch", "_server_visual_bullet_batch", VisualCodecScript.KIND_BULLET)
+	var rbatch: Array = _take_visual_batch("_pending_visual_reliable")
+	if not rbatch.is_empty():
+		_send_visual_batches(rbatch, "_spawn_visual_bullet_reliable_batch", "_server_visual_bullet_reliable_batch", VisualCodecScript.KIND_BULLET)
+	var ebatch: Array = _take_visual_batch("_pending_effects")
+	if not ebatch.is_empty():
+		_send_visual_batches(ebatch, "_spawn_visual_effect_batch", "_server_visual_effect_batch", VisualCodecScript.KIND_EFFECT)
 
 
 # ---------------- 持续视觉状态通道（player_laser_beam / murky_hand_scythe 等） ----------------
@@ -5948,19 +9815,42 @@ func _flush_visuals() -> void:
 #  - 光束（network_get_beam_state）：枪口 + 各段角度 + 各段锁定目标 net_id；
 #  - 通用视觉（network_get_visual_state）：世界坐标 + 朝向 + 缩放。
 # 位置在本体 _physics_process 里向目标点插值，避免 20Hz 状态造成跳变。
+# 持续视觉变化才发：内容签名 + 2s 心跳，静止时几乎不占带宽。
+var _follow_sig: Dictionary = {}
+var _follow_sig_msec: Dictionary = {}
+const FOLLOW_RESYNC_MSEC: int = 2000
+
+
+func _follow_should_send(eid: String, sig: String) -> bool:
+	var now: int = Time.get_ticks_msec()
+	if str(_follow_sig.get(eid, "")) == sig and now - int(_follow_sig_msec.get(eid, 0)) < FOLLOW_RESYNC_MSEC:
+		return false
+	_follow_sig[eid] = sig
+	_follow_sig_msec[eid] = now
+	return true
+
+
 func _flush_follow_states(delta: float) -> void:
 	_follow_timer -= delta
 	if _follow_timer > 0.0:
 		return
-	_follow_timer = FOLLOW_SYNC_INTERVAL
+	_follow_timer = FOLLOW_SYNC_INTERVAL * (2.0 if is_relay else 1.0) * _follow_interval_scale()
 	var batch: Array = []
 	for eid in _follow_nodes.keys():
 		var node = _follow_nodes[eid]
 		if node == null or not is_instance_valid(node):
 			_follow_nodes.erase(eid)
 			continue
-		# 视觉通道节点 idle 时 net_effect_id 不回收，跳过隐藏态以免持续发送无效状态。
+		# 通用持续视觉（network_get_visual_state，如镰刀）idle 时必须显式通知远端隐藏：
+		# 远端克隆的 _physics_process 被 _net_remote_driven 跳过本地归位，收不到 idle 会停在
+		# 最后位置永久残留。节点级节流：转入 idle 立即发一次，之后每 FOLLOW_IDLE_RESYNC_MSEC 重发。
+		# 光束（network_get_beam_state）走 on_projectile_despawned 的可靠 despawn，不在此发空闲态。
 		if node.get("is_idle") != null and int(node.is_idle) == 1:
+			if not node.has_method("network_get_beam_state") and node.has_method("network_get_visual_state"):
+				var now: int = Time.get_ticks_msec()
+				if now - int(node.get_meta("_coop_idle_sent_ms", 0)) >= FOLLOW_IDLE_RESYNC_MSEC:
+					node.set_meta("_coop_idle_sent_ms", now)
+					batch.append({"eid": str(eid), "h": true})
 			continue
 		if node.has_method("network_get_beam_state"):
 			var st = node.call("network_get_beam_state")
@@ -5968,6 +9858,11 @@ func _flush_follow_states(delta: float) -> void:
 				continue
 			var p = st.get("p", Vector2.ZERO)
 			if not (p is Vector2) or not (p as Vector2).is_finite():
+				continue
+			var a_val = st.get("a", PackedFloat32Array())
+			var t_val = st.get("t", PackedInt32Array())
+			# 内容没变就只走 2s 心跳，静止光束不再按 20Hz 重复发
+			if not _follow_should_send(str(eid), "%.1f,%.1f|%s|%s" % [(p as Vector2).x, (p as Vector2).y, str(a_val), str(t_val)]):
 				continue
 			batch.append({
 				"eid": str(eid),
@@ -5982,6 +9877,10 @@ func _flush_follow_states(delta: float) -> void:
 			var vp = vs.get("p", Vector2.ZERO)
 			if not (vp is Vector2) or not (vp as Vector2).is_finite():
 				continue
+			var v_sc = vs.get("sc", Vector2.ONE)
+			var v_r = vs.get("r", 0.0)
+			if not _follow_should_send(str(eid), "%.1f,%.1f|%s|%s" % [(vp as Vector2).x, (vp as Vector2).y, str(v_r), str(v_sc)]):
+				continue
 			batch.append({
 				"eid": str(eid),
 				"p": vp,
@@ -5990,8 +9889,16 @@ func _flush_follow_states(delta: float) -> void:
 			})
 	if batch.is_empty():
 		return
+	var follow_est: int = _est_follow_batch_bytes(batch)
+	if not multiplayer.is_server() and not _tx_evt("follow", follow_est):
+		_follow_pressure_until = Time.get_ticks_msec() + 3000
+		return
+	send_follow_bytes += follow_est
 	if multiplayer.is_server():
-		rpc("_remote_effect_follow_batch", batch)
+		for pid in multiplayer.get_peers():
+			if _skip_visual_for(pid):
+				continue
+			rpc_id(pid, "_remote_effect_follow_batch", batch)
 	else:
 		rpc_id(1, "_server_effect_follow_batch", batch)
 
@@ -6005,6 +9912,9 @@ func _sanitize_follow_entry(e) -> Dictionary:
 	var eid: String = str(e.get("eid", "")).substr(0, MAX_NET_ID_LEN)
 	if eid == "":
 		return {}
+	# 空闲/隐藏条目只要 eid：必须在坐标校验之前分流，否则缺 p 会被当成 (0,0) 使远端瞬移到原点。
+	if bool(e.get("h", false)):
+		return {"eid": eid, "h": true}
 	var p = e.get("p", Vector2.ZERO)
 	if not (p is Vector2) or not (p as Vector2).is_finite():
 		return {}
@@ -6033,6 +9943,9 @@ func _sanitize_follow_entry(e) -> Dictionary:
 
 @rpc("any_peer", "call_remote", "unreliable")
 func _server_effect_follow_batch(batch: Array) -> void:
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -6058,6 +9971,9 @@ func _server_effect_follow_batch(batch: Array) -> void:
 
 @rpc("authority", "call_remote", "unreliable")
 func _remote_effect_follow_batch(batch: Array) -> void:
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	for e in batch:
 		if e is Dictionary:
 			_apply_remote_follow(e)
@@ -6070,6 +9986,10 @@ func _apply_remote_follow(e: Dictionary) -> void:
 	var eid: String = str(e.get("eid", ""))
 	var node = _visual.get_effect(eid)
 	if node == null:
+		return
+	# 拥有者已回收（idle）：远端克隆隐藏，但保留 effect_id → 节点映射，下次 spawn 复用同一节点。
+	if bool(e.get("h", false)):
+		_visual.idle_effect(eid)
 		return
 	var p = e.get("p", Vector2.ZERO)
 	if node.has_method("network_apply_beam_state") and e.has("a") and p is Vector2:
@@ -6095,23 +10015,99 @@ func _apply_remote_follow(e: Dictionary) -> void:
 
 
 # 按 BULLET_BATCH_LIMIT 切包发送，避免单包过大超 MTU/被丢整批
-func _send_visual_batches(batch: Array, remote_method: String, server_method: String) -> void:
+func _send_visual_batches(batch: Array, remote_method: String, server_method: String, kind: int) -> void:
 	var i: int = 0
 	var n: int = batch.size()
+	var count_cap: int = _bullet_batch_limit()
 	while i < n:
-		var chunk: Array = batch.slice(i, mini(i + BULLET_BATCH_LIMIT, n))
-		if multiplayer.is_server():
-			rpc(remote_method, chunk)
+		var size: int = 0
+		var est_bytes: int = 0
+		while i + size < n and size < count_cap:
+			var eb: int = _est_visual_entry_bytes(batch[i + size])
+			# 中继：条数 + 字节 双约束；LAN 保持纯条数切分（避免多余分片）
+			if is_relay and size > 0 and est_bytes + eb > VISUAL_BATCH_BYTES_MAX:
+				break
+			est_bytes += eb
+			size += 1
+		if size <= 0:
+			size = 1
+		var chunk: Array = batch.slice(i, i + size)
+		var packed: PackedByteArray = _vis_out_codec().encode_batch(kind, chunk)
+		if packed.is_empty():
+			i += size
+			continue
+		# 中继出口预算：按**编码后真实字节**计费（v13 起比估算小很多）。超预算整批丢弃，不排队。
+		if not _vis_budget_allow(packed.size()):
+			_note_visual_dropped(size)
+			i += size
+			continue
+		send_vis_bytes += packed.size()
+		vis_tx += chunk.size()
+		if _is_server_safe():
+			# 定向降载：服务端会把「慢客机」的拥塞档位通告过来，level>=2 时对该 peer 停发视觉。
+			for pid in multiplayer.get_peers():
+				if _skip_visual_for(pid):
+					continue
+				rpc_id(pid, remote_method, packed)
 		else:
-			rpc_id(1, server_method, chunk)
-		i += BULLET_BATCH_LIMIT
+			rpc_id(1, server_method, packed)
+		i += size
+
+
+# 视觉条目字节量的粗估（分类观测 + 中继 8KB 封顶用）：
+# 固定开销 + 三个字符串长度 + 白名单属性数量。只用于排序与切包，不要求精确。
+func _est_visual_entry_bytes(e) -> int:
+	if not (e is Dictionary):
+		return 48
+	var b: int = 60
+	b += str(e.get("s", "")).length()
+	b += str(e.get("id", "")).length()
+	b += str(e.get("eid", "")).length()
+	b += str(e.get("m", "")).length()
+	var pr = e.get("pr")
+	if pr is Dictionary:
+		b += pr.size() * 12
+	return b
+
+
+# 玩家状态里 items（道具视觉态）的字节粗估
+func _est_items_bytes(items: Dictionary) -> int:
+	var b: int = 0
+	for k in items.keys():
+		b += 24
+		var v = items[k]
+		if v is Dictionary:
+			var anims = v.get("animations")
+			if anims is Array:
+				b += anims.size() * 20
+	return b
+
+
+# 持续视觉（光束/镰刀）批的字节粗估
+func _est_follow_batch_bytes(batch: Array) -> int:
+	var b: int = 32
+	for e in batch:
+		if not (e is Dictionary):
+			continue
+		b += 40 + str(e.get("eid", "")).length()
+		var a = e.get("a")
+		if a is PackedFloat32Array:
+			b += (a as PackedFloat32Array).size() * 4
+		var t = e.get("t")
+		if t is PackedInt32Array:
+			b += (t as PackedInt32Array).size() * 4
+	return b
 
 
 func _spawn_one_effect(e) -> void:
 	if not (e is Dictionary):
 		return
-	if not remote_effect_allowed(StringName("eff:" + str(e.get("s", "")))):
+	if _is_local_only_visual(str(e.get("s", ""))):
 		return
+	if not remote_effect_allowed(StringName("eff:" + str(e.get("s", "")))):
+		vis_skip_throttle += 1
+		return
+	var eid: String = str(e.get("eid", ""))
 	_visual.spawn_visual_effect(
 		get_tree(),
 		str(e.get("s", "")),
@@ -6121,13 +10117,23 @@ func _spawn_one_effect(e) -> void:
 		str(e.get("g", "SELayer")),
 		str(e.get("m", "active_state")),
 		e.get("pr", {}),
-		str(e.get("eid", "")),
+		eid,
 		not bool(e.get("nh", false))     # 客机来源（nh=true）不开放"伤害洞"
 	)
+	# laser_launcher 等宿主实体的持续发射器：克隆生成后绑定镜像锚点并逐帧跟随
+	if eid != "" and e.has("an") and e.has("ap"):
+		_bind_effect_anchor(eid, int(e.get("an", 0)), str(e.get("ap", "")))
+	# Ako 链子：把锁目标绑到克隆上，否则锁段只会留在施法者身上
+	if eid != "" and str(e.get("s", "")).ends_with("ako_chain.tscn"):
+		_bind_chain_clone(eid, e)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _spawn_visual_effect_batch(batch: Array) -> void:
+func _spawn_visual_effect_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	if net_diag_enabled:
 		net_effect_recv += batch.size()
 	for e in batch:
@@ -6135,12 +10141,16 @@ func _spawn_visual_effect_batch(batch: Array) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_visual_effect_batch(batch: Array) -> void:
+func _server_visual_effect_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
 		return
-	if batch.size() > BULLET_BATCH_LIMIT * 2:
+	if batch.size() > _bullet_batch_limit() * 2:
 		return
 	if not _rate_allow_tokens(multiplayer.get_remote_sender_id(), "veffect", 300.0, 30.0):
 		return
@@ -6154,15 +10164,21 @@ func _server_visual_effect_batch(batch: Array) -> void:
 	if net_diag_enabled:
 		net_effect_sent += safe_batch.size()
 	var sender: int = multiplayer.get_remote_sender_id()
+	var out_packed: PackedByteArray = _vis_out_codec().encode_batch(VisualCodecScript.KIND_EFFECT, safe_batch)
+	if out_packed.is_empty():
+		return
 	for peer in multiplayer.get_peers():
 		if peer != sender:
-			rpc_id(peer, "_spawn_visual_effect_batch", safe_batch)
+			rpc_id(peer, "_spawn_visual_effect_batch", out_packed)
 
 
 func _spawn_one_visual(e) -> void:
 	if not (e is Dictionary):
 		return
+	if _is_local_only_visual(str(e.get("s", ""))):
+		return
 	if not remote_effect_allowed(StringName("vis:" + str(e.get("s", "")))):
+		vis_skip_throttle += 1
 		return
 	var comp: Array = _compensate_bullet_spawn(e)
 	_visual.spawn_visual_bullet(
@@ -6204,7 +10220,11 @@ func _compensate_bullet_spawn(e: Dictionary) -> Array:
 
 
 @rpc("authority", "call_remote", "unreliable")
-func _spawn_visual_bullet_batch(batch: Array) -> void:
+func _spawn_visual_bullet_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	if net_diag_enabled:
 		net_bullet_recv += batch.size()
 	for e in batch:
@@ -6212,12 +10232,16 @@ func _spawn_visual_bullet_batch(batch: Array) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func _server_visual_bullet_batch(batch: Array) -> void:
+func _server_visual_bullet_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
+	if _visual_backlog_drop():
+		_note_visual_dropped(batch.size())
+		return
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
 		return
-	if batch.size() > BULLET_BATCH_LIMIT * 2:
+	if batch.size() > _bullet_batch_limit() * 2:
 		return
 	if not _rate_allow_tokens(multiplayer.get_remote_sender_id(), "vbullet", 300.0, 30.0):
 		return
@@ -6231,14 +10255,18 @@ func _server_visual_bullet_batch(batch: Array) -> void:
 	if net_diag_enabled:
 		net_bullet_sent += safe_batch.size()
 	var sender: int = multiplayer.get_remote_sender_id()
+	var out_packed: PackedByteArray = _vis_out_codec().encode_batch(VisualCodecScript.KIND_BULLET, safe_batch)
+	if out_packed.is_empty():
+		return
 	for peer in multiplayer.get_peers():
 		if peer != sender:
-			rpc_id(peer, "_spawn_visual_bullet_batch", safe_batch)
+			rpc_id(peer, "_spawn_visual_bullet_batch", out_packed)
 
 
 # 一次性关键投射物（打 coop_reliable_visual meta）：可靠批量
 @rpc("authority", "call_remote", "reliable")
-func _spawn_visual_bullet_reliable_batch(batch: Array) -> void:
+func _spawn_visual_bullet_reliable_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
 	if net_diag_enabled:
 		net_bullet_recv += batch.size()
 	for e in batch:
@@ -6246,12 +10274,13 @@ func _spawn_visual_bullet_reliable_batch(batch: Array) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_visual_bullet_reliable_batch(batch: Array) -> void:
+func _server_visual_bullet_reliable_batch(packed: PackedByteArray) -> void:
+	var batch: Array = _decode_visual_batch(packed, multiplayer.get_remote_sender_id())
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
 		return
-	if batch.size() > BULLET_BATCH_LIMIT * 2:
+	if batch.size() > _bullet_batch_limit() * 2:
 		return
 	if not _rate_allow_tokens(multiplayer.get_remote_sender_id(), "vbulletr", 300.0, 30.0):
 		return
@@ -6265,9 +10294,12 @@ func _server_visual_bullet_reliable_batch(batch: Array) -> void:
 	if net_diag_enabled:
 		net_bullet_sent += safe_batch.size()
 	var sender: int = multiplayer.get_remote_sender_id()
+	var out_packed: PackedByteArray = _vis_out_codec().encode_batch(VisualCodecScript.KIND_BULLET, safe_batch)
+	if out_packed.is_empty():
+		return
 	for peer in multiplayer.get_peers():
 		if peer != sender:
-			rpc_id(peer, "_spawn_visual_bullet_reliable_batch", safe_batch)
+			rpc_id(peer, "_spawn_visual_bullet_reliable_batch", out_packed)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -6298,6 +10330,7 @@ func _server_despawn_visual_bullet(sync_id: String) -> void:
 func _despawn_visual_effect(effect_id: String) -> void:
 	if multiplayer.is_server():
 		return
+	_effect_anchors.erase(effect_id)
 	_visual.despawn_visual_effect(effect_id)
 
 
@@ -6311,11 +10344,56 @@ func _server_despawn_visual_effect(effect_id: String) -> void:
 		return
 	if not _rate_allow_tokens(multiplayer.get_remote_sender_id(), "vdespawn", 120.0, 40.0):
 		return
+	_effect_anchors.erase(effect_id)
 	_visual.despawn_visual_effect(effect_id)
 	var sender: int = multiplayer.get_remote_sender_id()
 	for peer in multiplayer.get_peers():
 		if peer != sender:
 			rpc_id(peer, "_despawn_visual_effect", effect_id)
+
+
+# 开发/压测：不生成实体，按目标速率把视觉批灌进真实发送路径（验证出口预算/降载）。
+# 条目用不存在的场景名 "devload"：接收端 load() 失败后直接返回，不会产生节点/日志噪声。
+var _dev_flood_kbps: int = 0
+var _dev_flood_timer: Timer = null
+
+
+func dev_start_flood(kbps: int) -> void:
+	_dev_flood_kbps = maxi(0, kbps)
+	if _dev_flood_kbps <= 0:
+		if _dev_flood_timer != null:
+			_dev_flood_timer.stop()
+		return
+	if _dev_flood_timer == null:
+		_dev_flood_timer = Timer.new()
+		_dev_flood_timer.name = "DevFloodTimer"
+		_dev_flood_timer.wait_time = 0.05
+		_dev_flood_timer.process_mode = Node.PROCESS_MODE_ALWAYS
+		_dev_flood_timer.timeout.connect(_dev_flood_tick)
+		add_child(_dev_flood_timer)
+	_dev_flood_timer.start()
+
+
+# 开发/诊断：--coop-visdump 打开后，每个视觉场景首次出现时打印一条完整条目，
+# 便于 host（编码前）与 client（解码后）逐字段对比。
+func dev_set_vis_dump(enabled: bool) -> void:
+	_vis_dump = enabled
+
+
+func _dev_flood_tick() -> void:
+	if _dev_flood_kbps <= 0 or not _net_sendable():
+		return
+	var per_tick: float = float(_dev_flood_kbps) * 1024.0 / 20.0
+	var count: int = maxi(1, int(per_tick / 90.0))
+	var now: int = Time.get_ticks_msec()
+	var batch: Array = []
+	for i in count:
+		batch.append({
+			"s": "devload",
+			"id": "L%d_%d" % [now, i],
+			"p": Vector2(float(i), float(i)),
+		})
+	_send_visual_batches(batch, "_spawn_visual_bullet_batch", "_server_visual_bullet_batch", VisualCodecScript.KIND_BULLET)
 
 
 # 开发/测试：本地生成一发普通子弹（经 ProjectileSpawner → 触发广播）。
@@ -6655,6 +10733,7 @@ func dev_spawn_laser() -> void:
 # ---------------- 金币同步（服务端权威 + 共享增益） ----------------
 
 func _do_shared_coin_pickup(net_id: int, value: int, pos: Vector2, coin_node: Node) -> void:
+	var personal: bool = coin_node != null and bool(coin_node.get("personal_pickup"))
 	if coin_node != null and is_instance_valid(coin_node) and coin_node.has_method("idle_state"):
 		coin_node.idle_state()
 	if net_id >= 0:
@@ -6664,7 +10743,8 @@ func _do_shared_coin_pickup(net_id: int, value: int, pos: Vector2, coin_node: No
 	# 共享金币归属拾取者（host 权威）：host 拾取 → 记到本机
 	_add_team_coins(multiplayer.get_unique_id(), value)
 	_apply_shared_coin_local(value, pos)
-	rpc("_apply_shared_coin_remote", value, pos)
+	if not personal:
+		rpc("_apply_shared_coin_remote", value, pos)
 
 
 func _apply_shared_coin_local(value: int, pos: Vector2) -> void:
@@ -6689,6 +10769,7 @@ func _on_local_coins_get(amount: int) -> void:
 	if multiplayer.is_server():
 		_add_team_coins(multiplayer.get_unique_id(), amount)
 	else:
+		_tx_evt("coin", 64, false)
 		rpc_id(1, "_server_coin_gain", amount)
 
 
@@ -6723,9 +10804,18 @@ func _spawn_coin_remote(net_id: int, position: Vector2, value: int, pick_up: boo
 	coin_by_net_id[net_id] = c
 
 
-# 客机：抛物线金币镜像。按广播的世界折线随时间驱动飞行，落地后才可拾取。
+# 客机：代码弹道金币镜像。按广播的世界折线 + 总时长驱动飞行，静止后才可拾取。
 @rpc("authority", "call_remote", "reliable")
-func _remote_parabola_coin(net_id: int, points: PackedVector2Array, value: int, pick_up: bool) -> void:
+func _remote_parabola_coin(
+	net_id: int,
+	points: PackedVector2Array,
+	duration: float,
+	value: int,
+	pick_up: bool,
+	ignore_auto_pick: bool = false,
+	ignore_coin_mult: bool = false,
+	personal_pickup: bool = false
+) -> void:
 	if multiplayer.is_server() or coin_by_net_id.has(net_id):
 		return
 	var root := get_tree().get_first_node_in_group("CoinRoot")
@@ -6739,13 +10829,17 @@ func _remote_parabola_coin(net_id: int, points: PackedVector2Array, value: int, 
 	var start: Vector2 = points[0] if points.size() > 0 else Vector2.ZERO
 	c.global_position = start
 	c.coin = value
+	c.ignore_auto_pick = ignore_auto_pick
+	c.ignore_coin_mult = ignore_coin_mult
+	c.personal_pickup = personal_pickup
 	c.active_state()
 	c.pick_up = pick_up
 	c.can_pick = false
 	c.set_meta("net_id", net_id)
 	c.set_meta("remote_coin", true)
 	coin_by_net_id[net_id] = c
-	coin_traj[net_id] = {"points": points, "start": Time.get_ticks_msec(), "dur": PARABOLA_DURATION, "pick_up": pick_up}
+	var dur: float = duration if is_finite(duration) else PARABOLA_DURATION
+	coin_traj[net_id] = {"points": points, "start": Time.get_ticks_msec(), "dur": clampf(dur, 0.05, 5.0), "pick_up": pick_up}
 
 
 # 客机：每物理帧推进抛物线镜像位置（墙钟计时，不受 Engine.time_scale 影响）
@@ -6800,33 +10894,71 @@ func _server_pickup_coin(net_id: int, value: int, pos: Vector2) -> void:
 		return
 	if not (is_finite(pos.x) and is_finite(pos.y)):
 		return
-	if not _rate_allow(multiplayer.get_remote_sender_id(), "pickup", 12):
+	var sender: int = multiplayer.get_remote_sender_id()
+	if not _rate_allow(sender, "pickup", 12):
 		return
 	coin_traj.erase(net_id)
 	var c = coin_by_net_id.get(net_id)
+	var personal := false
 	# host 权威：已知 net_id 一律以 host 记录的币值为准（防客户端虚报）；未知 net_id 仅接受本地随机金币并 clamp
 	if net_id >= 0:
 		if c == null or not is_instance_valid(c):
 			return
-		value = int(c.coin)
+		var mult: float = 1.0 if c.get("ignore_coin_mult") else float(coin_multiplier_by_peer.get(sender, 1.0))
+		value = _coin_value(int(c.coin), mult)
+		personal = bool(c.get("personal_pickup"))
 	else:
 		value = clampi(value, 0, MAX_NET_STAT)
-	if value <= 0:
+	if value < 0 or (value == 0 and net_id < 0):
 		return
 	if c != null and is_instance_valid(c) and c.has_method("idle_state"):
 		c.idle_state()
 	if net_id >= 0:
 		coin_by_net_id.erase(net_id)
-		rpc("_despawn_coin_remote", net_id, multiplayer.get_remote_sender_id())
+		rpc("_despawn_coin_remote", net_id, sender)
 	# 共享金币归属拾取者（host 权威）：client 拾取 → 记到该 client
-	_add_team_coins(multiplayer.get_remote_sender_id(), value)
-	_apply_shared_coin_local(value, pos)
-	rpc("_apply_shared_coin_remote", value, pos)
+	_add_team_coins(sender, value)
+	if personal:
+		if sender == multiplayer.get_unique_id():
+			_apply_shared_coin_local(value, pos)
+		else:
+			rpc_id(sender, "_apply_shared_coin_remote", value, pos)
+	else:
+		_apply_shared_coin_local(value, pos)
+		rpc("_apply_shared_coin_remote", value, pos)
 
 
 @rpc("authority", "call_remote", "reliable")
 func _apply_shared_coin_remote(value: int, pos: Vector2) -> void:
 	_apply_shared_coin_local(value, pos)
+
+
+func _coin_value(raw_value: int, multiplier: float) -> int:
+	if not is_finite(multiplier):
+		return 0
+	return int(ceil(minf(float(MAX_NET_STAT), maxf(0.0, float(raw_value)) * clampf(multiplier, 0.0, float(MAX_NET_STAT)))))
+
+
+func _sync_coin_multiplier(value: float) -> void:
+	if not _net_connected() or not is_finite(value):
+		return
+	value = clampf(value, 0.0, float(MAX_NET_STAT))
+	if multiplayer.is_server():
+		coin_multiplier_by_peer[multiplayer.get_unique_id()] = value
+	elif _hello_acked and value != _last_sent_coin_multiplier:
+		# 与拾取请求同为可靠 channel 0，保证新倍率先于本次拾取被房主接收。
+		_tx_evt("coin", 48, false)
+		rpc_id(1, "_server_coin_multiplier", value)
+		_last_sent_coin_multiplier = value
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_coin_multiplier(value: float) -> void:
+	if not multiplayer.is_server() or not _server_sender_ok() or not is_finite(value):
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if _rate_allow(sender, "coin_multiplier", 20):
+		coin_multiplier_by_peer[sender] = clampf(value, 0.0, float(MAX_NET_STAT))
 
 
 # ---------------- 医疗箱（medical_kit）同步 ----------------
@@ -6899,6 +11031,10 @@ func _gate_medkit_spawn(manager, spawn_position: Vector2) -> bool:
 func _spawn_medkit_networked(pos: Vector2) -> void:
 	if not multiplayer.is_server():
 		return
+	# 支援“落在玩家脚下”可能正踩在壁垒格；host 先修正再登记/广播。
+	pos = EnemyNavField.safe_pickup_point(pos)
+	if not pos.is_finite():
+		return
 	var root := get_tree().get_first_node_in_group("CoinRoot")
 	if root == null:
 		return
@@ -6962,9 +11098,11 @@ func _on_medkit_taken(node: Node) -> void:
 	var net_id: int = int(node.get_meta("coop_medkit_net_id"))
 	if multiplayer.is_server():
 		if _mark_medkit_consumed(net_id):
+			_consume_local_medkit(net_id)
 			rpc("_remote_medkit_consumed", net_id)
 			_handle_ayane_on_take()
 	else:
+		_tx_evt("coin", 48, false)
 		rpc_id(1, "_server_medkit_taken", net_id)
 
 
@@ -6980,12 +11118,21 @@ func _server_medkit_taken(net_id: int) -> void:
 		return
 	if not _mark_medkit_consumed(net_id):
 		return
+	_consume_local_medkit(net_id)
 	rpc("_remote_medkit_consumed", net_id)
 	_handle_ayane_on_take()
 
 
 @rpc("authority", "call_remote", "reliable")
 func _remote_medkit_consumed(net_id: int) -> void:
+	_consume_local_medkit(net_id)
+
+
+# 本地真正移除医疗箱（host 与客机共用）：_remote_medkit_consumed 是 call_remote，
+# host 自己不会执行它，若 host 只 erase 字典，实体仍留在场上、Area2D 仍在监听，
+# 会被 host 端玩家再次拾取（重复治疗、两端分叉）。
+# consume_remote() 对本机刚拾取的箱子会因 coop_medkit_consumed meta 提前返回，不会重复演出。
+func _consume_local_medkit(net_id: int) -> void:
 	var n = medkit_by_net_id.get(net_id)
 	medkit_by_net_id.erase(net_id)
 	_medkit_consumed[net_id] = true
@@ -6993,11 +11140,11 @@ func _remote_medkit_consumed(net_id: int) -> void:
 		n.call("consume_remote")
 
 
+# 只做去重标记；实体移除交给 _consume_local_medkit（否则这里 erase 后调用方拿不到节点）
 func _mark_medkit_consumed(net_id: int) -> bool:
 	if _medkit_consumed.has(net_id):
 		return false
 	_medkit_consumed[net_id] = true
-	medkit_by_net_id.erase(net_id)
 	return true
 
 
@@ -7015,6 +11162,8 @@ func _handle_ayane_on_take() -> void:
 # 晚加入：重发当前存活医疗箱
 func _send_existing_medkits_to_peer(peer: int) -> void:
 	if not multiplayer.is_server():
+		return
+	if not _peer_online(peer):
 		return
 	for net_id in medkit_by_net_id.keys():
 		var n = medkit_by_net_id[net_id]
@@ -7062,13 +11211,24 @@ func _queue_free_later(node: Node, delay: float) -> void:
 
 
 func _play_scene_transition_start() -> void:
+	_prewarm_visuals()
 	var transition := get_node_or_null("/root/Transition")
 	if transition == null or not transition.has_method("play_left_start"):
 		return
 	if transition.get("is_left_end_start") == true:
 		return
 	transition.call("play_left_start")
-	await transition.left_end_start
+	# 有界等待：暂停、动画被打断或节点被释放时信号可能永不发出；卡死比黑屏更糟。
+	var ended: Array = [false]
+	var on_end := func() -> void: ended[0] = true
+	transition.left_end_start.connect(on_end, CONNECT_ONE_SHOT)
+	var deadline := get_tree().create_timer(3.0, true)
+	while not ended[0] and deadline.time_left > 0.0 and is_instance_valid(transition):
+		await get_tree().process_frame
+	if is_instance_valid(transition) and transition.left_end_start.is_connected(on_end):
+		transition.left_end_start.disconnect(on_end)
+	if not ended[0]:
+		push_warning("[etn_coop] scene transition timeout; continue")
 
 
 func _play_coin_pickup_visual(coin_node: Node, picker_peer: int) -> void:
@@ -7098,8 +11258,19 @@ func _play_coin_pickup_visual(coin_node: Node, picker_peer: int) -> void:
 # ---------------- 召唤物同步（拥有者权威） ----------------
 
 func send_summoned_state(net_id: int, position: Vector2, velocity: Vector2, rotation: float, state: int = -1, facing: int = 1) -> void:
-	if not is_lan_game:
+	if not _net_connected() or (not multiplayer.is_server() and not _hello_acked):
 		return
+	var now_s: int = Time.get_ticks_msec()
+	if now_s - int(_summoned_state_msec.get(net_id, 0)) < 100:
+		return
+	_summoned_state_msec[net_id] = now_s
+	if _summoned_state_msec.size() > 128:
+		for k in _summoned_state_msec.keys():
+			if now_s - int(_summoned_state_msec[k]) > 5000:
+				_summoned_state_msec.erase(k)
+	if not _tx_evt("char", 72):
+		return
+	snd_summ_bytes += 72
 	if multiplayer.is_server():
 		rpc("_summoned_state_remote", net_id, position, velocity, rotation, state, facing)
 	else:
@@ -7190,6 +11361,7 @@ func _spawn_summoned_local(net_id: int, owner_peer: int, scene_path: String, pos
 	if root == null or scene == null:
 		return
 	var s: Node = scene.instantiate()
+	_mark_mirror_pending(s)
 	s.set_meta("remote_summoned", true)
 	root.add_child(s)
 	s.global_position = position
@@ -7269,6 +11441,8 @@ func _server_summoned_despawn(net_id: int) -> void:
 func _send_existing_summons_to_peer(peer_id: int) -> void:
 	if not multiplayer.is_server():
 		return
+	if not _peer_online(peer_id):
+		return
 	for net_id in summoned_by_net_id.keys():
 		var s = summoned_by_net_id[net_id]
 		if s == null or not is_instance_valid(s):
@@ -7333,6 +11507,7 @@ func _send_summoned_melee_kb(net_id: int, force: int, direction: Vector2) -> voi
 	if multiplayer.is_server():
 		_route_summoned_melee_kb(net_id, force, direction)
 	else:
+		_tx_evt("proc", 64, false)
 		rpc_id(1, "_server_summoned_melee_kb", net_id, force, direction)
 
 
@@ -7342,13 +11517,16 @@ func _route_summoned_melee_kb(net_id: int, force: int, direction: Vector2) -> vo
 		return
 	if owner_peer == multiplayer.get_unique_id():
 		_apply_summoned_melee_kb_local(net_id, force, direction)
-	else:
+	elif _peer_online(owner_peer):
 		rpc_id(owner_peer, "_remote_summoned_melee_kb", net_id, force, direction)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func _server_summoned_melee_kb(net_id: int, force: int, direction: Vector2) -> void:
 	if not multiplayer.is_server() or not _server_sender_ok():
+		return
+	# 归属校验：只有召唤物拥有者能对自己的召唤物生效（对齐 _server_summoned_state 的 owner 校验）
+	if int(summoned_owner_by_net_id.get(net_id, -1)) != multiplayer.get_remote_sender_id():
 		return
 	if not (is_finite(direction.x) and is_finite(direction.y)):
 		return
@@ -7372,6 +11550,7 @@ func _send_summoned_upgrade(net_id: int, amount: int, source_id: String, overrid
 	if multiplayer.is_server():
 		_route_summoned_upgrade(net_id, amount, source_id, override)
 	else:
+		_tx_evt("proc", 96, false)
 		rpc_id(1, "_server_summoned_upgrade", net_id, amount, source_id, override)
 
 
@@ -7381,13 +11560,16 @@ func _route_summoned_upgrade(net_id: int, amount: int, source_id: String, overri
 		return
 	if owner_peer == multiplayer.get_unique_id():
 		_apply_summoned_upgrade_local(net_id, amount, source_id, override)
-	else:
+	elif _peer_online(owner_peer):
 		rpc_id(owner_peer, "_remote_summoned_upgrade", net_id, amount, source_id, override)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func _server_summoned_upgrade(net_id: int, amount: int, source_id: String, override: int) -> void:
 	if not multiplayer.is_server() or not _server_sender_ok():
+		return
+	# 归属校验：经验只能喂给调用者自己的召唤物（对齐 _server_summoned_state 的 owner 校验）
+	if int(summoned_owner_by_net_id.get(net_id, -1)) != multiplayer.get_remote_sender_id():
 		return
 	_route_summoned_upgrade(net_id, clampi(int(amount), 1, MAX_SUMMON_UPGRADE_AMOUNT),
 			str(source_id).substr(0, MAX_NET_ID_LEN), clampi(int(override), 0, MAX_NET_STAT))
@@ -7414,6 +11596,7 @@ func _on_local_summon_level_changed(state: Dictionary, net_id: int) -> void:
 	if multiplayer.is_server():
 		rpc("_remote_summoned_level_state", net_id, safe)
 	else:
+		_tx_evt("proc", 96, false)
 		rpc_id(1, "_server_summoned_level_state", net_id, safe)
 
 
@@ -7647,8 +11830,8 @@ func _complete_revive(target: int) -> void:
 	if not down_peer_ids.get(target, false):
 		return
 	down_peer_ids.erase(target)
-	rpc("_remote_revived", target, REVIVE_HEALTH_MULT)
-	_apply_revive_local(target, REVIVE_HEALTH_MULT)
+	rpc("_remote_revived", target, REVIVE_HEALTH_MULT, true)
+	_apply_revive_local(target, REVIVE_HEALTH_MULT, true)
 
 
 func _local_or_remote_player(peer_id: int) -> Node:
@@ -7660,7 +11843,41 @@ func _local_or_remote_player(peer_id: int) -> Node:
 	return null
 
 
-func _apply_revive_local(peer_id: int, mult: float) -> void:
+const REVIVE_IFRAME_SEC: float = 1.0
+
+
+# 复活瞬间的本机表现：1 秒无敌 + 0.3s 光环动画（各端本地生成，不走网络）
+func _grant_revive_effects(p: Node, is_rescue: bool = false) -> void:
+	if p == null or not is_instance_valid(p):
+		return
+	var timer = p.get("invincible_frame")
+	if timer == null:
+		timer = p.get_node_or_null("InvincibleFrame")
+	if timer != null:
+		timer.start(REVIVE_IFRAME_SEC)
+		if p.has_method("_on_invincible_frame"):
+			p.call("_on_invincible_frame", true)
+	# 音效：复活者本机 EquipSounds3；营救成功时其它玩家听 PowerUp1
+	if p == get_local_player():
+		SoundManager.play_sfx("EquipSounds3")
+	elif is_rescue:
+		SoundManager.play_sfx("PowerUp1")
+	var tree := get_tree()
+	if tree != null:
+		var layer := tree.get_first_node_in_group("SELayer")
+		if layer != null:
+			var fx_script = load("res://mods/etn_coop/net/coop_revive_fx.gd")
+			if fx_script == null:
+				Trail.mark("revive_fx", "missing_script")
+			else:
+				var fx: Node = fx_script.new()
+				layer.add_child(fx)
+				if fx is Node2D and p is Node2D:
+					(fx as Node2D).global_position = (p as Node2D).global_position + Vector2(0, 8)
+	Trail.mark("revive", "peer=%d iframe=%.1f" % [int(p.get("peer_id") if p.get("peer_id") != null else -1), REVIVE_IFRAME_SEC])
+
+
+func _apply_revive_local(peer_id: int, mult: float, is_rescue: bool = false) -> void:
 	var p: Node = null
 	if peer_id == multiplayer.get_unique_id():
 		p = get_local_player()
@@ -7668,6 +11885,7 @@ func _apply_revive_local(peer_id: int, mult: float) -> void:
 		p = player_by_peer_id.get(peer_id)
 	if p == null or not is_instance_valid(p):
 		return
+	var was_downed: bool = p.get("is_downed") == true
 	if p.has_method("set_downed_state"):
 		p.set_downed_state(false)
 	if peer_id == multiplayer.get_unique_id():
@@ -7676,6 +11894,8 @@ func _apply_revive_local(peer_id: int, mult: float) -> void:
 		if p.stats.get("player_dead") != null:
 			p.stats.player_dead = false
 		p.stats.hp = maxi(1, int(round(float(p.stats.max_hp) * mult)))
+	if was_downed:
+		_grant_revive_effects(p, is_rescue)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -7685,6 +11905,37 @@ func _remote_player_down_changed(peer_id: int, is_down: bool) -> void:
 	var p = player_by_peer_id.get(peer_id)
 	if p != null and is_instance_valid(p) and p.has_method("set_downed_state"):
 		p.set_downed_state(is_down)
+
+
+# 本地玩家是否处于「不能操作」的死亡/倒地态（倒地，或血量已归零尚未复活）。
+func _local_player_is_down(p: Node) -> bool:
+	if p == null or not is_instance_valid(p):
+		return false
+	if p.get("is_downed") == true:
+		return true
+	var st = p.get("stats")
+	return st != null and int(st.get("hp")) <= 0
+
+
+# 重连后按 host 权威 down 校正「本机」玩家（LAN 换 id 与 Relay 复用 id 两条路径都走这里）。
+# host=down → 保持/补回倒地：硬停 + 黑白遮罩（已倒地时 set_downed_state 会早退，故显式补写）。
+# host=up   → 掉线期间可能已被升级统一复活或队友救起（那些 _remote_revived 广播必然错过），
+#             补满血并解除，等价补发错过的复活。
+func _reconcile_local_downed_state(host_down: bool) -> void:
+	var p := get_local_player()
+	if p == null or not is_instance_valid(p):
+		return
+	if host_down:
+		if p.get("is_downed") != true and p.has_method("set_downed_state"):
+			p.set_downed_state(true) # 经 hook 上报 host + 黑白遮罩 + DOWN! 文字
+		if p.get("player_stop") != null:
+			p.player_stop = true
+		_ensure_motion_down_visible()
+		return
+	if _local_player_is_down(p):
+		# 无法区分「升级统一复活(1.0)」与「队友救起(REVIVE_HEALTH_MULT)」，本地 hp 由本端权威，
+		# 统一按满血复活，避免刚回来就带着 1 血被再次打倒。
+		_apply_revive_local(multiplayer.get_unique_id(), 1.0)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -7713,15 +11964,15 @@ func _server_player_up() -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _remote_revived(peer_id: int, mult: float) -> void:
-	_apply_revive_local(peer_id, mult)
+func _remote_revived(peer_id: int, mult: float, is_rescue: bool = false) -> void:
+	_apply_revive_local(peer_id, mult, is_rescue)
 
 
 # ---------------- 团队流程（game over / 回合升级就绪） ----------------
 
 func _all_peers_down() -> bool:
 	var expected: Array = [1]
-	for p in multiplayer.get_peers():
+	for p in _handshaked_peers:
 		expected.append(p)
 	for pid in expected:
 		if not down_peer_ids.get(pid, false):
@@ -7767,7 +12018,7 @@ func _maybe_finish_round_upgrade() -> void:
 	if not _reconnecting_peers.is_empty():
 		return
 	var expected: Array = [1]
-	for p in multiplayer.get_peers():
+	for p in _handshaked_peers:
 		expected.append(p)
 	for pid in expected:
 		if not round_upgrade_ready_peers.get(pid, false):
@@ -7826,7 +12077,7 @@ func _remote_round_upgrade_end() -> void:
 # ---------------- 场景切换广播 ----------------
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_player_selected(player_scene: String) -> void:
+func _server_player_selected(player_scene: String, token: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -7840,6 +12091,8 @@ func _server_player_selected(player_scene: String) -> void:
 	selected_player_scene_by_peer[sender] = player_scene
 	player_scene_by_peer[sender] = player_scene
 	print("[etn_coop] peer %d selected %s" % [sender, player_scene])
+	# 回执：客机据此确认 host 记录一致（不一致会重发，最多 3 次）
+	rpc_id(sender, "_selection_ack", player_scene, token)
 	# 新流程：准备房选人阶段只记录，由房主选完难度后统一开战（见 begin_battle / change_scene gate）
 	if _select_flow_active:
 		return
@@ -7848,7 +12101,13 @@ func _server_player_selected(player_scene: String) -> void:
 	# 已开打（中途加入）：不重载整局（否则会触发 first_round/reset_data 清空 host 进度与属性），
 	# 只让新玩家进入当前场景，并为其补生在局玩家镜像与已存在敌人/召唤物。
 	if battle_active and current_scene_path != "":
+		# 幂等：该 peer 已在当前场景（已上报 scene_ready）或已发过同场景 → 只更新选人记录，不重载
+		var already_in_scene: bool = scene_ready_peers.has(sender) or str(_midrun_scene_sent.get(sender, "")) == current_scene_path
+		if already_in_scene:
+			Trail.mark("midrun_skip", "peer=%d scene=%s" % [sender, current_scene_path])
+			return
 		print("[etn_coop] mid-run join: peer %d -> %s (no session reload)" % [sender, current_scene_path])
+		_midrun_scene_sent[sender] = current_scene_path
 		rpc_id(sender, "_remote_change_scene", current_scene_path, player_scene_by_peer, _build_level_state())
 		for other in multiplayer.get_peers():
 			if other != sender:
@@ -7865,13 +12124,29 @@ func _server_player_selected(player_scene: String) -> void:
 func _remote_change_scene(path: String, roster: Dictionary, level_state: Dictionary = {}) -> void:
 	if multiplayer.is_server():
 		return
-	# 离开选人/准备房前先解除暂停，保证转场与目标场景正常运行
-	_set_select_pause(false)
+	if path != "" and (path == _local_scene_ready_path or path == _battle_scene_loading):
+		# 已就绪 / 正在加载同一场景：只更新 roster，绝不重复加载（重发时命中）
+		player_scene_by_peer = roster.duplicate()
+		Trail.mark("remote_scene_skip", "path=%s ready=%s loading=%s" % [path, _local_scene_ready_path, _battle_scene_loading])
+		return
+	_battle_scene_loading = path
+	Trail.mark("remote_scene", "path=%s roster=%d paused=%s phase=%d" % [path, roster.size(), str(get_tree().paused), _flow_phase])
+	# 离开选人/准备房/升级结算前清掉所有"临时暂停"：带暂停切场景会让转场与新场景一起卡住。
+	_clear_transient_pauses()
+	var generation: int = _session_generation
+	var source_peer = multiplayer.multiplayer_peer
 	# 复刻 host 的场景切换转场（左划开始 → 结束再真正切场景）
 	await _play_scene_transition_start()
+	if generation != _session_generation or not _net_connected() or multiplayer.multiplayer_peer != source_peer:
+		return
 	_applying_change = true
 	_reset_player_sync()
 	first_round_emitted = false
+	# 客机进入战斗后必须推进到 BATTLE：否则 _flow_phase 停在 ALL_READY，
+	# 后续客机任何带玩家场景的 change_scene 都会被 _gate_change_scene 的客户端分支拦下（卡死）。
+	_flow_phase = FlowPhase.BATTLE
+	_select_flow_active = false
+	select_ready_by_peer.clear()
 	_apply_level_state(level_state)
 	player_scene_by_peer = roster.duplicate()
 	if roster.is_empty():
@@ -7880,8 +12155,14 @@ func _remote_change_scene(path: String, roster: Dictionary, level_state: Diction
 		var own: String = str(roster.get(multiplayer.get_unique_id(), DEFAULT_PLAYER_SCENE))
 		GameEvents.change_scene(path, own)
 	_applying_change = false
+	Trail.mark("remote_scene", "requested=%s" % path)
 	await get_tree().process_frame
+	if generation != _session_generation or not _net_connected() or multiplayer.multiplayer_peer != source_peer:
+		return
+	# 新场景若已带 ChipManager，立刻补上之前缓存的词条状态（不必等重试 timer）
+	_flush_pending_chip()
 	rpc_id(1, "_client_scene_ready")
+	Trail.mark("remote_scene", "ready_sent")
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -7892,12 +12173,20 @@ func _client_scene_ready() -> void:
 		return
 	var sender: int = multiplayer.get_remote_sender_id()
 	scene_ready_peers[sender] = true
+	Trail.mark("scene_ready", "peer=%d enemies=%d summons=%d medkits=%d" % [
+		sender, enemy_by_net_id.size(), summoned_by_net_id.size(), medkit_by_net_id.size()])
 	# 客机场景已就绪：补发 roster + 已存在的敌人/召唤物（对齐联机版 _mark_scene_ready）
 	if battle_active:
 		rpc_id(sender, "_client_sync_roster", player_scene_by_peer)
 		_send_existing_enemies_to_peer(sender)
+		_send_boss_visual_states_to_peer(sender)
 		_send_existing_summons_to_peer(sender)
-		# host 侧也补生远端镜像（覆盖被 reset_clear_unit 清掉的情况）
+		_send_chip_state_to_peer(sender)
+		_send_field_state_to_peer(sender)
+		_send_orbital_state_to_peer(sender)
+		# handshake 时客机场景可能还没就绪（或仍是旧场景），这里再补一次壁垒快照/清空。
+		_send_barricade_state_to_peer(sender)
+		# host 自己也补远端镜像（覆盖被 reset_clear_unit 清掉的场景）
 		_respawn_remote_players()
 
 
@@ -7911,39 +12200,80 @@ func _remote_return_to_menu(path: String) -> void:
 
 # ---------------- 受击反馈（非拥有端） ----------------
 
+# 拥有端当前受击无敌帧时长（含玩家词条/道具的 mult/add/override）；无接口时回退 0.5。
+func _local_iframe_duration(player: Node) -> float:
+	var hc = player.get("health_component")
+	if hc != null and hc.has_method("invincible_frame_duration"):
+		return float(hc.call("invincible_frame_duration"))
+	return 0.5
+
+
 func _on_local_player_hurt(player: Node) -> void:
 	if not is_lan_game:
 		return
 	if player != get_local_player():
 		return
 	var pid: int = multiplayer.get_unique_id()
+	var iframe_duration: float = _local_iframe_duration(player)
 	if multiplayer.is_server():
-		rpc("_remote_player_hurt", pid)
+		rpc("_remote_player_hurt", pid, iframe_duration)
 	else:
-		rpc_id(1, "_server_player_hurt")
+		rpc_id(1, "_server_player_hurt", iframe_duration)
 
 
 @rpc("authority", "call_remote", "unreliable")
-func _remote_player_hurt(peer_id: int) -> void:
+func _remote_player_hurt(peer_id: int, iframe_duration: float = 0.5) -> void:
 	if peer_id == multiplayer.get_unique_id():
 		return
 	var p = player_by_peer_id.get(peer_id)
 	if p == null or not is_instance_valid(p):
 		return
-	# 复刻本体受击路径：start() 计时器 + _on_invincible_frame(true)。
+	# 时长由拥有端上报（词条/道具会改），镜像的 Timer 与代码闪烁都跟随它；
+	# 非法包直接忽略，避免异常值让镜像长时间高亮或迟迟不恢复。
+	if not is_finite(iframe_duration) or iframe_duration <= 0.0:
+		return
+	var duration: float = clampf(iframe_duration, 0.001, 5.0)
+	# 复刻本体受击路径：start(时长) + _on_invincible_frame(true)。
 	# 只调 _on_invincible_frame(true) 会把 flash_opacity 停在 0.3，因归零在 _on_invincible_frame_end()
 	# （InvincibleFrame.timeout 触发），未启动计时器则远端镜像一直卡闪白。
 	var timer = p.get("invincible_frame")
 	if timer == null:
 		timer = p.get_node_or_null("InvincibleFrame")
-	if timer != null and timer.has_method("start"):
-		timer.call("start")
+	if timer == null:
+		# 没有计时器就不能只调 _on_invincible_frame：flash_opacity 只在 timeout 回调里复位，
+		# 不走计时器必然永久闪白。跳过并留痕（每个 peer 只警告一次）。
+		_warn_missing_iframe_once(peer_id, p)
+		return
+	if timer.has_method("start"):
+		timer.call("start", duration)
 	if p.has_method("_on_invincible_frame"):
 		p.call("_on_invincible_frame", true)
+	# 兜底：duration + 0.3s 后若计时器已不在运行、镜像却仍在闪，强制结束。
+	_schedule_mirror_flash_clear(p, duration)
+
+
+func _warn_missing_iframe_once(peer_id: int, p: Node) -> void:
+	if _missing_iframe_warned.has(peer_id):
+		return
+	_missing_iframe_warned[peer_id] = true
+	push_warning("[etn_coop] peer=%d mirror has no InvincibleFrame; hurt flash skipped (%s)" % [peer_id, str(p.scene_file_path)])
+
+
+func _schedule_mirror_flash_clear(p: Node, duration: float) -> void:
+	if p == null or not is_instance_valid(p) or not is_inside_tree():
+		return
+	await get_tree().create_timer(duration + 0.3).timeout
+	if p == null or not is_instance_valid(p):
+		return
+	var timer = p.get("invincible_frame")
+	if timer != null and timer.has_method("start") and float(timer.get("time_left")) > 0.0:
+		return
+	if p.has_method("_stop_invincible_flash"):
+		p.call("_stop_invincible_flash")
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func _server_player_hurt() -> void:
+func _server_player_hurt(iframe_duration: float = 0.5) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -7951,8 +12281,8 @@ func _server_player_hurt() -> void:
 	var sender: int = multiplayer.get_remote_sender_id()
 	if not _rate_allow_tokens(sender, "hurt", 60.0, 20.0):
 		return
-	rpc("_remote_player_hurt", sender)
-	_remote_player_hurt(sender)
+	rpc("_remote_player_hurt", sender, iframe_duration)
+	_remote_player_hurt(sender, iframe_duration)
 
 
 # ---------------- 枪开火后坐（非拥有端复刻） ----------------
@@ -7968,6 +12298,13 @@ func _on_local_gun_shoot(gun: Node) -> void:
 		if gp.length() <= 64 and not gp.contains(".."):
 			gun_path = gp
 	var pid: int = multiplayer.get_unique_id()
+	var now_g: int = Time.get_ticks_msec()
+	if now_g - _gun_shoot_msec < 50:
+		return
+	_gun_shoot_msec = now_g
+	if not _tx_evt("char", 64):
+		return
+	snd_char_bytes += 64
 	if multiplayer.is_server():
 		rpc("_remote_player_gun_shoot", pid, gun_path)
 	else:
@@ -8031,8 +12368,10 @@ func _on_server_enemy_damage_taken(actual_damage: int, damage_data, enemy: Node)
 	var killed: bool = enemy.get("stats") != null and int(enemy.stats.hp) <= 0
 	rpc("_remote_hit_feedback", net_id, int(actual_damage), _damage_to_dict(damage_data), owner_peer, false)
 	if owner_peer != multiplayer.get_unique_id():
-		# 客机归属的持续伤害等（host 自然结算但归属客机）：回传归属端发射 proc（host 端已 suppress_proc）
-		rpc_id(owner_peer, "_remote_enemy_proc", net_id, int(actual_damage), _damage_to_dict(damage_data), killed, _enemy_score(enemy))
+		# 客机归属的持续伤害等（host 自然结算但归属客机）：回传归属端发射 proc（host 端已 suppress_proc）。
+		# 归属端可能已断线/在宽限期（只保留状态、不再存在于 get_peers）→ 先判存活再发。
+		if _peer_online(owner_peer):
+			rpc_id(owner_peer, "_remote_enemy_proc", net_id, int(actual_damage), _damage_to_dict(damage_data), killed, _enemy_score(enemy))
 
 
 # 敌人击杀分（EnemyStats.score）；非敌人返回 0
@@ -8073,13 +12412,27 @@ func _local_support_modifiers() -> Dictionary:
 func _gate_player_buff_apply(target, buff, value) -> bool:
 	if not is_lan_game or target == null or buff == null:
 		return false
-	if not target.has_meta("peer_id"):
+	var path: String = str(buff.resource_path)
+	if path == "":
+		return false
+	var is_player: bool = target.get("player_buff_manager") != null
+	var is_summon: bool = target.get("summoned_buff_manager") != null
+	# 召唤物镜像：只给玩家侧感电做归属性转交（其余召唤物 buff 走 _tick_summon_auras）。
+	if is_summon and target.has_meta("owner_peer_id") and target.has_meta("summoned_net_id"):
+		var owner: int = int(target.get_meta("owner_peer_id"))
+		if owner == multiplayer.get_unique_id():
+			return false
+		if str(buff.id) == "player_shock":
+			_send_summoned_buff(owner, int(target.get_meta("summoned_net_id")), true, path, value, _local_buff_source_id())
+		return false
+	if not is_player or not target.has_meta("peer_id"):
 		return false
 	var peer: int = int(target.get_meta("peer_id"))
 	if peer == multiplayer.get_unique_id():
 		return false
-	var path: String = str(buff.resource_path)
-	if path == "":
+	if str(buff.id) == "player_shock":
+		# 镜像也要挂（host 侧链节点）；本人端拿卡面/真实结算载体。不写 _support_buffed_peers。
+		_send_player_buff(peer, true, path, value, _local_buff_source_id())
 		return false
 	_send_player_buff(peer, true, path, value, _local_buff_source_id())
 	_support_buffed_peers[peer] = path
@@ -8090,13 +12443,25 @@ func _gate_player_buff_apply(target, buff, value) -> bool:
 func _gate_player_buff_remove(target, buff) -> bool:
 	if not is_lan_game or target == null or buff == null:
 		return false
-	if not target.has_meta("peer_id"):
+	var path: String = str(buff.resource_path)
+	if path == "":
+		return false
+	var is_player: bool = target.get("player_buff_manager") != null
+	var is_summon: bool = target.get("summoned_buff_manager") != null
+	if is_summon and target.has_meta("owner_peer_id") and target.has_meta("summoned_net_id"):
+		var owner: int = int(target.get_meta("owner_peer_id"))
+		if owner == multiplayer.get_unique_id():
+			return false
+		if str(buff.id) == "player_shock":
+			_send_summoned_buff(owner, int(target.get_meta("summoned_net_id")), false, path, [], _local_buff_source_id())
+		return false
+	if not is_player or not target.has_meta("peer_id"):
 		return false
 	var peer: int = int(target.get_meta("peer_id"))
 	if peer == multiplayer.get_unique_id():
 		return false
-	var path: String = str(buff.resource_path)
-	if path == "":
+	if str(buff.id) == "player_shock":
+		_send_player_buff(peer, false, path, [], _local_buff_source_id())
 		return false
 	_send_player_buff(peer, false, path, [], _local_buff_source_id())
 	_support_buffed_peers.erase(peer)
@@ -8114,13 +12479,18 @@ func _send_player_buff(peer: int, apply: bool, buff_path: String, value: Array, 
 	if not _net_connected():
 		return
 	if multiplayer.is_server():
+		# 房间主视角：peer 可能已断线/在宽限期（状态仍保留但不在 get_peers）→ 不发
+		if not _peer_online(peer):
+			return
 		rpc_id(peer, "_remote_player_buff", apply, buff_path, value, source_id)
 	else:
-		rpc_id(1, "_server_relay_player_buff", peer, apply, buff_path, value, source_id)
+		var rkey: String = "p|%d|%s" % [int(peer), str(buff_path)]
+		if _relay_buff_allow(rkey, apply, value):
+			_queue_relay_buff(rkey, {"peer": int(peer), "apply": apply, "path": str(buff_path), "value": value, "src": str(source_id)})
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_relay_player_buff(peer: int, apply: bool, buff_path: String, value: Array, source_id: String) -> void:
+func _server_relay_player_buff(peer: int, apply: bool, buff_path: String, value: Array, source_id: String, count: int = 1) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -8130,16 +12500,17 @@ func _server_relay_player_buff(peer: int, apply: bool, buff_path: String, value:
 	if not _is_valid_relay_peer(peer):
 		return
 	var clean_value: Array = _sanitize_buff_value(value)
+	var loops: int = clampi(count, 1, 16)
 	if peer == multiplayer.get_unique_id():
 		# 目标为房主自身：get_peers() 不含自身，且 rpc("call_remote") 不回本地 → 直接本地调用
-		_remote_player_buff(apply, buff_path, clean_value, source_id)
+		_remote_player_buff(apply, buff_path, clean_value, source_id, loops)
 	else:
-		rpc_id(peer, "_remote_player_buff", apply, buff_path, clean_value, source_id)
+		rpc_id(peer, "_remote_player_buff", apply, buff_path, clean_value, source_id, loops)
 
 
 # 目标端：对真实玩家按来源上/去 buff（source_refcount 类，如 kei_buff）
 @rpc("authority", "call_remote", "reliable")
-func _remote_player_buff(apply: bool, buff_path: String, value: Array, source_id: String) -> void:
+func _remote_player_buff(apply: bool, buff_path: String, value: Array, source_id: String, count: int = 1) -> void:
 	var p = get_local_player()
 	if p == null or not is_instance_valid(p):
 		return
@@ -8147,7 +12518,8 @@ func _remote_player_buff(apply: bool, buff_path: String, value: Array, source_id
 	if not (buff is Buff):
 		return
 	if apply:
-		BuffRouter.apply_buff(p, buff, value, source_id)
+		for _i in clampi(count, 1, 16):
+			BuffRouter.apply_buff(p, buff, value, source_id)
 	else:
 		BuffRouter.remove_source(p, buff, source_id)
 
@@ -8163,6 +12535,7 @@ func _on_local_support_ex_active() -> void:
 	if multiplayer.is_server():
 		rpc("_remote_support_ex", pid, sid, true)
 	else:
+		_tx_evt("proc", 96, false)
 		rpc_id(1, "_server_support_ex", pid, sid, true)
 
 
@@ -8179,6 +12552,7 @@ func _on_local_support_ex_end() -> void:
 	if multiplayer.is_server():
 		rpc("_remote_support_ex", pid, _local_support_id(), false)
 	else:
+		_tx_evt("proc", 96, false)
 		rpc_id(1, "_server_support_ex", pid, _local_support_id(), false)
 
 
@@ -8244,14 +12618,20 @@ func _apply_support_aura_visual(owner: int, support_id: String, active: bool) ->
 		if area != null:
 			# 本体光环迁移到 BuffAura 后 Area2D 自带脚本；视觉代理须一并清脚本，否则 _ready 会入 CoopSummonAura 组
 			area.set_script(null)
-			area.monitoring = false
-			area.monitorable = false
+			area.set_deferred("monitoring", false)
+			area.set_deferred("monitorable", false)
 		if support_id == "serina":
 			var aura = inst.get_node_or_null("Aura")
 			if aura != null:
 				aura.top_level = false
 		target.add_child(inst)
 		_support_auras[owner] = inst
+		# 重做后的 Serina AS 用 Aura 脚本编排（场景已无 AnimationPlayer）：显式 play(target)，
+		# 远端回血光点才会挂到镜像玩家身上；旧场景仍走下面的 AnimationPlayer 兼容分支。
+		if support_id == "serina":
+			var aura_play = inst.get_node_or_null("Aura")
+			if aura_play != null and aura_play.has_method("play"):
+				aura_play.call("play", target)
 		var ap = inst.get_node_or_null("AnimationPlayer")
 		if ap == null and support_id == "serina":
 			ap = inst.get_node_or_null("Aura/AnimationPlayer")
@@ -8260,8 +12640,58 @@ func _apply_support_aura_visual(owner: int, support_id: String, active: bool) ->
 	else:
 		var n = _support_auras.get(owner)
 		if n != null and is_instance_valid(n):
-			n.queue_free()
+			var aura_stop = n.get_node_or_null("Aura")
+			if aura_stop != null and aura_stop.has_method("stop"):
+				aura_stop.call("stop")
+				# 延迟释放，保留环倒放收拢的表现
+				get_tree().create_timer(0.35).timeout.connect(_queue_free_if_valid.bind(n))
+			else:
+				n.queue_free()
 		_support_auras.erase(owner)
+
+
+func _queue_free_if_valid(n: Node) -> void:
+	if n != null and is_instance_valid(n):
+		n.queue_free()
+
+
+# 支援治疗 tick（Serina 每秒回血）：owner 的支援光环克隆在远端补播 Aura.spawn_heal()。
+func _on_support_heal(owner: Node) -> void:
+	if not is_lan_game or owner == null or not is_instance_valid(owner):
+		return
+	var pid := multiplayer.get_unique_id()
+	if multiplayer.is_server():
+		rpc("_remote_support_heal", pid)
+	else:
+		_tx_evt("proc", 48, false)
+		rpc_id(1, "_server_support_heal")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _server_support_heal() -> void:
+	if not multiplayer.is_server() or not _server_sender_ok():
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	_apply_support_heal(sender)
+	for peer in multiplayer.get_peers():
+		if peer != sender:
+			rpc_id(peer, "_remote_support_heal", sender)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _remote_support_heal(owner: int) -> void:
+	if multiplayer.is_server():
+		return
+	_apply_support_heal(owner)
+
+
+func _apply_support_heal(owner: int) -> void:
+	var inst = _support_auras.get(owner)
+	if inst == null or not is_instance_valid(inst):
+		return
+	var aura = inst.get_node_or_null("Aura")
+	if aura != null and aura.has_method("spawn_heal"):
+		aura.call("spawn_heal")
 
 
 func _find_owner_kei_summon(owner: int) -> Node:
@@ -8342,13 +12772,18 @@ func _send_summoned_buff(owner_peer: int, net_id: int, apply: bool, buff_path: S
 		_apply_summoned_buff_local(net_id, apply, buff_path, value, source_id)
 		return
 	if multiplayer.is_server():
+		# owner 可能已断线/在宽限期（归属关系仍保留但不在 get_peers）→ 不发
+		if not _peer_online(owner_peer):
+			return
 		rpc_id(owner_peer, "_remote_summoned_buff", net_id, apply, buff_path, value, source_id)
 	else:
-		rpc_id(1, "_server_relay_summoned_buff", owner_peer, net_id, apply, buff_path, value, source_id)
+		var rskey: String = "s|%d|%d|%s" % [int(owner_peer), net_id, str(buff_path)]
+		if _relay_buff_allow(rskey, apply, value):
+			_queue_relay_buff(rskey, {"summoned": true, "owner": int(owner_peer), "nid": net_id, "apply": apply, "path": str(buff_path), "value": value, "src": str(source_id)})
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_relay_summoned_buff(owner_peer: int, net_id: int, apply: bool, buff_path: String, value: Array, source_id: String) -> void:
+func _server_relay_summoned_buff(owner_peer: int, net_id: int, apply: bool, buff_path: String, value: Array, source_id: String, count: int = 1) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
@@ -8360,20 +12795,21 @@ func _server_relay_summoned_buff(owner_peer: int, net_id: int, apply: bool, buff
 	if int(summoned_owner_by_net_id.get(net_id, -1)) != owner_peer:
 		return
 	var clean_value: Array = _sanitize_buff_value(value)
+	var loops: int = clampi(count, 1, 16)
 	if owner_peer == multiplayer.get_unique_id():
 		# 目标为房主自身（含房主拥有的召唤物）：直接本地调用，理由同 _server_relay_player_buff
-		_remote_summoned_buff(net_id, apply, buff_path, clean_value, source_id)
+		_remote_summoned_buff(net_id, apply, buff_path, clean_value, source_id, loops)
 	else:
-		rpc_id(owner_peer, "_remote_summoned_buff", net_id, apply, buff_path, clean_value, source_id)
+		rpc_id(owner_peer, "_remote_summoned_buff", net_id, apply, buff_path, clean_value, source_id, loops)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _remote_summoned_buff(net_id: int, apply: bool, buff_path: String, value: Array, source_id: String) -> void:
-	_apply_summoned_buff_local(net_id, apply, buff_path, value, source_id)
+func _remote_summoned_buff(net_id: int, apply: bool, buff_path: String, value: Array, source_id: String, count: int = 1) -> void:
+	_apply_summoned_buff_local(net_id, apply, buff_path, value, source_id, count)
 
 
 # 在召唤物 owner 端：对真实召唤物按其 buff_manager 上/去来源 buff
-func _apply_summoned_buff_local(net_id: int, apply: bool, buff_path: String, value: Array, source_id: String) -> void:
+func _apply_summoned_buff_local(net_id: int, apply: bool, buff_path: String, value: Array, source_id: String, count: int = 1) -> void:
 	if int(summoned_owner_by_net_id.get(net_id, -1)) != multiplayer.get_unique_id():
 		return
 	var s = summoned_by_net_id.get(net_id)
@@ -8383,7 +12819,8 @@ func _apply_summoned_buff_local(net_id: int, apply: bool, buff_path: String, val
 	if not (buff is Buff):
 		return
 	if apply:
-		BuffRouter.apply_buff(s, buff, value, source_id)
+		for _i in clampi(count, 1, 16):
+			BuffRouter.apply_buff(s, buff, value, source_id)
 	else:
 		BuffRouter.remove_source(s, buff, source_id)
 
@@ -8452,6 +12889,8 @@ func _replay_hit_feedback(enemy: Node, data: DamageData, actual_damage: int, is_
 
 # ---------------- 敌人命中预测（对齐联机版） ----------------
 
+# [DEPRECATED / 未使用] 预测路径已改为直接消费 resolved_damage（见 `_predict_enemy_death`）；
+# 本函数仅被下方同样未被调用的 will_enemy_hit_kill 引用，保留作参考。
 func _get_predicted_enemy_damage(enemy: Node, damage: int) -> int:
 	if damage <= 0:
 		return 0
@@ -8468,6 +12907,7 @@ func _enemy_is_test_target(enemy: Node) -> bool:
 			and enemy.stats != null and bool(enemy.stats.get("is_test_target"))
 
 
+# [DEPRECATED / 未使用] 全仓库无调用点；预测致死现由 `_predict_enemy_death` 承担。保留作参考。
 func will_enemy_hit_kill(enemy: Node, damage: int) -> bool:
 	if not is_lan_game or multiplayer.is_server() or enemy == null or damage <= 0:
 		return false
@@ -8487,12 +12927,17 @@ func will_enemy_hit_kill(enemy: Node, damage: int) -> bool:
 func _predict_enemy_death(enemy: Node, damage: int, net_id: int) -> void:
 	if enemy == null or not is_instance_valid(enemy):
 		return
+	# BOSS/多部件敌人：host 有减伤/伤害上限，预测死亡会导致血条"死后复活"来回跳
+	if enemy.is_in_group("BOSS") or str(enemy.scene_file_path).contains("/boss/") or enemy.get("body_part") != null:
+		return
 	if enemy.has_meta("predicted_dead") and enemy.get_meta("predicted_dead"):
 		return
 	var stats = enemy.get("stats")
 	if stats == null:
 		return
-	var predicted_damage: int = _get_predicted_enemy_damage(enemy, damage)
+	# 入参 damage 已经是本端 resolve 后的最终伤害（含 global_hurt_damage 与前置修饰），
+	# 不能再乘一次承伤，否则镜像血条/致死预测会与飘字（用 resolved）不一致。
+	var predicted_damage: int = maxi(0, damage)
 	var predicted_hp: int = 0
 	var proxy = enemy_proxy_by_net_id.get(net_id)
 	if proxy != null and is_instance_valid(proxy) and proxy.has_method("note_predicted_damage") and proxy.get("enemy_stats") != null:
@@ -8509,7 +12954,8 @@ func _predict_enemy_death(enemy: Node, damage: int, net_id: int) -> void:
 	if enemy.has_method("play_network_death"):
 		return
 	var icon: String = str(enemy.icon) if enemy.get("icon") != null else ""
-	if icon != "":
+	if icon != "" and not _death_fx_recent(net_id):
+		_mark_death_fx(net_id)
 		_play_enemy_death(icon, enemy.global_position)
 	if enemy.has_method("idle_state"):
 		enemy.call("idle_state")
@@ -8720,7 +13166,8 @@ func broadcast_boss_pattern_event(net_id: int, event_data: Dictionary) -> void:
 	if multiplayer.is_server():
 		rpc("_remote_boss_pattern_event", net_id, event_data)
 	else:
-		rpc_id(1, "_server_boss_pattern_event", net_id, event_data)
+		if _tx_evt("char", 120):
+			rpc_id(1, "_server_boss_pattern_event", net_id, event_data)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -8730,6 +13177,9 @@ func _server_boss_pattern_event(net_id: int, event_data: Dictionary) -> void:
 	if not _server_sender_ok():
 		return
 	var sender: int = multiplayer.get_remote_sender_id()
+	# 限流：boss pattern 事件本身频率低，这里只防洪泛转发（不做归属反作弊）
+	if not _rate_allow_tokens(sender, "bosspat", 10.0, 5.0):
+		return
 	var safe_data: Dictionary = _sanitize_event_data(event_data)
 	for peer in multiplayer.get_peers():
 		if peer != sender:
@@ -8803,8 +13253,11 @@ func enter_lobby() -> void:
 	_pending_scene_path = LOBBY_SCENE
 	if not multiplayer.get_peers().is_empty():
 		rpc("_remote_change_scene", LOBBY_SCENE, player_scene_by_peer, {})
+	var source_peer: MultiplayerPeer = multiplayer.multiplayer_peer
+	var generation: int = _session_generation
 	await _play_scene_transition_start()
-	GameEvents.change_scene(LOBBY_SCENE, host_scene)
+	if generation == _session_generation and _net_connected() and multiplayer.multiplayer_peer == source_peer:
+		GameEvents.change_scene(LOBBY_SCENE, host_scene)
 
 
 # host：开始球交互后广播进入选人阶段
@@ -8842,10 +13295,36 @@ func report_local_selection(scene_path: String) -> void:
 	if resolved_scene == "":
 		resolved_scene = scene_path
 	local_player_scene_path = resolved_scene
+	# 选人保险：记录"玩家明确选择"的时刻与场景，供轮询宽限/回执/对账使用
+	_selected_scene = resolved_scene
+	_selection_set_msec = Time.get_ticks_msec()
+	_selection_repair_done = false
+	_selection_resync_count = 0
+	Trail.mark("selection", "requested=%s resolved=%s" % [scene_path, resolved_scene])
 	var pid: int = multiplayer.get_unique_id()
 	selected_player_scene_by_peer[pid] = resolved_scene
-	if not multiplayer.is_server():
-		rpc_id(1, "_server_player_selected", resolved_scene)
+	if multiplayer.is_server():
+		# host 自己换角色时也要把 roster 推给客机：否则客机直到下次自己选人才会刷新，
+		# 表现为「host 切角色后客机看不到 host，客机一选人又出现」。
+		var roster_scene: String = _roster_scene_of_local()
+		if roster_scene == "":
+			roster_scene = resolved_scene
+		player_scene_by_peer[pid] = roster_scene
+		if battle_active:
+			rpc("_client_sync_roster", player_scene_by_peer)
+			Trail.mark("roster_push", "host scene=%s" % roster_scene)
+	else:
+		_req_send("select", {"path": resolved_scene})
+
+
+# host 推 roster 用：实际玩家节点的场景优先，其次记录值；避免把空串推给客机（客机会直接不生成镜像）
+func _roster_scene_of_local() -> String:
+	var p := get_local_player()
+	if p != null and is_instance_valid(p):
+		var sp: String = str(p.scene_file_path)
+		if sp != "":
+			return sp
+	return local_player_scene_path
 
 
 # 本机所选支援 id（""/"null" = 无）：记录并同步给全端；mods 为其对 medical_kit 生成的影响
@@ -8891,16 +13370,17 @@ func report_select_ready(ready: bool) -> void:
 	if multiplayer.is_server():
 		_set_select_ready(multiplayer.get_unique_id(), ready)
 	else:
-		rpc_id(1, "_server_select_ready", ready)
+		_req_send("ready", {"ready": ready})
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _server_select_ready(ready: bool) -> void:
+func _server_select_ready(ready: bool, token: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
 	if not _server_sender_ok():
 		return
 	_set_select_ready(multiplayer.get_remote_sender_id(), ready)
+	rpc_id(multiplayer.get_remote_sender_id(), "_select_ready_ack", token)
 
 
 func _set_select_ready(pid: int, ready: bool) -> void:
@@ -8927,8 +13407,10 @@ func _maybe_finish_select() -> void:
 		return
 	if _flow_phase != FlowPhase.SELECT:
 		return
+	if not _reconnecting_peers.is_empty():
+		return
 	var expected: Array = [multiplayer.get_unique_id()]
-	for p in multiplayer.get_peers():
+	for p in _handshaked_peers:
 		expected.append(int(p))
 	for p in expected:
 		if not select_ready_by_peer.has(int(p)):
@@ -8987,7 +13469,11 @@ func begin_battle(scene_path: String = "") -> void:
 		selected_player_scene_by_peer[local_id] = local_player_scene_path
 	_broadcast_roster()
 	_force_release = true
+	var generation: int = _session_generation
+	var source_peer = multiplayer.multiplayer_peer
 	await _play_scene_transition_start()
+	if generation != _session_generation or not _net_connected() or multiplayer.multiplayer_peer != source_peer:
+		return
 	GameEvents.change_scene(scene_path, local_player_scene_path)
 
 
@@ -8996,6 +13482,15 @@ func begin_battle(scene_path: String = "") -> void:
 func _set_select_pause(on: bool) -> void:
 	if get_tree() != null:
 		get_tree().paused = on
+
+
+# 清掉所有"临时暂停"来源（选人页 / 升级结算 / 过场）：带暂停切场景会让转场 await 永不完结，
+# 玩家看到的是"卡在黑屏"，与崩溃难以区分。
+func _clear_transient_pauses() -> void:
+	_in_round_upgrade = false
+	_set_select_pause(false)
+	if get_tree() != null:
+		get_tree().paused = false
 
 
 func is_all_ready() -> bool:
@@ -9129,6 +13624,8 @@ func _refresh_all_ready_tags() -> void:
 func get_room_display_text() -> String:
 	if not is_lan_game:
 		return ""
+	if extensions.is_active():
+		return tr("coop_room_ip") + " " + extensions.get_share_text()
 	if is_relay:
 		if relay_room_code != "":
 			return tr("coop_room_number") + " " + relay_room_code
@@ -9154,6 +13651,8 @@ func _public_address_text() -> String:
 
 # 供剪贴板复制：LAN=IP:端口；Relay=房间码；无会话=""
 func get_room_share_text() -> String:
+	if extensions.is_active():
+		return extensions.get_share_text()
 	if not is_lan_game:
 		return ""
 	if is_relay:
@@ -9440,6 +13939,7 @@ const _BASE_LEVELS: Array[String] = [
 	"res://resources/level/hard.tres",
 	"res://resources/level/extreme.tres",
 	"res://resources/level/insane.tres",
+	"res://resources/level/torment.tres",
 ]
 
 
@@ -9486,7 +13986,11 @@ func _build_level_catalog() -> void:
 # ---------------- 连接管理 ----------------
 
 func host_game(port: int = DEFAULT_PORT) -> bool:
+	_abort_reconnect_for_new_session()
+	_begin_session_epoch()
 	close_connection()
+	# 单机/上一局残留的远端镜像必须清掉：否则再次开房会复用旧节点、或同一 peer 叠出第二个。
+	_clear_all_remote_players()
 	transport = TransportScript.create_lan_host(port, MAX_PLAYERS)
 	if transport == null or transport.peer == null:
 		var msg: String = transport.status_message if transport != null else "null transport"
@@ -9505,7 +14009,17 @@ func host_game(port: int = DEFAULT_PORT) -> bool:
 
 
 func join_game(ip: String, port: int = DEFAULT_PORT) -> bool:
+	# 空地址直接拒绝：否则 ENet 拿空串去解析，产生必然失败的会话与重连噪声
+	# （玩家日志里的 "joining :24591" 就是这条路）。
+	ip = ip.strip_edges()
+	if ip == "":
+		push_warning("[etn_coop] join rejected: empty host address")
+		connection_status_changed.emit("Join failed: empty address")
+		return false
+	_abort_reconnect_for_new_session()
+	_begin_session_epoch()
 	close_connection()
+	_clear_all_remote_players()
 	transport = TransportScript.create_lan_client(ip, port)
 	if transport == null or transport.peer == null:
 		var msg: String = transport.status_message if transport != null else "null transport"
@@ -9574,6 +14088,14 @@ func create_relay_room(server_url: String) -> String:
 	if _relay_connect_in_flight:
 		print("[etn_coop] relay create ignored (already in flight)")
 		return ""
+	# 空中继地址直接拒绝（日志里出现过 "relay room creating on " 空 URL 的必然失败会话）
+	server_url = server_url.strip_edges()
+	if server_url == "":
+		push_warning("[etn_coop] relay create rejected: empty server url")
+		connection_status_changed.emit("Relay failed: empty server url")
+		return ""
+	_abort_reconnect_for_new_session()
+	_begin_session_epoch()
 	close_connection()
 	_relay_connect_in_flight = true
 	transport = TransportScript.create_relay(server_url, "", "host", _client_token())
@@ -9603,6 +14125,14 @@ func join_relay_room(server_url: String, room_code: String) -> bool:
 	if _relay_connect_in_flight:
 		print("[etn_coop] relay join ignored (already in flight)")
 		return false
+	server_url = server_url.strip_edges()
+	room_code = room_code.strip_edges()
+	if server_url == "" or room_code == "":
+		push_warning("[etn_coop] relay join rejected: empty server url or room code")
+		connection_status_changed.emit("Relay failed: empty server url or room code")
+		return false
+	_abort_reconnect_for_new_session()
+	_begin_session_epoch()
 	close_connection()
 	_relay_connect_in_flight = true
 	transport = TransportScript.create_relay(server_url, room_code, "client", _client_token())
@@ -9649,19 +14179,59 @@ func _on_relay_error(message: String) -> void:
 	_hello_acked = false
 	_relay_connect_in_flight = false
 	connection_status_changed.emit("Relay failed: %s" % message)
+	var low: String = message.to_lower()
+	# 服务端明确拒绝（版本过旧/房满/已在房内）：断开并回菜单，避免挂着反复重试白占带宽
+	var fatal: bool = low.contains("outdated") or low.contains("room full") or low.contains("already in room")
 	if _reconnecting:
-		# 房间已不存在（房主关房）→ 立即回菜单；其它错误继续退避重试
-		if message.to_lower().contains("not found"):
+		if low.contains("not found") or fatal:
 			_abort_reconnect_to_menu()
+		return
+	if fatal:
+		if low.contains("outdated"):
+			show_coop_toast(tr("coop_relay_outdated"))
+		else:
+			show_coop_toast(tr("coop_version_mismatch"))
+		_abort_join_to_menu()
 		return
 
 
 # 中继建房/加入是否仍在进行中（供 UI 禁用按钮；握手完成或失败后解除）
 func is_connect_in_flight() -> bool:
-	return _relay_connect_in_flight
+	return _relay_connect_in_flight or extensions.is_preparing()
+
+
+# 拓展及 UI 主动结束会话：取消重连也必须释放外部组网进程。
+func close_session() -> void:
+	_abort_reconnect_for_new_session()
+	_begin_session_epoch()
+	close_connection()
+
+
+# 开新房/加入新局前彻底结束旧的自动重连：清重连标志与遮罩后 close_connection 才会
+# 递增 _session_generation 并 _reset_run_state。原先 host_game/join_game 直接调用
+# close_connection()，在 _reconnecting 为真时会跳过这些步骤，旧会话的异步回调仍能
+# 通过代次校验操作新会话，且 run state/重连遮罩会残留。
+func _abort_reconnect_for_new_session() -> void:
+	if not _reconnecting:
+		return
+	_reconnecting = false
+	_reconnect_attempt = 0
+	_reconnect_timer = 0.0
+	_show_reconnect_overlay(false)
+	_freeze_local_player_for_reconnect(false)
+
+
+# 外部连接设施故障仍由官方会话编排统一返回菜单。
+func return_to_menu_after_disconnect() -> void:
+	extensions.close()
+	_abort_reconnect_to_menu()
 
 
 func close_connection(silent: bool = false) -> void:
+	if not _reconnecting:
+		_session_generation += 1
+	Trail.mark("close", "silent=%s reconnecting=%s gen=%d" % [str(silent), str(_reconnecting), _session_generation])
+	extensions.close(_reconnecting)
 	if transport != null and transport.peer != null:
 		transport.peer.close()
 	transport = null
@@ -9682,9 +14252,32 @@ func close_connection(silent: bool = false) -> void:
 	if not _reconnecting:
 		if get_tree() != null:
 			_reset_run_state()
+			# 会话结束必须清暂停：否则下次进游戏会带着上一局的升级/选人暂停
+			_clear_transient_pauses()
 		_last_join_params.clear()
 	if not silent and not _reconnecting:
 		connection_status_changed.emit("offline")
+	if not _reconnecting:
+		_reveal_cancelled_transition.call_deferred(_session_generation)
+
+
+func _reveal_cancelled_transition(generation: int) -> void:
+	if generation != _session_generation or is_lan_game or _reconnecting or get_tree() == null:
+		return
+	var transition = _transition()
+	if transition == null:
+		return
+	if transition.get("is_left_end_start") != true:
+		var animation = transition.get("animation_player")
+		if animation == null or not animation.is_playing() or animation.current_animation != "left_start":
+			return
+		# 让原动画正常发出信号，旧协程按代次自行退出；下一帧再撤幕，避免被信号后的置位覆盖。
+		await transition.left_end_start
+		if get_tree() == null:
+			return
+		await get_tree().process_frame
+	if generation == _session_generation and not is_lan_game and not _reconnecting and is_instance_valid(transition):
+		transition.call("play_left_end")
 
 
 # ---------------- 网络诊断（HUD 用，对齐联机版） ----------------
@@ -9710,7 +14303,7 @@ func _update_network_diagnostics(delta: float) -> void:
 	var now: int = Time.get_ticks_msec()
 	if not _diag_pending.is_empty():
 		for k in _diag_pending.keys():
-			if now - int(_diag_pending[k]) > NET_DIAG_TIMEOUT_MSEC:
+			if now - int(_diag_pending[k]["t"]) > NET_DIAG_TIMEOUT_MSEC:
 				_diag_pending.erase(k)
 				_delivery_samples.append(0.0)
 				_trim_net_samples()
@@ -9718,11 +14311,15 @@ func _update_network_diagnostics(delta: float) -> void:
 	if _diag_elapsed < NET_DIAG_INTERVAL:
 		return
 	_diag_elapsed = 0.0
-	_diag_seq += 1
-	_diag_pending[_diag_seq] = now
+	# 按 peer 分别 ping：pending 记录期望回复者，避免任一 peer 抢答伪造他人 RTT
 	if multiplayer.is_server():
-		rpc("_diag_ping", _diag_seq)
+		for peer in multiplayer.get_peers():
+			_diag_seq += 1
+			_diag_pending[_diag_seq] = {"t": now, "peer": int(peer)}
+			rpc_id(peer, "_diag_ping", _diag_seq)
 	else:
+		_diag_seq += 1
+		_diag_pending[_diag_seq] = {"t": now, "peer": 1}
 		rpc_id(1, "_diag_ping", _diag_seq)
 	net_rtt_ms = _sample_avg(_latency_samples)
 	net_jitter_ms = _sample_jitter()
@@ -9755,11 +14352,14 @@ func _diag_ping(seq: int) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable")
 func _diag_pong(seq: int) -> void:
+	# 只接受本次 ping 的目标 peer 回复：否则任一 peer 猜中递增的 seq 就能污染 host 的 RTT/抖动
 	if not _diag_pending.has(seq):
 		return
-	var sent: int = int(_diag_pending[seq])
+	var rec: Dictionary = _diag_pending[seq]
+	if int(rec.get("peer", 0)) != multiplayer.get_remote_sender_id():
+		return
 	_diag_pending.erase(seq)
-	_latency_samples.append(float(Time.get_ticks_msec() - sent))
+	_latency_samples.append(float(Time.get_ticks_msec() - int(rec.get("t", 0))))
 	_delivery_samples.append(1.0)
 	_trim_net_samples()
 
@@ -9810,12 +14410,13 @@ func get_network_debug_text() -> String:
 		return "coop: off"
 	var role: String = "host" if multiplayer.is_server() else "client"
 	var lines: Array[String] = []
-	lines.append("coop %s  id=%d  peers=%d" % [role, multiplayer.get_unique_id(), multiplayer.get_peers().size()])
+	lines.append("coop %s  id=%d  peers=%d  mod=%s build=%s" % [role, multiplayer.get_unique_id(), multiplayer.get_peers().size(), MOD_VERSION, _mod_build if _mod_build != "" else "-"])
 	lines.append("rtt=%.0fms  jitter=%.0fms  loss=%.0f%%" % [_sample_avg(_latency_samples), _sample_jitter(), _sample_loss()])
 	var send_fail: int = 0
 	if transport != null and transport.peer != null and transport.peer.get("send_fail_count") != null:
 		send_fail = int(transport.peer.send_fail_count)
 	lines.append("comp  extrap=%d  snap=%d  send_fail=%d  sim(lat=%.0f jit=%.0f loss=%.0f)" % [net_extrap_events, net_hard_snaps, send_fail, sim_latency_ms, sim_jitter_ms, sim_loss_pct])
+	lines.append("relay  backlog=%d  peak=%d  vis_drop=%d  item_skip=%d" % [_relay_backlog(), _relay_backlog_peak(), net_visual_dropped, net_item_state_skipped])
 	lines.append("hit  ok=%d  reject=%d" % [net_hits_accepted, net_hits_rejected])
 	lines.append("bullet  tx=%.1f/s rx=%.1f/s" % [_rate_bullet_sent, _rate_bullet_recv])
 	lines.append("effect  tx=%.1f/s rx=%.1f/s" % [_rate_effect_sent, _rate_effect_recv])
@@ -9851,8 +14452,19 @@ func get_local_player() -> Node:
 
 # ---------------- 骨架调试热键 ----------------
 
+# 是否带任意 --coop-dev* 调试参数
+func _has_dev_args() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		if str(arg).begins_with("--coop-dev"):
+			return true
+	return false
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	# 调试热键默认只在调试构建或显式 --coop-dev* 参数下启用，避免正式版误触开房/退房
+	if not (OS.is_debug_build() or _has_dev_args()):
 		return
 	match event.keycode:
 		KEY_F10:
@@ -9860,5 +14472,109 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_F11:
 			join_game("127.0.0.1")
 		KEY_F12:
-			close_connection()
+			close_session()
 			print("[etn_coop] connection closed")
+
+# ---------------- Ako 链子锁目标同步 ----------------
+# 链子克隆只有场景本体，locked_enemy 永远是 null → 锁段画不出来（只剩施法者身上那段）。
+# 这里由拥有者检测锁目标变化，随 effect 通道带 tn（目标敌人 net id）广播，接收端绑定。
+
+var _chain_watch_timer: float = 0.0
+var _chain_lock_state: Dictionary = {}
+var _chain_clones: Dictionary = {}
+
+
+func _watch_chain_locks() -> void:
+	if not _net_connected():
+		return
+	var root := get_tree().get_first_node_in_group("PlayerRoot")
+	if root == null:
+		return
+	# 只扫"玩家 → 一级子节点"：链子挂在角色节点下，全子树递归在装备/召唤多时会明显变贵
+	var found: Dictionary = {}
+	var chains: Array = []
+	for p in root.get_children():
+		if p == null or not is_instance_valid(p):
+			continue
+		for child in p.get_children():
+			if child != null and is_instance_valid(child) and str(child.scene_file_path).ends_with("ako_chain.tscn"):
+				chains.append(child)
+	for child in chains:
+		var iid: int = child.get_instance_id()
+		var tn: int = 0
+		var le = child.get("locked_enemy")
+		if le != null and is_instance_valid(le):
+			tn = int(le.get_meta("net_id", 0))
+		var st: int = int(child.get("state")) if child.get("state") != null else 0
+		found[iid] = true
+		var prev = _chain_lock_state.get(iid)
+		if prev == null or int(prev[0]) != tn or int(prev[1]) != st:
+			_chain_lock_state[iid] = [tn, st]
+			_broadcast_chain_state(child, tn)
+	if _chain_lock_state.size() > 64:
+		for k in _chain_lock_state.keys():
+			if not found.has(k):
+				_chain_lock_state.erase(k)
+
+
+func _broadcast_chain_state(node: Node, tn: int) -> void:
+	if not (node is Node2D):
+		return
+	var eid: String = str(node.get_meta("coop_chain_net_id", ""))
+	if eid == "":
+		eid = "%d_%d" % [multiplayer.get_unique_id(), _next_visual_id]
+		_next_visual_id += 1
+		node.set_meta("coop_chain_net_id", eid)
+	_queue_effect({
+		"s": str(node.scene_file_path),
+		"p": (node as Node2D).global_position,
+		"r": 0.0,
+		"sc": Vector2.ONE,
+		"g": "SELayer",
+		"m": "",
+		"pr": {},
+		"eid": eid,
+		"tn": tn,
+	})
+
+
+func _bind_chain_clone(effect_id: String, entry: Dictionary) -> void:
+	var node = _visual.get_effect(effect_id)
+	if node == null or not is_instance_valid(node):
+		return
+	var owner_id: int = 0
+	var parts: PackedStringArray = effect_id.split("_", false)
+	if parts.size() >= 2 and parts[0].is_valid_int():
+		owner_id = parts[0].to_int()
+	var caster: Node = null
+	if owner_id > 0:
+		caster = get_local_player() if owner_id == multiplayer.get_unique_id() else player_by_peer_id.get(owner_id)
+	if caster == null:
+		caster = get_local_player()
+	var tn: int = int(entry.get("tn", 0))
+	var target: Node = null
+	if tn > 0:
+		target = enemy_by_net_id.get(tn)
+	node.set("player", caster)
+	node.set("locked_enemy", target)
+	node.set("state", 2 if target != null else 0)
+	node.set("lock_timer", 1e9)
+	node.set("convert_power", 0)
+	node.set("convert_interval", 9999.0)
+	if node is CanvasItem:
+		(node as CanvasItem).visible = target != null
+	_chain_clones[effect_id] = {"node": node, "caster": caster, "tn": tn}
+
+
+func _tick_chain_clones() -> void:
+	for eid in _chain_clones.keys():
+		var rec: Dictionary = _chain_clones[eid]
+		var node = rec.get("node")
+		var caster = rec.get("caster")
+		if node == null or not is_instance_valid(node):
+			_chain_clones.erase(eid)
+			continue
+		if caster == null or not is_instance_valid(caster) or not (caster is Node2D):
+			continue
+		if node is Node2D:
+			(node as Node2D).global_position = (caster as Node2D).global_position

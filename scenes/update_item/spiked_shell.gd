@@ -48,7 +48,7 @@ func time_count():
 
 func damage_cd_count():
 	if player != null:
-		damage_cd = clamp(1,19 - 3 * speed / 50, 10)
+		damage_cd = clamp(19 - 3 * speed / 50, 1, 10)
 
 func apply_melee_damage_data():
 	hit_box.damage_data = DamageData.fill(hit_box.damage_data, {
@@ -70,7 +70,7 @@ func apply_melee_damage_data():
 func add_damage_data():
 	if !body_group.is_empty():
 		SoundManager.play_sfx("HurtSounds2")
-		ExtensionHooks.notify(ExtensionHooks.on_hit_sfx, ["HurtSounds2", global_position])
+		ExtensionHooks.notify_named("on_hit_sfx", ["HurtSounds2", global_position])
 		for i in body_group:
 			if i == null or not is_instance_valid(i):
 				continue

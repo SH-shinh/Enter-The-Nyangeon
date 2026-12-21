@@ -1,6 +1,8 @@
 extends Enemy
 class_name EnemyTank
 
+const CLEAR_EXPLOSION := preload("res://scenes/enemies/boss/explosion_anim.tscn")
+
 signal turning_mod
 
 enum State {
@@ -63,6 +65,14 @@ var target_position: Vector2 = Vector2.ZERO
 @onready var animation_player: AnimationPlayer = $Graphics/TankGraphics/AnimationPlayer
 @onready var bullet_smoke: PackedScene = preload("res://script/explosion_damage.tscn")
 @onready var weak_shape_2d: CollisionShape2D = $WeakPart/CollisionShape2D
+
+func _init() -> void:
+	ai_role = AIRole.RANGED
+
+func _ai_standoff() -> float:
+	if ai_profile == null:
+		return -1.0
+	return lerpf(float(back_range), float(shoot_range), ai_profile.ranged_standoff_ratio)
 
 func _ready():
 	enemy_body.clear()
@@ -153,6 +163,12 @@ func time_count():
 		knockback_time -= 1
 		if knockback_time <= 0:
 			body_end_knockback()
+	
+	# 基类 time_count() 里还有这两件事，本函数是完整覆写（不能调 super，否则 flash/knockback 会一个 tick 减两次）：
+	# ① 脱困计数递减——否则一次 UNSTUCK 会变成永久侧移；② 策反结算。
+	if _ai_unstuck_ticks > 0:
+		_ai_unstuck_ticks -= 1
+	_convert_tick()
 
 func body_in_knockback():
 	in_knockback = true
@@ -208,6 +224,22 @@ func box_around(now_rotation: float):
 	area_2d.rotation = now_rotation
 	weak_part.rotation = now_rotation
 
+# 坦克类清场：复用 explosion_anim 的爆炸粒子，去掉黑烟与音效；实例化后直接释放。
+func play_clear_death() -> void:
+	if has_meta("clear_death_played"):
+		return
+	if stats != null and stats.hp <= 0:
+		return
+	set_meta("clear_death_played", true)
+	var root := get_tree().get_first_node_in_group("EnemiesRoot")
+	if root == null:
+		return
+	var fx: ExplosionAnim = CLEAR_EXPLOSION.instantiate()
+	root.add_child(fx)
+	fx.global_position = global_position
+	fx.play_explosion_only()
+	get_tree().create_timer(1.2).timeout.connect(fx.queue_free)
+
 func on_dead():
 	collision_shape_2d.set_deferred("disabled",true)
 	weak_shape_2d.set_deferred("disabled",true)
@@ -250,12 +282,13 @@ func face_to_player():
 func get_distance_to_player():
 	var tp := get_target_position()
 	distance = self.global_position.distance_to(tp)
+	var standoff := _ai_standoff()
 	if distance > shoot_range:
 		move_mod = 0
-		return (tp - global_position).normalized()
+		return ai_steer((tp - global_position).normalized(), AIMode.ADVANCE, standoff)
 	elif distance < back_range:
 		move_mod = 0
-		return (global_position - tp).normalized()
+		return ai_steer((global_position - tp).normalized(), AIMode.RETREAT, standoff)
 	else:
 		distance_t = self.global_position.distance_to(target_position)
 		if distance_t > 40:

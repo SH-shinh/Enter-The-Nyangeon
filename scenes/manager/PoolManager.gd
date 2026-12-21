@@ -50,12 +50,19 @@ const EFFECT_FPS_STEP4 := 18.0
 const FX_FOLLOW_BASE_MS := 200
 const HIT_FLASH_BASE_MS := 60
 # 各分类基准间隔（毫秒，= 最高档/默认；base_ms<0 时取此表）
+# 注：爆炸不再进这张表——`baked_explosion_fx.active_state()` 只查 `effect_freq_off()`，
+# 没有 `fx_allowed("explosion")` 调用点；要重新给爆炸加节流时，得同时加键和调用点。
 const FX_BASE_MS := {
 	&"muzzle_flash": 25,
 	&"hit_spark": 40,
 	&"bullet_smoke": 50,
-	&"explosion": 50,
 	&"floor_paint": 80,
+	&"anomaly_paint": 60,
+	&"maki_paintball": 80,
+	&"shock_chain": 80,
+	&"chihiro_static_burst": 0,
+	# 0 = 不按间隔节流（每发都抛），只受 Game.effect_freq=0 的总开关控制。
+	&"casing": 0,
 }
 var _fx_last_ms: Dictionary = {}
 var _fx_body_last_ms: Dictionary = {}
@@ -72,8 +79,6 @@ const IDLE_LIMITS := {
 	"player_sniper_bullet": 80,
 	"player_laser_bullet": 1,
 	"shiro_missile": 60,
-	"explosion_particles": 30,
-	"explosion_smoke_particles": 30,
 	"normal_bullet": 150,
 	"player_explosion": 100,
 	"small_explosion": 15,
@@ -81,13 +86,15 @@ const IDLE_LIMITS := {
 	"enemy_bullet_1": 200,
 	"enemy_bullet_2": 40,
 	"enemy_missile_1": 20,
+	# 弹幕系统专用弹体（DanmakuEmitter）：预算由 DanmakuSet.max_active_bullets 先行拦截，
+	# 这里的 160 是硬上限，留出其余敌方弹与瞬时峰值的余量。
+	"danmaku_bullet_1": 160,
 	"enemy_explosion": 20,
 	"bullet_smoke_1": 30,
 	"bullet_smoke_2": 30,
 	"floating_text": 100,
-	"fire": 30,
-	"poison": 30,
 	"chill": 30,
+	"stun_star_fx": 30,
 	"convert": 30,
 	"sugar_cube_steam": 15,
 	"player_flash": 5,
@@ -95,13 +102,27 @@ const IDLE_LIMITS := {
 	"summoned_flash_1": 5,
 	"summon_level_display": 16,
 	"floor_paint": 20,
+	"anomaly_paint": 24,
+	# 弹壳：俯视角抛壳后长期躺地，上限即「全场弹壳数」；满额环状复用最旧者。
+	# 实际上限由玩家设置项决定（Game.casing_level → Game.casing_cap()，0=关），
+	# 这里的 64 只是默认档（档位 2）的参考值 / Game 不可用时的兜底。
+	"casing": 64,
+	"maki_paintball": 4,
+	# 感电链真实并发 ≤5：_spawn_arc 受 fx_allowed("shock_chain", 80ms) 全局节流，
+	# 单链寿命仅 0.25–0.35s。12 仍有 2.4 倍余量，不会触发 get_pool 满额强收活跃链。
+	"shock_chain": 12,
+	"chihiro_static_burst": 2,
 	"enemy_fire_field": 100,
+	"corruption_field": 24,
 	"support_bullet": 60,
 	"stone_bullet": 40,
 	"cannon_bullet_1": 20,
 	"cannon_flash_1": 10,
 	"hit_flash": 10,
 	"hit_flash_2": 10,
+	# 圆盘碎片：冰片弹体 + 发射迸发特效
+	"frost_shard": 60,
+	"snowflake_burst": 16,
 }
 
 @onready var floating_text_scene: PackedScene = preload("res://ui/floating_text.tscn")
@@ -313,6 +334,10 @@ func get_text_tick_skip() -> int:
 	# 手动档是「上限」（设置项）：自适应只在此基础上再降（skip 更大 = 更疏），不会更密。
 	return maxi(ceiling, _text_tick_skip)
 
+# 只读：对外暴露同一份 FPS 平滑值，供 AI 等其它系统复用（α=0.2，10Hz 更新）。
+func get_fps_ema() -> float:
+	return _fps_ema
+
 # Game.damage_text_freq → 上限 skip：0=关 / 1=低(4) / 2=中(3) / 3=高(2) / 4=最高(1)。
 func _freq_ceiling_skip() -> int:
 	match Game.damage_text_freq:
@@ -423,6 +448,34 @@ func _fx_follow_allowed(body_name: String, body: Node) -> bool:
 				return false
 	return fx_allowed_body(StringName(body_name), body, FX_FOLLOW_BASE_MS)
 
+# 池上限：casing 由玩家设置项动态决定（0=关），其余仍走常量表。
+func _pool_limit(body_name: String) -> int:
+	if body_name == "casing":
+		return Game.casing_cap()
+	return int(IDLE_LIMITS.get(body_name, -1))
+
+## 设置项变更后调用：同步弹壳上限，并把超出的活跃弹壳回收（最旧的先走）。
+## 从数组尾部向前保留最新 cap 个活跃节点，其余 idle_state；cap=0 时清空全部。
+func apply_casing_limit() -> void:
+	var entry = pool.get("casing")
+	if entry == null:
+		return
+	var cap: int = Game.casing_cap()
+	entry["limit"] = cap
+	if cap < 0:
+		return
+	var body: Array = entry["body"]
+	var keep: int = cap
+	for i in range(body.size() - 1, -1, -1):
+		var n = body[i]
+		if n == null or not is_instance_valid(n) or int(n.get("is_idle")) == 1:
+			continue
+		if keep > 0:
+			keep -= 1
+			continue
+		if n.has_method("idle_state"):
+			n.idle_state()
+
 func add_pool(body_name: String, body: Node):
 	if body == null:
 		return
@@ -432,7 +485,7 @@ func add_pool(body_name: String, body: Node):
 			"resource": body_name,
 			"body": [body],
 			"index": 0,
-			"limit": IDLE_LIMITS.get(body_name, -1),
+			"limit": _pool_limit(body_name),
 			"set": {body: true},
 			"idle": ([body] if body.get("is_idle") == 1 else [])
 		}
@@ -444,6 +497,24 @@ func add_pool(body_name: String, body: Node):
 		if body.get("is_idle") == 1:
 			_entry_idle(entry).push_back(body)
 	_register_node_pool(body, body_name)
+
+## 预热：把 scene 实例化 count 个挂到 layer_group 并置为空闲；池里已有节点则跳过（幂等）。
+## 用于战斗前提前承担 instantiate()/_ready()，避免首次命中/首次投掷时掉帧。
+func prewarm(body_name: String, scene: PackedScene, count: int, layer_group: String = "FloorLayer") -> void:
+	if scene == null or count <= 0:
+		return
+	if pool_total(body_name) > 0:
+		return
+	var layer := get_tree().get_first_node_in_group(layer_group)
+	if layer == null:
+		return
+	for i in count:
+		var node := scene.instantiate()
+		if node == null:
+			continue
+		layer.add_child(node)
+		if node.has_method("idle_state"):
+			node.call("idle_state")
 
 func get_buff_pool():
 	while not _idle_buff_cards.is_empty():
@@ -483,9 +554,29 @@ func sort_pool(_body_name: String):
 # ---------------- 归属登记 / 自注销 ----------------
 func _register_node_pool(body: Node, body_name: String) -> void:
 	_node_pool[body.get_instance_id()] = body_name
+	var entry: Dictionary = pool[body_name]
+	if body.has_signal(&"pool_idle_changed"):
+		if not entry.has("idle_candidates"):
+			# 旧弹体或模组节点也可能在同一池；状态未知的成员始终保留为候选。
+			entry["idle_candidates"] = entry["set"].duplicate()
+		_on_pool_idle_changed(body, body.get("is_idle") == 1)
+		if not body.is_connected(&"pool_idle_changed", _on_pool_idle_changed):
+			body.connect(&"pool_idle_changed", _on_pool_idle_changed)
+	elif entry.has("idle_candidates"):
+		entry["idle_candidates"][body] = true
 	if not body.has_meta("_pool_exit_connected"):
 		body.set_meta("_pool_exit_connected", true)
 		body.tree_exiting.connect(_on_pooled_node_exit.bind(body))
+
+func _on_pool_idle_changed(body: Node, idle: bool) -> void:
+	var pid = _node_pool.get(body.get_instance_id())
+	if pid == null:
+		return
+	var candidates: Dictionary = pool[pid]["idle_candidates"]
+	if idle:
+		candidates[body] = true
+	else:
+		candidates.erase(body)
 
 func _on_pooled_node_exit(body: Node) -> void:
 	_remove_node_from_pool(body)
@@ -507,6 +598,8 @@ func _remove_node_from_pool(body: Node) -> void:
 	if idx != -1:
 		arr.remove_at(idx)
 	entry["set"].erase(body)
+	if entry.has("idle_candidates"):
+		entry["idle_candidates"].erase(body)
 	_entry_idle(entry).erase(body)
 	if arr.is_empty():
 		pool.erase(pid)
@@ -546,7 +639,10 @@ func _scan_fill_idle(entry) -> void:
 	var cache: Array = _entry_idle(entry)
 	cache.clear()
 	var tset = entry["set"]
-	for n in entry["body"]:
+	var candidates = entry.get("idle_candidates")
+	# 零或一个候选时，遍历结果与整池扫描完全相同；多个候选沿用注册顺序。
+	var bodies = candidates if candidates != null and candidates.size() <= 1 else entry["body"]
+	for n in bodies:
 		if n != null and is_instance_valid(n) and tset.has(n) and n.get("is_idle") == 1:
 			cache.push_back(n)
 
@@ -559,6 +655,13 @@ func get_pool(body_name: String):
 	var body: Array = entry["body"]
 	if body.is_empty():
 		return null
+	# 可配置上限（弹壳）：0=关闭，必须在这里直接返回 —— 否则会先弹空闲节点、
+	# 或在后面的 cap 判定里走「满额回收」分支返回一个节点。
+	var cap: int = _pool_limit(body_name)
+	if cap != int(entry["limit"]):
+		entry["limit"] = cap
+	if cap == 0:
+		return null
 	var n = _pop_idle(entry)
 	if n != null:
 		return n
@@ -566,7 +669,6 @@ func get_pool(body_name: String):
 	n = _pop_idle(entry)
 	if n != null:
 		return n
-	var cap: int = int(entry["limit"])
 	if cap < 0 or body.size() < cap:
 		return null
 	var idx: int = wrapi(int(entry["index"]), 0, body.size())

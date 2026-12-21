@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://b2kxylwnlg3h"]
+
+[ext_resource type="Script" uid="uid://b1tofb0061vgj" path="res://resources/buff/components/armored_component.gd" id="1_armored"]
+
+[node name="ArmoredComponent" type="Node" unique_id=1497003421]
+script = ExtResource("1_armored")

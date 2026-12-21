@@ -8,6 +8,16 @@ var on_press: bool = false
 
 func _ready():
 	gui_input.connect(auto_press)
+	visibility_changed.connect(_on_visibility_changed)
+
+func _notification(what):
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED \
+			or what == NOTIFICATION_PAUSED or what == NOTIFICATION_EXIT_TREE:
+		auto_close()
+
+func _on_visibility_changed():
+	if not is_visible_in_tree():
+		auto_close()
 
 func fire_input(press: bool):
 	var event = InputEventAction.new()
@@ -16,16 +26,21 @@ func fire_input(press: bool):
 	Input.parse_input_event(event)
 
 func auto_fire():
+	on_press = true
 	press.visible = true
 	release.visible = false
 	timer.start()
 	fire_input(true)
 
 func auto_close():
+	# 只有本按钮确实在开火时才补发 fire=false；隐藏/失焦时不能清掉鼠标/键盘正在按的 fire。
+	var was_pressing: bool = on_press
+	on_press = false
 	press.visible = false
 	release.visible = true
 	timer.stop()
-	fire_input(false)
+	if was_pressing:
+		fire_input(false)
 
 func auto_press(event: InputEvent):
 	
@@ -34,7 +49,6 @@ func auto_press(event: InputEvent):
 			on_press = true
 			auto_fire()
 		else:
-			on_press = false
 			auto_close()
 
 func _on_timer_timeout():

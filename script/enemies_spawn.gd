@@ -1,6 +1,8 @@
 extends Node2D
 
 @export var boss_round: bool = false
+# 普通回合中途乱入：复用 Boss 刷怪场景，但不切换回合计时。
+var is_intruder: bool = false
 @export var boss_position: Vector2
 @export var num_mult: float #敌人生成随时间增加的数量
 @export var round_mult: float #敌人生成随回合增加的数量
@@ -54,18 +56,39 @@ func get_level():
 	# 联机人数缩放：mod 经 ExtensionHooks 注入附加数量乘数（未注入时保持 1.0，单机零回归）。
 	if ExtensionHooks.enemy_spawn_count_scale.is_valid():
 		round_mult *= maxf(0.0, float(ExtensionHooks.enemy_spawn_count_scale.call(PlayerData.now_round, max_round)))
-	var hp_round_x: float = 0.0 if max_round <= 1.0 else clamp((PlayerData.now_round - 1.0) / (max_round - 1.0), 0.0, 1.0)
-	var hp_curve: Curve = round_boss_hp_curve if boss_round else round_hp_curve
-	var hp_base: float = hp_curve.sample(hp_round_x) if hp_curve != null else hp_mult
-	var hp_growth: float = hp_growth_curve.sample(PlayerData.now_round / max_round) if hp_growth_curve != null else PlayerData.now_round / (max_round * 0.5)
-	var hp_lv: float = min(PlayerData.level_hp, 3.0) if (PlayerData.game_mode.has("hujiu") and boss_round) else PlayerData.level_hp
-	hp_mult = hp_base * pow(hp_lv, hp_growth) if !PlayerData.on_endless else hp_base * pow(max(1, hp_lv), hp_growth)
-	var damage_round_x: float = 0.0 if max_round <= 1.0 else clamp((PlayerData.now_round - 1.0) / (max_round - 1.0), 0.0, 1.0)
-	var round_damage_mult: float = round_damage_curve.sample(damage_round_x) if round_damage_curve != null else 1.0
-	damage_mult = PlayerData.level_damage * round_damage_mult
+	var growth_override: Curve = null
+	if PlayerData.current_level != null:
+		growth_override = PlayerData.current_level.non_endless_hp_growth_curve
+	var multipliers := EnemyScaling.hp_damage_multipliers(
+		PlayerData.now_round,
+		max_round,
+		boss_round,
+		PlayerData.on_endless,
+		PlayerData.level_hp,
+		PlayerData.level_damage,
+		endless_hp,
+		endless_boss_hp,
+		endless_damage,
+		round_hp_curve,
+		round_boss_hp_curve,
+		round_damage_curve,
+		hp_growth_curve,
+		PlayerData.game_mode.has("hujiu"),
+		growth_override
+	)
+	hp_mult = float(multipliers.get("hp", 1.0))
+	damage_mult = float(multipliers.get("damage", 1.0))
 
 func round_count(x: float, y:float):
 	return pow(x, y)
+
+func _resolve_boss_position() -> Vector2:
+	if boss_position != Vector2.ZERO:
+		return boss_position
+	var center := get_tree().get_first_node_in_group("CenterPosition")
+	if center is Node2D:
+		return (center as Node2D).global_position
+	return Vector2.ZERO
 
 func _physics_process(_delta):
 	time_mult = 1 - (round_timer.round_timer.time_left / round_timer.round_timer.wait_time)
@@ -95,10 +118,13 @@ func boss_spawn():
 			spawn_anim = enemy_spawn_anim.instantiate()
 			get_tree().get_first_node_in_group("EnemiesRoot").add_child(spawn_anim)
 		
-		spawn_anim.position = boss_position
-		spawn_anim.hp_mult = hp_mult * endless_boss_hp
-		spawn_anim.damage_mult = damage_mult * endless_damage
+		spawn_anim.position = _resolve_boss_position()
+		spawn_anim.hp_mult = hp_mult
+		spawn_anim.damage_mult = damage_mult
 		spawn_anim.is_boss = true
+		spawn_anim.is_intruder = is_intruder
+		if is_intruder:
+			spawn_anim.add_to_group("BossIntruder")
 		spawn_anim.active_state()
 		spawn_anim.enemy_spawn_anim(enemy_temp)
 		GameEvents.emit_enemy_spawn()
@@ -107,7 +133,7 @@ func boss_spawn():
 func enemy_spawn():
 	var ran = RandomNumberGenerator.new()
 	var cells: Array = tilemap.get_used_cells(0)
-	var cell_count: int = cells.size()
+	var nav_ready := EnemyNavField.ensure_topology()
 	for i in enemy.size():
 		if enemy_spawn_time_copy[i] <= 0:
 			for n in floor(enemy_spawn_num[i] + (time_mult * time_mult * num_mult)) * round_mult:
@@ -120,27 +146,46 @@ func enemy_spawn():
 				if not PoolManager.try_claim_spawn(enemy_temp.id):
 					break
 				
-				var rand_position_num = ran.randi_range(0, cell_count) - 1
-				var rand_position = tilemap.map_to_local(cells[rand_position_num])
-				
 				var p := _ensure_player()
-				if p != null:
-					while rand_position.distance_to(p.position) < 170:
-						rand_position_num = ran.randi_range(0, cell_count) - 1
-						rand_position = tilemap.map_to_local(cells[rand_position_num])
+				var spawn_position := _pick_safe_spawn_position(ran, p, cells, nav_ready)
+				if not spawn_position.is_finite():
+					# 找不到不与障碍冲突的位置：释放预占，等下一次生成时机，绝不塞进墙里。
+					PoolManager.release_spawn_claim(enemy_temp.id)
+					break
 				
 				var spawn_anim = PoolManager.get_pool("spawn_anim")
 				if spawn_anim == null or spawn_anim.is_idle == 0:
 					spawn_anim = enemy_spawn_anim.instantiate()
 					get_tree().get_first_node_in_group("EnemiesRoot").add_child(spawn_anim)
 				
-				spawn_anim.position = rand_position
-				spawn_anim.hp_mult = hp_mult * endless_hp
-				spawn_anim.damage_mult = damage_mult * endless_damage
+				spawn_anim.position = spawn_position
+				spawn_anim.hp_mult = hp_mult
+				spawn_anim.damage_mult = damage_mult
 				spawn_anim.active_state()
 				spawn_anim.enemy_spawn_anim(enemy_temp)
 				GameEvents.emit_enemy_spawn()
 			enemy_spawn_time_copy[i] = enemy_spawn_time[i] * mode_mult
+
+
+func _pick_safe_spawn_position(ran: RandomNumberGenerator, p: Node, cells: Array, nav_ready: bool) -> Vector2:
+	var cell_count := cells.size()
+	if cell_count <= 0:
+		return Vector2(INF, INF)
+	var last := Vector2.ZERO
+	for attempt in 16:
+		var idx := ran.randi_range(0, cell_count - 1)
+		var pos: Vector2 = tilemap.map_to_local(cells[idx])
+		last = pos
+		if p != null and pos.distance_to(p.position) < 170.0:
+			continue
+		if nav_ready and not EnemyNavField.is_body_safe(pos, 1):
+			continue
+		return pos
+	if nav_ready:
+		var safe := EnemyNavField.nearest_body_safe_point(last, 1)
+		if safe.is_finite() and (p == null or safe.distance_to(p.position) >= 170.0):
+			return safe
+	return Vector2(INF, INF)
 
 func _on_enemy_spawn_cd_time_timeout():
 	if can_spawn == false:

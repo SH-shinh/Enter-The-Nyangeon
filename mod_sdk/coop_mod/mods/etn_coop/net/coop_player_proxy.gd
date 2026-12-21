@@ -21,6 +21,8 @@ var is_local_player: bool = false
 var target_position: Vector2
 var target_velocity: Vector2
 var target_look_position: Vector2
+# 与位置同延迟、逐帧插值的瞄准点；镜像表现（枪/身体/道具）一律用它，避免只在快照到达时跳变
+var render_look_position: Vector2
 var target_sprite_y: float = DEFAULT_SPRITE_Y
 var target_state: int = 0
 var target_character_state: int = 0
@@ -71,8 +73,9 @@ func setup(p_peer_id: int, p_is_local: bool) -> void:
 	is_local_player = p_is_local
 	target_position = player.global_position
 	target_look_position = player.global_position + Vector2.RIGHT
+	render_look_position = target_look_position
 	_buffer.clear()
-	_buffer.push(Time.get_ticks_msec(), target_position, Vector2.ZERO)
+	_buffer.push_mono(Time.get_ticks_msec(), target_position, Vector2.ZERO, target_look_position)
 	player.set_meta("peer_id", peer_id)
 	player.set_meta("is_local_player", is_local_player)
 	if player_stats != null:
@@ -121,7 +124,8 @@ func apply_state(
 	heading: Vector2 = Vector2.ZERO,
 	max_hp: int = -1,
 	t_hp: int = 0,
-	max_t_hp: int = -1
+	max_t_hp: int = -1,
+	corruption: int = 0
 ) -> void:
 	target_position = position
 	target_velocity = velocity
@@ -130,13 +134,18 @@ func apply_state(
 	target_state = state
 	target_character_state = character_state
 	target_heading = heading
-	_buffer.push(Time.get_ticks_msec(), position, velocity)
+	_buffer.push_mono(Time.get_ticks_msec(), position, velocity, look_position)
 	if is_local_player or player_stats == null:
 		return
 	player.set_meta("net_hp", hp)
 	# 先同步 max_hp（升级会提升），否则用镜像基础 max_hp 钳制会显示错误血条
 	if max_hp > 0 and int(player_stats.max_hp) != max_hp:
 		player_stats.max_hp = max_hp
+	# 腐化依赖 max_hp 上限，必须在 max_hp 之后、hp 之前设置
+	var resolved_corruption: int = clampi(corruption, 0, maxi(0, int(player_stats.max_hp) - 1))
+	if player_stats.get("corruption") != null and int(player_stats.corruption) != resolved_corruption:
+		player_stats.corruption = resolved_corruption
+	player.set_meta("net_corruption", resolved_corruption)
 	# 临时生命上限（默认 max_hp/2，可被升级改变）；先设上限再设值（setter 依赖上限钳制）
 	if max_t_hp > 0 and int(player_stats.max_t_hp) != max_t_hp:
 		player_stats.max_t_hp = max_t_hp
@@ -144,7 +153,7 @@ func apply_state(
 	player.set_meta("net_t_hp", resolved_t_hp)
 	player_stats.t_hp = resolved_t_hp
 	# 远程玩家不本地判死：clamp 到至少 1，避免触发玩家死亡/游戏结束链路
-	player_stats.hp = clampi(hp, 1, maxi(1, player_stats.max_hp))
+	player_stats.hp = clampi(hp, 1, maxi(1, player_stats.get_effective_max_hp()))
 	if player_stats.get("ammo") != null:
 		player_stats.ammo = ammo
 
@@ -156,6 +165,10 @@ func _physics_process(delta: float) -> void:
 		return
 	if player == null or not is_instance_valid(player):
 		return
+	# 缓存的子节点引用只在 setup 抓一次：游戏侧换装/重建节点后会变成「非 null 但已 freed」，
+	# 该镜像会停更，恢复时一次跳到位（玩家感知为"卡住然后瞬移"）。任一失效即整体重建。
+	if not _cache_is_valid():
+		_cache_references()
 	var old_pos: Vector2 = player.global_position
 	var tele: bool = _buffer.consume_teleport()
 	var render_msec: int = Time.get_ticks_msec() - int(_interp_delay() * 1000.0)
@@ -164,10 +177,16 @@ func _physics_process(delta: float) -> void:
 	if _buffer.sample(render_msec):
 		var p: Vector2 = _buffer.sample_pos
 		vel = _buffer.sample_vel
-		if player.global_position.distance_squared_to(p) > HARD_CORRECT_DISTANCE_SQUARED:
+		render_look_position = _buffer.sample_look
+		var dist: float = player.global_position.distance_to(p)
+		# 阈值按速度自适应：高速冲刺下固定 96px 会把「正常的 60~120ms 位移」误判成硬校正，
+		# 实测一局触发 1976 次（≈2 次/秒）。低于阈值一律走正常插值。
+		var hard_limit: float = maxf(HARD_CORRECT_DISTANCE, maxf(vel.length(), target_velocity.length()) * 0.12)
+		if dist > hard_limit:
 			player.global_position = p
-			_buffer.clear()
-			_inc_hard_snap()
+			# 不再 _buffer.clear()：位移 >220px 时 push 已自行清过缓冲；这里再清会让随后 1~2 帧
+			# 只能从单条快照采样，产生一次回跳并可能再次触发硬校正（正反馈）。
+			_inc_hard_snap(dist)
 			snapped = true
 		else:
 			player.global_position = p
@@ -176,34 +195,37 @@ func _physics_process(delta: float) -> void:
 		_last_extrap = _buffer.extrapolating
 	if (tele or snapped) and old_pos.distance_squared_to(player.global_position) > 64.0:
 		_spawn_ghost(old_pos)
-	if CoopNetScript.instance != null and CoopNetScript.instance.sim_report_enabled:
+	# 计数不再受 sim_report_enabled 门控：否则 diag 里的 extrap 永远是 0，无法判读。
+	if CoopNetScript.instance != null and is_instance_valid(CoopNetScript.instance):
 		CoopNetScript.instance.net_remote_frames += 1
 		if _buffer.extrapolating:
 			CoopNetScript.instance.net_extrap_frames += 1
 	if player_body != null:
 		player_body.velocity = vel
+	if player.get("crosshair_pos") is Vector2:
+		player.crosshair_pos = render_look_position
 	if player.has_method("set_player_lookat"):
-		player.set_player_lookat(target_look_position)
+		player.set_player_lookat(render_look_position)
 	_apply_weapon_look()
 	_apply_visual_state(delta)
 
 
 func _apply_weapon_look() -> void:
-	if target_look_position.is_equal_approx(player.global_position):
+	if render_look_position.is_equal_approx(player.global_position):
 		return
 	if player_gun != null:
 		if is_mortar:
 			_apply_mortar_look(player_gun)
 		else:
-			player_gun.look_at(target_look_position)
+			player_gun.look_at(render_look_position)
 	if player_kick != null and player_kick.get("can_r") != false:
-		player_kick.look_at(target_look_position)
+		player_kick.look_at(render_look_position)
 	if second_gun != null:
-		second_gun.look_at(target_look_position)
+		second_gun.look_at(render_look_position)
 
 
 func _apply_mortar_look(gun_node: Node2D) -> void:
-	var r: float = player.get_angle_to(target_look_position)
+	var r: float = player.get_angle_to(render_look_position)
 	if r <= 0 and r > - PI / 2:
 		gun_node.rotation = r * 0.2 - PI * 0.4
 	elif r <= - PI / 2:
@@ -220,8 +242,8 @@ func _apply_visual_state(delta: float) -> void:
 		player_sprite.position.y = lerpf(player_sprite.position.y, target_sprite_y, 0.45)
 		_play_remote_animation(player_sprite, target_state)
 		# 身体瞄准旋转（本体 player.gd:233/256-259 会做，镜像 player_stop=true 不会跑，补上）
-		if target_look_position != Vector2.ZERO and not target_look_position.is_equal_approx(player.global_position):
-			player_sprite.look_at(target_look_position)
+		if not render_look_position.is_equal_approx(player.global_position):
+			player_sprite.look_at(render_look_position)
 			if player_sprite.rotation_degrees > 5:
 				player_sprite.rotation_degrees = 5
 			elif player_sprite.rotation_degrees < -10:
@@ -266,6 +288,27 @@ func _play_remote_animation(sprite: AnimatedSprite2D, state: int) -> void:
 
 
 # ---------------- 禁用本地控制 / 信号 ----------------
+
+# 缓存的引用是否仍全部有效（悬垂引用表现为「非 null 但已 freed」）。
+func _cache_is_valid() -> bool:
+	if player_sprite != null and not is_instance_valid(player_sprite):
+		return false
+	if player_gun != null and not is_instance_valid(player_gun):
+		return false
+	if halo_root != null and not is_instance_valid(halo_root):
+		return false
+	if halo != null and not is_instance_valid(halo):
+		return false
+	if graphics != null and not is_instance_valid(graphics):
+		return false
+	if graphics_gun != null and not is_instance_valid(graphics_gun):
+		return false
+	if graphics_halo != null and not is_instance_valid(graphics_halo):
+		return false
+	if player_stats != null and not is_instance_valid(player_stats):
+		return false
+	return true
+
 
 func _cache_references() -> void:
 	player_body = player as CharacterBody2D
@@ -401,7 +444,14 @@ func _inc_extrap() -> void:
 		coop.net_extrap_events += 1
 
 
-func _inc_hard_snap() -> void:
+func _inc_hard_snap(dist: float = 0.0) -> void:
 	var coop = CoopNetScript.instance
 	if coop != null and is_instance_valid(coop):
 		coop.net_hard_snaps += 1
+		# 分档：用来区分「真瞬移」与「高速移动被误判」。只有 >160 档才接近可见的跳跃。
+		if dist > 320.0:
+			coop.net_snap_gt320 += 1
+		elif dist > 160.0:
+			coop.net_snap_160_320 += 1
+		else:
+			coop.net_snap_96_160 += 1

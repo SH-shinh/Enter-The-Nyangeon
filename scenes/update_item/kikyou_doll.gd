@@ -2,7 +2,6 @@ extends EquipItem
 
 var poison_damage: int
 var damage_mult: float = 0.4
-var group: Array = []
 var doll: Node
 
 var ring: Node
@@ -22,7 +21,9 @@ func time_count():
 
 func add_poison_ring():
 	update_poison_damage()
-	if ring != null:
+	if doll == null or not is_instance_valid(doll):
+		return
+	if ring != null and is_instance_valid(ring):
 		if doll != null:
 			ring.hit_box.damage_data = DamageData.fill(ring.hit_box.damage_data, {
 				"damage": poison_damage,
@@ -33,7 +34,7 @@ func add_poison_ring():
 			})
 			ring.global_position = doll.global_position
 			ring.active_state()
-			ExtensionHooks.notify(ExtensionHooks.on_visual_activated, [ring])
+			ExtensionHooks.notify_named("on_visual_activated", [ring])
 	else:
 		var ins = poison_ring.instantiate()
 		get_tree().get_first_node_in_group("SELayer").add_child(ins)
@@ -48,25 +49,21 @@ func add_poison_ring():
 
 		ins.global_position = doll.global_position
 		ins.active_state()
-		ExtensionHooks.notify(ExtensionHooks.on_visual_activated, [ins])
+		ExtensionHooks.notify_named("on_visual_activated", [ins])
 		ring = ins
 
 func update_poison_damage():
-	poison_damage = max(1, player.stats.bullet_damage * player.stats.equip_damage * damage_mult)
+	var current_player := player
+	if current_player == null or current_player.get("stats") == null:
+		return
+	poison_damage = max(1, current_player.stats.bullet_damage * current_player.stats.equip_damage * damage_mult)
 
 func _on_equip():
 	now_cd = poison_cd
 	damage_mult = 0.4
 	player = get_tree().get_first_node_in_group("Player")
 	update_poison_damage()
-	var sprite_2d = kikyou_doll_icon.instantiate()
-	group = get_tree().get_nodes_in_group("Follow")
-	for i in group:
-		if i.follow_use == false:
-			get_tree().get_first_node_in_group("PlayerRoot").add_child(sprite_2d)
-			sprite_2d.get_follow(i)
-			i.follow_use = true
-			doll = sprite_2d
+	doll = attach_follow_icon(kikyou_doll_icon)
 
 func _setup():
 	PlayerData.player_ability_changed_end.connect(update_poison_damage)

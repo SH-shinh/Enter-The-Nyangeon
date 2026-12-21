@@ -24,6 +24,7 @@ const EXPLOSION_DAMAGE: String = "explosion_damage"
 const FIRE_DAMAGE: String = "fire_damage"
 const POISON_DAMAGE: String = "poison_damage"
 const CHILL_DAMAGE: String = "chill_damage"
+const SHOCK_DAMAGE: String = "shock_damage"
 
 const EQUIP_DAMAGE: String = "equip_damage"
 
@@ -38,3 +39,10 @@ const WEAK_DAMAGE: String = "weak_damage"  #弱点伤害
 const CONVERT: String = "convert"  #策反积蓄
 const EXTRA_DAMAGE: String = "extra_damage" #额外伤害请求（发起方防递归用）
 const SPLIT_CHILD: String = "split_child" #分裂产物子弹：不再触发分裂
+const SUMMON_TRANSFER: String = "summon_transfer" #召唤物替玩家承伤后转给玩家的伤害
+const IGNORE_IFRAME: String = "ignore_iframe"
+const EXECUTE_DAMAGE: String = "execute_damage" #处决伤害：跳过延迟死亡等致命伤害拦截
+
+# Kasumi 专用 damage_type 标记（只用于排除，不影响阵营/乘区）
+const KASUMI_DRILL_DAMAGE: String = "kasumi_drill_damage"
+const KASUMI_DETONATION_DAMAGE: String = "kasumi_detonation_damage"

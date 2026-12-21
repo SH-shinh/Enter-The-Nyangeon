@@ -1,0 +1,49 @@
+[gd_scene load_steps=4 format=3 uid="uid://b5ur8tngecwi4"]
+
+[ext_resource type="Script" uid="uid://dygol16hu35bc" path="res://scenes/debuff/frenzy_effect.gd" id="1_script"]
+[ext_resource type="Shader" uid="uid://65d3etbdnr2a" path="res://shaders/frenzy_burn_bar.gdshader" id="2_bar_shader"]
+[ext_resource type="SpriteFrames" path="res://scenes/effects/frenzy_aura_frames.res" id="3_frames"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_burn"]
+resource_local_to_scene = true
+shader = ExtResource("2_bar_shader")
+shader_parameter/progress = 1.0
+shader_parameter/bar_size_px = Vector2(44, 6)
+shader_parameter/ash_color = Color(0.050708726, 0.025840001, 0.012920001, 0)
+shader_parameter/low_color = Color(0.42, 0.025, 0.008, 1)
+shader_parameter/mid_color = Color(0.95, 0.16, 0.018, 1)
+shader_parameter/high_color = Color(1, 0.4874099, 0.3155643, 1)
+shader_parameter/front_color = Color(0.9999998, 0.19860631, 0.25598782, 1)
+shader_parameter/wave_amplitude = 0.06
+shader_parameter/wave_frequency = 5.0
+shader_parameter/wave_speed = 7.0
+shader_parameter/edge_softness_px = 0.9
+shader_parameter/corner_radius_px = 1.5
+shader_parameter/particle_amount = 12.0
+shader_parameter/particle_radius_px = 1.25
+shader_parameter/particle_lifetime = 0.7
+shader_parameter/particle_spacing = 0.085
+shader_parameter/particle_speed = 0.17
+shader_parameter/particle_rise = 0.08
+shader_parameter/particle_softness = 0.55
+
+[node name="FrenzyEffect" type="Node2D" unique_id=657074643]
+script = ExtResource("1_script")
+
+[node name="Sprite" type="AnimatedSprite2D" parent="." unique_id=2101221212]
+z_index = 1
+sprite_frames = ExtResource("3_frames")
+centered = false
+offset = Vector2(-40, -64)
+
+[node name="BurnBar" type="ColorRect" parent="." unique_id=15098886]
+visible = false
+z_index = 3
+material = SubResource("ShaderMaterial_burn")
+custom_minimum_size = Vector2(44, 6)
+offset_left = -22.0
+offset_top = -34.0
+offset_right = 22.0
+offset_bottom = -28.0
+size_flags_horizontal = 4
+mouse_filter = 2
