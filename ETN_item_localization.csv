@@ -1,15 +1,15 @@
 ﻿,zh_CN,en,pt,vi_VN,ja,ko,ru
 ap_bullet_name,贯通弹,AP Bullet,Munição Perfurante,Đạn Xuyên Thấu,貫通弾,관통탄,Бронебойная пуля
-ap_bullet_description,拥有可怕贯通能力的硬芯子弹。（由于经费原因，使用材料为图钉）,"Hard-core bullet with terrifying penetration. (Due to budget constraints, the material used is thumbtacks.)","Projéteis de núcleo rígido com poder de perfuração assustador. (Por corte de gastos, o material usado foram tachinhas de mural).",Viên đạn lõi cứng có sức xuyên thấu đáng sợ. (Do kinh phí hạn hẹp nên vật liệu dùng là đinh ghim.),恐ろしい貫通力を持つ硬芯徹甲弾。（予算の都合上、画鋲が材料として使われている。）,무서운 관통력을 가진 경심 철갑탄입니다. (예산 문제로 인해 압정이 재료로 사용되었습니다.),Пуля с твёрдым сердечником и жутким пробитием. (Из-за ограниченного бюджета материалом служат канцелярские кнопки.)
+ap_bullet_description,拥有可怕贯通能力的硬芯子弹。（由于经费原因，使用材料为图钉）,"Hard-core bullet with terrifying penetration. (Due to budget constraints, the material used is thumbtacks.)","Projéteis de núcleo rígido com poder de perfuração assustador. (Por corte de gastos, o material usado foram tachinhas de mural).",Đạn lõi cứng mang sức xuyên thấu đáng sợ. (Cơ mà vì thiếu kinh phí nên… làm bằng đinh ghim.),恐ろしい貫通力を持つ硬芯徹甲弾。（予算の都合上、画鋲が材料として使われている。）,무서운 관통력을 가진 경심 철갑탄입니다. (예산 문제로 인해 압정이 재료로 사용되었습니다.),Пуля с твёрдым сердечником и жутким пробитием. (Из-за ограниченного бюджета материалом служат канцелярские кнопки.)
 ap_bullet_forward,+1穿透值,+1 Penetration,+1 Perfuração,+1 Xuyên thấu,+1 貫通値,+1 관통력,+1 к пробиванию
 ap_bullet_negative,-8%子弹伤害,-8% Bullet DMG,-8% Dano de Projétil,-8% ST đạn,-8% 弾丸ダメージ,-8% 총알 피해,-8% к урону от пуль
 little_kei_name,小小凯伊,Little Kei,Pequena Kei,Kei Nhỏ Bé,小さなケイ,꼬마 케이,Маленькая Кей
-little_kei_description,一只小小的凯伊，能够环绕在周围替持有者承受子弹伤害。,A little Kei that can surround its holder and take Bullet DMG for them.,Uma Kei pequenininha que orbita ao redor do portador e bloqueia tiros inimigos no lugar dele.,Một Kei nhỏ bé bay quanh chủ nhân để chắn sát thương đạn thay.,持ち主の周りを回り、代わりに弾丸のダメージを受けてくれる小さなケイ。,주위를 맴돌며 주인을 대신해 총알 피해를 입어주는 작은 케이입니다.,"Маленькая Кей, которая может окружать владельца и принимать на себя урон от пуль."
+little_kei_description,一只小小的凯伊，能够环绕在周围替持有者承受子弹伤害。,A little Kei that can surround its holder and take Bullet DMG for them.,Uma Kei pequenininha que orbita ao redor do portador e bloqueia tiros inimigos no lugar dele.,Một bé Kei tí hon luôn bay lượn xung quanh để đỡ đạn giùm chủ nhân.,持ち主の周りを回り、代わりに弾丸のダメージを受けてくれる小さなケイ。,주위를 맴돌며 주인을 대신해 총알 피해를 입어주는 작은 케이입니다.,"Маленькая Кей, которая может окружать владельца и принимать на себя урон от пуль."
 little_kei_forward,+10%阻挡范围,+10% Block Range,+10% Raio de Bloqueio,+10% Phạm vi chặn,+10% ブロック範囲,+10% 방어 범위,+10% к радиусу блокирования
 little_kei_negative,,,,,,,
 banana_magazine_name,加长弹匣,Extended Magazine,Pente de Banana,Băng Đạn Dài,拡張マガジン,확장 탄창,Удлинённый магазин
-banana_magazine_description,能够装填更多的弹药，涂装具有一定迷惑性，请勿食用。,Able to hold more ammunition. The paint is somewhat deceptive. Do not eat.,Comporta muito mais munição. A pintura amarela é meio enganosa... favor não tentar comer!,"Chứa được nhiều đạn hơn. Lớp sơn bên ngoài hơi dễ gây hiểu lầm, xin đừng ăn.",より多くの弾薬を装填できる。塗装が少し紛らわしいが、食べないように。,더 많은 탄약을 장전할 수 있습니다. 도색이 약간 오해를 불러일으킬 수 있으니 먹지 마세요.,Вмещает больше боеприпасов. Расцветка немного обманчива. Не есть.
-banana_magazine_forward,+8弹匣容量,+8 Max Ammo,+8 Capacidade do Pente,+8 Băng đạn,最大弾数+8,최대 장탄수 +8,+8 к макс. патронам
+banana_magazine_description,能够装填更多的弹药，涂装具有一定迷惑性，请勿食用。,Able to hold more ammunition. The paint is somewhat deceptive. Do not eat.,Comporta muito mais munição. A pintura amarela é meio enganosa... favor não tentar comer!,"Nhét được nhiều đạn hơn hẳn. Cơ mà lớp sơn hơi dễ gây hiểu lầm, tuyệt đối đừng ăn đấy nhé!",より多くの弾薬を装填できる。塗装が少し紛らわしいが、食べないように。,더 많은 탄약을 장전할 수 있습니다. 도색이 약간 오해를 불러일으킬 수 있으니 먹지 마세요.,Вмещает больше боеприпасов. Расцветка немного обманчива. Не есть.
+banana_magazine_forward,+8弹匣容量,+8 Max Ammo,+8 Capacidade do Pente,+8 Số đạn tối đa,最大弾数+8,최대 장탄수 +8,+8 к макс. патронам
 banana_magazine_negative,,,,,,,
 exps_3_0_name,全息瞄准镜,EXPS 3.0,Mira Holográfica EXPS 3.0,Ống Ngắm Holographic EXPS 3.0,ホロサイト,홀로그래픽 조준경,EXPS 3.0
 exps_3_0_description,安装后时髦感翻倍，小幅度提高暴击率，降低后坐力。,"After equipping, coolness is doubled. Slightly increases Crit Rate and reduces recoil.",O seu estilo dobra depois de equipar. Concede um leve aumento na Chance Crítica e reduz o recuo.,Gắn vào là độ ngầu tăng gấp đôi. Tăng nhẹ tỷ lệ chí mạng và giảm độ giật.,装着するとカッコよさが倍増する。会心率がわずかに上昇し、反動が減少する。,장착하면 멋짐이 두 배가 됩니다. 치명타 확률이 약간 증가하고 반동이 감소합니다.,После экипировки крутость удваивается. Слегка повышает шанс крита и снижает отдачу.
@@ -27,11 +27,11 @@ suppressor_description,减少后坐力，增加伤害，但是会减少击退能
 suppressor_forward,+15%子弹伤害,+15% Bullet DMG,+15% Dano de Projétil,+15% ST đạn,+15% 弾丸ダメージ,+15% 총알 피해,+15% к урону от пуль
 suppressor_negative,-10%击退力,-10% Knockback,-10% Repulsão,-10% Lực đẩy lùi,-10% ノックバック,-10% 넉백,-10% к отбрасыванию
 circle_glasses_name,圈圈眼镜,Circle Glasses,Óculos Espirais,Kính Tròn,ぐるぐるメガネ,뺑뺑이 안경,Круглые очки
-circle_glasses_description,为什么要在镜片上面画圆圈，难道不会挡住视野吗。,Why draw circles on the lenses? Wouldn't that block the view?,Por que desenharam espirais nas lentes? Isso não atrapalha a visão de quem usa?,Tại sao lại vẽ vòng tròn lên tròng kính? Không sợ chắn tầm nhìn à?,なぜレンズに円を描くのか？視界が遮られないのだろうか？,왜 렌즈에 동그라미를 그리는 걸까요? 시야를 가리지 않을까요?,Зачем рисовать круги на линзах? Разве это не мешает обзору?
+circle_glasses_description,为什么要在镜片上面画圆圈，难道不会挡住视野吗。,Why draw circles on the lenses? Wouldn't that block the view?,Por que desenharam espirais nas lentes? Isso não atrapalha a visão de quem usa?,Tại sao lại vẽ vòng tròn lên tròng kính thế? Không sợ chắn tầm nhìn à?,なぜレンズに円を描くのか？視界が遮られないのだろうか？,왜 렌즈에 동그라미를 그리는 걸까요? 시야를 가리지 않을까요?,Зачем рисовать круги на линзах? Разве это не мешает обзору?
 circle_glasses_forward,+20%全局伤害,+20% Global DMG,+20% Dano Global,+20% ST toàn cục,+20% 全体ダメージ,+20% 전체 피해,+20% к общему урону
 circle_glasses_negative,-15%暴击率,-15% Crit Rate,-15% Chance Crítica,-15% Tỷ lệ chí mạng,-15% 会心率,-15% 치명타 확률,-15% к шансу крита
 s_bullet_name,神秘S字母,S Bullet,Letra S Misteriosa,Chữ S Bí Ẩn,Sの弾丸,S 탄환,Пуля S
-s_bullet_description,使弹道一分为三的神秘字母，感觉非常眼熟。,The mysterious letter that splits the bullet trajectory into three looks very familiar.,Uma letra misteriosa que divide seus disparos em três. Parece muito familiar aos clássicos do fliperama...,"Chữ cái bí ẩn tách đường đạn làm ba, trông rất quen mắt.",弾道を3つに分ける謎のアルファベット。どこかで見覚えがあるような…。,탄도를 세 갈래로 나누는 수수께끼의 알파벳. 어딘가 익숙한 기분이 듭니다.,"Таинственная буква, которая делит траекторию пули на три, выглядит очень знакомо."
+s_bullet_description,使弹道一分为三的神秘字母，感觉非常眼熟。,The mysterious letter that splits the bullet trajectory into three looks very familiar.,Uma letra misteriosa que divide seus disparos em três. Parece muito familiar aos clássicos do fliperama...,Chữ cái bí ẩn tách đường đạn làm ba — nhìn quen kinh khủng luôn!,弾道を3つに分ける謎のアルファベット。どこかで見覚えがあるような…。,탄도를 세 갈래로 나누는 수수께끼의 알파벳. 어딘가 익숙한 기분이 듭니다.,"Таинственная буква, которая делит траекторию пули на три, выглядит очень знакомо."
 s_bullet_forward,"独特
 弹道+2","Unique
 +2 Projectiles","Único
@@ -89,7 +89,7 @@ Giảm hồi chiêu bắn","+20 本装備の基礎ダメージ
 Уменьшает перезарядку выстрела"
 shiroko_drone_negative,,,,,,,
 arale_hat_name,翅膀帽子,Winged Hat,Boné Alado,Mũ Cánh Chim,羽根付き帽子,날개 달린 모자,Крылатая шляпа
-arale_hat_description,能够像搞笑漫画的机器娃娃一样极速狂奔，但毕竟不是机器人，受伤风险也大幅提高了。,"Allows you to dash at high speed like a robot from a comedy manga. However, since you're not actually a robot, the risk of injury is greatly increased.","Permite correr a toda velocidade feito uma garotinha robô de mangá de comédia. Mas como você não é um robô de verdade, o risco de se machucar aumenta muito!","Giúp lao đi với tốc độ kinh hoàng như cô bé người máy trong truyện tranh hài; nhưng dù sao bạn cũng đâu phải người máy, nên rủi ro chấn thương cũng tăng mạnh.",ギャグ漫画のロボットのように高速でダッシュできる。ただし、実際にはロボットではないため、怪我のリスクが大幅に高まる。,코미디 만화의 로봇처럼 빠른 속도로 달릴 수 있습니다. 하지만 실제 로봇은 아니기 때문에 부상 위험이 크게 증가합니다.,"Позволяет нестись на высокой скорости, как робот из комедийной манги. Однако, поскольку вы не робот, риск травмы сильно возрастает."
+arale_hat_description,能够像搞笑漫画的机器娃娃一样极速狂奔，但毕竟不是机器人，受伤风险也大幅提高了。,"Allows you to dash at high speed like a robot from a comedy manga. However, since you're not actually a robot, the risk of injury is greatly increased.","Permite correr a toda velocidade feito uma garotinha robô de mangá de comédia. Mas como você não é um robô de verdade, o risco de se machucar aumenta muito!","Giúp chạy nhanh như gió chẳng kém cô bé người máy trong truyện hài. Tiếc là bạn không phải người máy, nên nguy cơ chấn thương cũng tăng vọt!",ギャグ漫画のロボットのように高速でダッシュできる。ただし、実際にはロボットではないため、怪我のリスクが大幅に高まる。,코미디 만화의 로봇처럼 빠른 속도로 달릴 수 있습니다. 하지만 실제 로봇은 아니기 때문에 부상 위험이 크게 증가합니다.,"Позволяет нестись на высокой скорости, как робот из комедийной манги. Однако, поскольку вы не робот, риск травмы сильно возрастает."
 arale_hat_forward,"独特
 +50%移动速度","Unique
 +50% Speed","Único
@@ -125,7 +125,7 @@ murky_hand_scythe_forward,"+18本装备基础伤害
 +10% к размеру снаряжения"
 murky_hand_scythe_negative,,,,,,,
 ammunition_box_name,50发弹链,50-Round Belt,Fita de 50 Tiros,Dây Đạn 50 Viên,50連弾帯,50발 탄띠,50-патронная лента
-ammunition_box_description,大幅增加子弹容量，同时大幅提升后勤小精灵的人工费。,"Greatly increases bullet capacity, while also greatly increasing the labor cost of logistics fairies.","Aumenta drasticamente a capacidade do pente, mas eleva bastante os custos da mão de obra das fadinhas da intendência!","Tăng mạnh sức chứa băng đạn, đồng thời tăng vọt chi phí thuê các tiên hậu cần.",装弾数を大幅に増加させますが、補給妖精の人件費も大幅に増加します。,"장탄수를 크게 증가시키지만, 보급 요정의 인건비도 크게 증가합니다.","Значительно увеличивает запас патронов, но также сильно повышает затраты на феечек-трудяг."
+ammunition_box_description,大幅增加子弹容量，同时大幅提升后勤小精灵的人工费。,"Greatly increases bullet capacity, while also greatly increasing the labor cost of logistics fairies.","Aumenta drasticamente a capacidade do pente, mas eleva bastante os custos da mão de obra das fadinhas da intendência!",Tăng mạnh sức chứa đạn — đồng thời khiến tiền công của hội tiên hậu cần cũng đội lên chóng mặt!,装弾数を大幅に増加させますが、補給妖精の人件費も大幅に増加します。,"장탄수를 크게 증가시키지만, 보급 요정의 인건비도 크게 증가합니다.","Значительно увеличивает запас патронов, но также сильно повышает затраты на феечек-трудяг."
 ammunition_box_forward,"独特
 +50弹匣容量","Unique
 +50 Max Ammo","Único
@@ -140,7 +140,7 @@ yokai_max_description,千年学院饮料畅销榜常年榜首，增加移速和�
 yokai_max_forward,+20%射速,+20% Fire Rate,+20% Cadência de Tiro,+20% Tốc độ bắn,+20% 連射速度,+20% 연사 속도,+20% к скорострельности
 yokai_max_negative,,,,,,,
 shrapnel_bullet_name,半价子弹,50% Off Bullets,Munição em Promoção,Đạn Giảm Giá,半額の弾丸,반값 탄환,Пули со скидкой 50%
-shrapnel_bullet_description,便利店促销装子弹，命中时有概率分裂为四个。,"Convenience store promotional pack bullets. On hit, they have a chance to split into four.",Balas promocionais da loja de conveniência. Têm chance de se dividir em quatro estilhaços ao acertar o alvo.,Đạn gói khuyến mãi ở cửa hàng tiện lợi; khi trúng đích có xác suất tách làm bốn.,コンビニのプロモーションパックの弾丸。命中時に一定確率で4つに分裂します。,편의점 프로모션 팩 탄환. 명중 시 일정 확률로 4개로 분열합니다.,Пули из промопакета круглосуточного магазина. При попадании с шансом разделяются на четыре.
+shrapnel_bullet_description,便利店促销装子弹，命中时有概率分裂为四个。,"Convenience store promotional pack bullets. On hit, they have a chance to split into four.",Balas promocionais da loja de conveniência. Têm chance de se dividir em quatro estilhaços ao acertar o alvo.,Đạn gói khuyến mãi mua ở cửa hàng tiện lợi! Khi trúng đích có xác suất tách làm bốn.,コンビニのプロモーションパックの弾丸。命中時に一定確率で4つに分裂します。,편의점 프로모션 팩 탄환. 명중 시 일정 확률로 4개로 분열합니다.,Пули из промопакета круглосуточного магазина. При попадании с шансом разделяются на четыре.
 shrapnel_bullet_forward,提升触发概率,Increases trigger chance.,Aumenta a chance de ativação,Tăng xác suất kích hoạt,発動確率を増加させます。,발동 확률을 증가시킵니다.,Повышает шанс срабатывания
 shrapnel_bullet_negative,,,,,,,
 lucky_bullet_name,幸运子弹,Lucky Bullets,Bala da Sorte,Đạn May Mắn,ラッキーバレット,행운의 총알,Счастливые пули
@@ -196,7 +196,7 @@ black_ninpero_description,黑色忍佩洛玩偶，子弹命中叠加1层2%易伤
 black_ninpero_forward,+25最大叠加层数,+25 Max Stack Count,+25 Limite máximo de acúmulos,+25 Tầng cộng dồn tối đa,最大スタック数+25,최대 중첩 수 +25,+25 к макс. стакам
 black_ninpero_negative,,,,,,,
 flammable_explosives_name,易燃炸药,Flammable Explosive,Explosivo Inflamável,Thuốc Nổ Dễ Cháy,引火性爆薬,인화성 폭약,Воспламеняющаяся взрывчатка
-flammable_explosives_description,由青色衬衫紫色裤子的匠人打造而成，爆炸伤害会对目标施加1层燃烧。,Crafted by an artisan in a cyan shirt and purple pants. Explosion DMG applies 1 stack of burn to the target.,Fabricado por um artesão de camisa ciano e calça azul escuro. Danos de explosão aplicam 1 camada de queimadura no alvo.,Chế tác bởi nghệ nhân mặc áo xanh lam quần tím. Sát thương nổ áp dụng 1 tầng thiêu đốt lên mục tiêu.,水色のシャツと紫のズボンを履いた職人によって作られた。爆発ダメージが対象に火傷を1スタック付与する。,청록색 셔츠와 보라색 바지를 입은 장인이 만들었습니다. 폭발 피해가 대상에게 화상을 1중첩 부여합니다.,Изготовлено мастером в бирюзовой рубашке и фиолетовых штанах. Взрывной урон накладывает на цель 1 стак Горения.
+flammable_explosives_description,由青色衬衫紫色裤子的匠人打造而成，爆炸伤害会对目标施加1层燃烧。,Crafted by an artisan in a cyan shirt and purple pants. Explosion DMG applies 1 stack of burn to the target.,Fabricado por um artesão de camisa ciano e calça azul escuro. Danos de explosão aplicam 1 camada de queimadura no alvo.,Thành phẩm của một bác thợ mặc áo xanh lam quần tím. Sát thương nổ sẽ gắn 1 tầng thiêu đốt lên mục tiêu.,水色のシャツと紫のズボンを履いた職人によって作られた。爆発ダメージが対象に火傷を1スタック付与する。,청록색 셔츠와 보라색 바지를 입은 장인이 만들었습니다. 폭발 피해가 대상에게 화상을 1중첩 부여합니다.,Изготовлено мастером в бирюзовой рубашке и фиолетовых штанах. Взрывной урон накладывает на цель 1 стак Горения.
 flammable_explosives_forward,+1施加的燃烧层数,+1 Burn Stack Applied,+1 Acúmulo de queimadura aplicado,+1 Tầng thiêu đốt áp dụng,+1 付与される火傷スタック,+1 부여되는 화상 중첩,+1 стак Горения при наложении
 flammable_explosives_negative,,,,,,,
 thermal_scope_name,热成像瞄准镜,Thermal Scope,Mira Térmica,Ống Ngắm Nhiệt,サーマルスコープ,열화상 스코프,Тепловизионный прицел
@@ -233,7 +233,7 @@ concentrated_ammo_forward,"独特
 +20% к скорости перезарядки"
 concentrated_ammo_negative,弹匣上限限制为1,Max Ammo capped at 1,Capacidade do pente limitada a 1,Giới hạn băng đạn cố định là 1,最大弾数が1に制限される,최대 장탄수가 1로 제한됨,Макс. патронов ограничен 1
 wooden_hammer_name,大木锤,Wooden Hammer,Grande Martelo de Madeira,Búa Gỗ,ピコピコハンマー,뿅망치,Деревянный молот
-wooden_hammer_description,懵逼不伤脑，力度刚刚好。,Stuns without hurting the brain. Just the right amount of force.,Atordoa sem dar traumatismo: pancada na medida certa!,"Gây choáng mà chẳng hại não, lực đập vừa khít.",脳を傷つけずに気絶させる、ちょうどいい力加減。,뇌를 다치게 하지 않고 기절시킵니다. 딱 알맞은 힘입니다.,"Оглушает, не повреждая мозг. Идеально выверенная сила удара."
+wooden_hammer_description,懵逼不伤脑，力度刚刚好。,Stuns without hurting the brain. Just the right amount of force.,Atordoa sem dar traumatismo: pancada na medida certa!,"Choáng váng chút thôi chứ không hại não đâu, lực gõ vừa chuẩn luôn!",脳を傷つけずに気絶させる、ちょうどいい力加減。,뇌를 다치게 하지 않고 기절시킵니다. 딱 알맞은 힘입니다.,"Оглушает, не повреждая мозг. Идеально выверенная сила удара."
 wooden_hammer_forward,"最大持有3个
 +50%全局伤害","Max Stack: 3
 +50% Global DMG","Acúmulo Máximo: 3
@@ -291,7 +291,7 @@ variable_zoom_scope_name,变焦瞄准镜,Variable Zoom Scope,Mira com Zoom Ajust
 variable_zoom_scope_description,可以切换倍率的瞄准镜，造成击杀的子弹+1穿透值。,A scope with switchable magnification. Bullets that achieve a kill gain +1 penetration.,Permite alternar ampliações. Projéteis que abaterem um alvo ganham +1 de Perfuração.,Ống ngắm có thể đổi độ phóng đại; viên đạn kết liễu kẻ địch nhận +1 xuyên thấu.,倍率を切り替えられるスコープ。敵を倒した弾丸の貫通値が+1されます。,배율을 전환할 수 있는 스코프. 적을 처치한 탄환의 관통력이 +1 됩니다.,"Прицел с переключаемым увеличением. Пули, добившие врага, получают +1 к пробиванию."
 variable_zoom_scope_forward,+1点增加的穿透值,+1 Penetration Gained,+1 Perfuração por abate,+1 Xuyên thấu nhận thêm,+1 貫通値増加,+1 관통력 증가,+1 к получаемому пробиванию
 variable_zoom_scope_negative,,,,,,,
-pratt_helmet_name,钢加农,Guncannon Helmet,Capacete Guncannon,Mũ Pratt,ガンキャノン,건캐논,Шлем Ганкэннона
+pratt_helmet_name,钢加农,Guncannon Helmet,Capacete Guncannon,Mũ Guncannon,ガンキャノン,건캐논,Шлем Ганкэннона
 pratt_helmet_description,附带枪口的奇怪头盔，每射出7颗子弹可额外往准星位置射击2颗子弹。,A strange helmet with a built-in muzzle. Every 7 bullets fired triggers an additional shot of 2 bullets aimed at the reticle.,"Um capacete esquisito com canhões acoplados. A cada 7 tiros disparados, atira mais 2 projéteis extras na direção da mira!",Chiếc mũ bảo hiểm kỳ lạ gắn kèm nòng súng; cứ mỗi 7 viên đạn bắn ra sẽ bắn thêm 2 viên về phía tâm ngắm.,銃口が付いた奇妙なヘルメット。7発撃つごとに追加で照準方向に2発発射します。,총구가 달린 기묘한 헬멧. 7발을 쏠 때마다 조준 방향으로 2발을 추가 발사합니다.,Странный шлем со встроенным дулом. Каждые 7 выпущенных пуль вызывают дополнительный выстрел 2 пулями в направлении прицела.
 pratt_helmet_forward,+1额外射击数,+1 Additional Shot,+1 Disparo adicional,+1 Số phát bắn thêm,+1 追加発射数,+1 추가 발사 수,+1 дополнительный выстрел
 pratt_helmet_negative,,,,,,,
@@ -300,7 +300,7 @@ ancient_battery_description,子弹造成击杀+10%子弹伤害，最大叠加5�
 ancient_battery_forward,+5最大叠加层数,+5 Max Stack Count,+5 Limite máximo de acúmulos,+5 Tầng cộng dồn tối đa,最大スタック数+5,최대 중첩 수 +5,+5 к макс. стакам
 ancient_battery_negative,,,,,,,
 robotic_vacuum_cleaner_name,扫地机器人,Sweeping Robot,Robô Aspirador,Robot Hút Bụi,お掃除ロボット,청소 로봇,Робот-пылесос
-robotic_vacuum_cleaner_description,千年学院量产型扫地机器人，能够在场上自动寻找金币。,A mass-produced sweeping robot from Millennium. Automatically searches for coins on the field.,Robô aspirador fabricado em massa pela Millennium. Passeia pelo campo recolhendo moedas caídas automaticamente!,"Robot hút bụi sản xuất hàng loạt của Học viện Millennium, tự động tìm kiếm Xu trên sân.",ミレニアム製の量産型お掃除ロボット。フィールド上のコインを自動で回収します。,밀레니엄제 양산형 청소 로봇. 필드 위의 코인을 자동으로 회수합니다.,Серийный робот-пылесос из Миллениума. Автоматически ищет монеты на поле.
+robotic_vacuum_cleaner_description,千年学院量产型扫地机器人，能够在场上自动寻找金币。,A mass-produced sweeping robot from Millennium. Automatically searches for coins on the field.,Robô aspirador fabricado em massa pela Millennium. Passeia pelo campo recolhendo moedas caídas automaticamente!,"Robot hút bụi sản xuất hàng loạt của Millennium, lon ton tự đi gom Xu khắp sân!",ミレニアム製の量産型お掃除ロボット。フィールド上のコインを自動で回収します。,밀레니엄제 양산형 청소 로봇. 필드 위의 코인을 자동으로 회수합니다.,Серийный робот-пылесос из Миллениума. Автоматически ищет монеты на поле.
 robotic_vacuum_cleaner_forward,"最大持有5个
 提升机器人移动速度","Max Stack: 5
 Increases robot movement speed.","Acúmulo Máximo: 5
@@ -381,7 +381,7 @@ dumbbell_set_forward,"+23%击退力
 +12% к урону от пуль"
 dumbbell_set_negative,,,,,,,
 chocolate_coin_name,巧克力硬币,Chocolate Coin,Moeda de Chocolate,Socola Xu,チョコレートコイン,초콜릿 코인,Шоколадная монета
-chocolate_coin_description,好吃的硬币形状巧克力，不能当作货币使用，提升拾取范围。,Delicious coin-shaped chocolate. Cannot be used as currency. Increases pickup range.,Um delicioso chocolate em formato de moeda (não vale nada como dinheiro de verdade). Aumenta o alcance de coleta.,Socola hình Xu thơm ngon nhưng không thể dùng làm tiền tệ; tăng phạm vi nhặt.,美味しい硬貨の形をしたチョコレート。通貨としては使えない。獲得範囲を増加させる。,맛있는 동전 모양의 초콜릿입니다. 화폐로 사용할 수 없습니다. 획득 범위가 증가합니다.,Вкусный шоколад в форме монеты. Нельзя использовать как валюту. Увеличивает радиус сбора.
+chocolate_coin_description,好吃的硬币形状巧克力，不能当作货币使用，提升拾取范围。,Delicious coin-shaped chocolate. Cannot be used as currency. Increases pickup range.,Um delicioso chocolate em formato de moeda (não vale nada como dinheiro de verdade). Aumenta o alcance de coleta.,Socola hình đồng Xu thơm ngon — tất nhiên là không tiêu được đâu! Giúp tăng phạm vi nhặt.,美味しい硬貨の形をしたチョコレート。通貨としては使えない。獲得範囲を増加させる。,맛있는 동전 모양의 초콜릿입니다. 화폐로 사용할 수 없습니다. 획득 범위가 증가합니다.,Вкусный шоколад в форме монеты. Нельзя использовать как валюту. Увеличивает радиус сбора.
 chocolate_coin_forward,"+25%拾取范围
 每拾取30个硬币额外+1硬币","+25% Pickup Range
 Gain +1 Coin for every 30 Coins picked up.","+25% Alcance de Coleta
@@ -392,10 +392,10 @@ Mỗi khi nhặt 30 Xu, nhận thêm +1 Xu","+25% 獲得範囲
 За каждые 30 подобранных монет даёт +1 монету."
 chocolate_coin_negative,,,,,,,
 grs_grilled_corn_name,烤玉米,Grilled Corn,Espiga de Milho Grelhada,Ngô Nướng,美食研究会の焼きトウモロコシ,미식연구회의 군옥수수,Жареная кукуруза
-grs_grilled_corn_description,美食研究会烤的烤玉米，但是无法确定是什么味道，造成燃烧伤害时有概率恢复1点生命值。,"Grilled corn prepared by the Gourmet Research Society, though its flavor is uncertain. Dealing burn damage has a chance to restore 1 health.",Milho assado pelo Clube de Pesquisa Gastronômica... ninguém sabe ao certo que gosto isso tem. Dano de queimadura tem chance de curar 1 de Vida.,"Ngô nướng do Hội Nghiên cứu Mỹ thực chế biến, không rõ hương vị ra sao; gây sát thương thiêu đốt có xác suất hồi 1 HP.",美食研究会が焼いたとうもろこしだが、どんな味がするかは定かではない。火傷ダメージを与えると確率でHPを1回復する。,"미식연구회에서 구운 옥수수지만, 무슨 맛일지는 확실치 않습니다. 화상 피해를 입히면 일정 확률로 체력을 1 회복합니다.","Жареная кукуруза от Клуба гурманов, хотя вкус у неё под вопросом. Нанесение урона Горением с шансом восстанавливает 1 ХП."
+grs_grilled_corn_description,美食研究会烤的烤玉米，但是无法确定是什么味道，造成燃烧伤害时有概率恢复1点生命值。,"Grilled corn prepared by the Gourmet Research Society, though its flavor is uncertain. Dealing burn damage has a chance to restore 1 health.",Milho assado pelo Clube de Pesquisa Gastronômica... ninguém sabe ao certo que gosto isso tem. Dano de queimadura tem chance de curar 1 de Vida.,Ngô nướng do Hội Nghiên cứu Mỹ thực chế biến — chẳng ai dám chắc nó có vị gì nữa! Gây sát thương thiêu đốt có xác suất hồi 1 HP.,美食研究会が焼いたとうもろこしだが、どんな味がするかは定かではない。火傷ダメージを与えると確率でHPを1回復する。,"미식연구회에서 구운 옥수수지만, 무슨 맛일지는 확실치 않습니다. 화상 피해를 입히면 일정 확률로 체력을 1 회복합니다.","Жареная кукуруза от Клуба гурманов, хотя вкус у неё под вопросом. Нанесение урона Горением с шансом восстанавливает 1 ХП."
 grs_grilled_corn_forward,提升触发概率,Increases trigger chance.,Aumenta a chance de ativação,Tăng xác suất kích hoạt,発動確率が上昇する。,발동 확률이 증가합니다.,Повышает шанс срабатывания
 grs_grilled_corn_negative,,,,,,,
-splashy_helmet_name,潮水头盔,Splashy Helmet,Capacete Praiano,Mũ Bảo Hiểm Splashy,びしょびしょヘルメット,첨벙첨벙 헬멧,Шлем «Всплеск»
+splashy_helmet_name,潮水头盔,Splashy Helmet,Capacete Praiano,Mũ Bảo Hiểm Sóng Trào,びしょびしょヘルメット,첨벙첨벙 헬멧,Шлем «Всплеск»
 splashy_helmet_description,被没收的「潮水头盔团」头盔，上面有些许划痕，能够减少受到的伤害。,"A confiscated helmet from the ""Splashy Helmet Gang"", with a few scratches on it. Reduces incoming damage.","Capacete confiscado da Gangue do Capacete Praiana. Tem uns arranhões, mas reduz o dano sofrido.","Chiếc mũ bị tịch thu từ ""Băng Mũ Bảo Hiểm Sóng Trào"", có vài vết trầy xước, giúp giảm sát thương nhận vào.",「びしょびしょヘルメット団」から没収したヘルメット。少し傷がありますが、被ダメージを軽減します。,「첨벙첨벙 헬멧단」에게서 압수한 헬멧. 약간의 흠집이 있지만 받는 피해를 경감해줍니다.,Конфискованный шлем банды «Всплеск» с несколькими царапинами. Снижает получаемый урон.
 splashy_helmet_forward,+2护甲值,+2 Armor,+2 Armadura,+2 Giáp,+2 防御力,+2 방어력,+2 брони
 splashy_helmet_negative,-5%子弹伤害,-5% Bullet DMG,-5% Dano de Projétil,-5% ST đạn,-5% 弾丸ダメージ,-5% 총알 피해,-5% к урону от пуль
@@ -437,7 +437,7 @@ Tăng xác suất kích hoạt","最大スタック：5
 Повышает шанс срабатывания"
 multipurpose_rope_negative,,,,,,,
 tnt_name,TNT,TNT,Dinamite TNT,TNT,TNT,TNT,TNT
-tnt_description,威力极大的方块炸药，注意使用安全。,Extremely powerful block explosive. Use with caution.,Bloco de dinamite com poder destrutivo descomunal. Tome cuidado ao manusear!,"Thuốc nổ khối có uy lực cực lớn, hãy chú ý an toàn khi sử dụng.",非常に強力なブロック状の爆薬。取り扱いには注意してください。,매우 강력한 블록형 폭약. 취급에 주의하십시오.,Чрезвычайно мощная взрывчатка в виде блока. Используйте с осторожностью.
+tnt_description,威力极大的方块炸药，注意使用安全。,Extremely powerful block explosive. Use with caution.,Bloco de dinamite com poder destrutivo descomunal. Tome cuidado ao manusear!,Khối thuốc nổ uy lực khủng khiếp — nhớ cẩn thận đừng tự cho mình bay màu nhé!,非常に強力なブロック状の爆薬。取り扱いには注意してください。,매우 강력한 블록형 폭약. 취급에 주의하십시오.,Чрезвычайно мощная взрывчатка в виде блока. Используйте с осторожностью.
 tnt_forward,"独特
 +55%爆炸伤害
 +35%爆炸范围","Unique
@@ -514,7 +514,7 @@ Mỗi phát bắn cộng dồn +3% ST đạn","固有
 Каждый выстрел накапливает +3% к урону от пуль"
 computational_unit_negative,换弹后清空,Resets on reload,Zera ao recarregar,Xóa sạch sau khi nạp đạn,リロード時にリセット,재장전 시 초기화,Сбрасывается при перезарядке
 student_council_hard_hat_name,学生会安全帽,Student Council Hard Hat,Capacete do Conselho Estudantil,Mũ Bảo Hiểm Hội Học Sinh,連邦生徒会の安全帽,총학생회의 안전모,Каска студсовета
-student_council_hard_hat_description,印有联邦学生会标志的安全帽。,A hard hat printed with the logo of the General Student Council.,Capacete de proteção estampado com o brasão do Conselho Estudantil Geral.,Mũ bảo hiểm in huy hiệu Hội học sinh Liên bang.,連邦生徒会のロゴが印字された安全帽。,연방 학생회 로고가 새겨진 안전모.,Каска с логотипом Генерального студсовета.
+student_council_hard_hat_description,印有联邦学生会标志的安全帽。,A hard hat printed with the logo of the General Student Council.,Capacete de proteção estampado com o brasão do Conselho Estudantil Geral.,Mũ bảo hiểm in huy hiệu Hội Học Sinh Liên Bang.,連邦生徒会のロゴが印字された安全帽。,연방 학생회 로고가 새겨진 안전모.,Каска с логотипом Генерального студсовета.
 student_council_hard_hat_forward,"独特
 受到相当于50%最大生命值的伤害时，赋予3秒无敌。","Unique
 On 50% Max HP damage: 3s invincibility","Único
@@ -536,7 +536,7 @@ Sau khi nhận sát thương, trong 3 giây hồi HP bằng 10% sát thương g�
 В течение 3 сек. после получения урона восстанавливает 10% от нанесённого урона (не больше полученного урона)."
 ginseng_doll_negative,,,,,,,
 energy_supplement_name,特制营养剂,Energy Supplement,Tônico da Longevidade,Thực Phẩm Bổ Sung Đặc Chế,錬丹術研究会の特製栄養剤,연단방 특제 활력 보충제,Энергодобавка
-energy_supplement_description,炼丹术研究会为了节日的成功，特地炮制的营养剂。,An energy supplement specially made by the Eastern Alchemy Society.,Suplemento nutricional preparado pelo Clube de Alquimia de Shanhaijing para garantir o sucesso do festival.,Dung dịch bổ dưỡng do Hội Nghiên cứu Luyện đan đặc chế cho ngày lễ hội thành công.,お祭りの成功のために、錬丹術研究会が特製した栄養剤。,축제의 성공을 위해 연단술 연구회에서 특별히 조제한 영양제입니다.,"Энергетическая добавка, специально приготовленная Восточным обществом алхимии."
+energy_supplement_description,炼丹术研究会为了节日的成功，特地炮制的营养剂。,An energy supplement specially made by the Eastern Alchemy Society.,Suplemento nutricional preparado pelo Clube de Alquimia de Shanhaijing para garantir o sucesso do festival.,Thức uống bổ dưỡng do Hội Nghiên cứu Luyện Đan đặc chế để cầu chúc lễ hội thành công rực rỡ!,お祭りの成功のために、錬丹術研究会が特製した栄養剤。,축제의 성공을 위해 연단술 연구회에서 특별히 조제한 영양제입니다.,"Энергетическая добавка, специально приготовленная Восточным обществом алхимии."
 energy_supplement_forward,"独特
 满生命值时受到致命伤害保留1点生命值","Unique
 At full health: survive lethal damage with 1 HP","Único
@@ -628,7 +628,7 @@ summer_ninjutsu_codex_scroll_description,写有各种忍法（瞎编的）的卷
 summer_ninjutsu_codex_scroll_forward,+28幸运值,+28 Luck,+28 Sorte,+28 May mắn,+28 幸運,+28 행운,+28 к удаче
 summer_ninjutsu_codex_scroll_negative,-5%子弹伤害,-5% Bullet DMG,-5% Dano de Projétil,-5% ST đạn,-5% 弾丸ダメージ,-5% 총알 피해,-5% к урону от пуль
 buried_treasure_map_name,藏宝图,Buried Treasure Map,Mapa do Tesouro,Bản Đồ Kho Báu,埋蔵金の地図,매장금의 지도,Карта зарытых сокровищ
-buried_treasure_map_description,去找吧！这世上的一切就在那里！,There's treasure out there somewhere!,Querem meu tesouro? Procurem! Deixei tudo naquele lugar!,Đi tìm đi! Tất cả của cải thế gian đều ở nơi đó!,どこかに宝物が眠っているはずだ！,이 세상 어딘가에 보물이 숨겨져 있습니다!,Где-то там есть сокровище!
+buried_treasure_map_description,去找吧！这世上的一切就在那里！,There's treasure out there somewhere!,Querem meu tesouro? Procurem! Deixei tudo naquele lugar!,Hãy đi tìm đi! Ta để tất cả kho báu trên thế gian ở nơi đó rồi!,どこかに宝物が眠っているはずだ！,이 세상 어딘가에 보물이 숨겨져 있습니다!,Где-то там есть сокровище!
 buried_treasure_map_forward,"独特
 暴击率可受幸运值加成","Unique
 Crit Rate benefits from Luck","Único
@@ -684,7 +684,7 @@ unusual_screw_description,多少有些变形的螺丝，使用在千年废墟的
 unusual_screw_forward,+20%召唤物伤害,+20% Summon DMG,+20% Dano de Invocação,+20% ST triệu hồi,+20% 召喚物ダメージ,+20% 소환물 피해,+20% к урону прислужников
 unusual_screw_negative,,,,,,,
 effective_cure_name,万能特效药,Universal Remedy,Remédio Panaceia,Thuốc Đặc Trị Vạn Năng,万能特効薬,만능 특효약,Универсальное средство
-effective_cure_description,据说对什么疾病都有效的万灵药，但是，严禁过度依赖和过量摄取！,"Medicine that's effective anytime, anywhere. Please refrain from abusing it.",Dizem curar absolutamente qualquer doença existente... mas é estritamente proibido abusar da dose!,Vạn linh dược tương truyền chữa được bách bệnh; tuy nhiên nghiêm cấm lạm dụng và dùng quá liều!,どんな病気にも効くと言われる万能薬。ただし、過度な依存や過剰摂取は厳禁！,언제 어디서나 효과가 좋은 약입니다. 오남용은 삼가 주십시오.,"Лекарство, эффективное в любое время и в любом месте. Просьба не злоупотреблять им."
+effective_cure_description,据说对什么疾病都有效的万灵药，但是，严禁过度依赖和过量摄取！,"Medicine that's effective anytime, anywhere. Please refrain from abusing it.",Dizem curar absolutamente qualquer doença existente... mas é estritamente proibido abusar da dose!,"Thần dược tương truyền chữa bách bệnh — nhưng nhớ nhé, tuyệt đối đừng ỷ lại hay uống quá liều đấy!",どんな病気にも効くと言われる万能薬。ただし、過度な依存や過剰摂取は厳禁！,언제 어디서나 효과가 좋은 약입니다. 오남용은 삼가 주십시오.,"Лекарство, эффективное в любое время и в любом месте. Просьба не злоупотреблять им."
 effective_cure_forward,"独特
 回合结束时将10%的临时生命值转化为最大生命值","Unique
 End of round: convert 10% Temp HP to Max HP","Único
@@ -695,7 +695,7 @@ Cuối vòng chuyển 10% HP tạm thời thành HP tối đa","固有
 В конце раунда 10% врем. ХП превращается в макс. ХП"
 effective_cure_negative,,,,,,,
 boom_classic_edition_name,BOOM：经典版,BOOM: Classic Edition,BOOM: Edição Clássica,BOOM: Phiên Bản Kinh Điển,BOOM：クラシックコレクション,<BOOM> 클래식 버전,BOOM: Классическое издание
-boom_classic_edition_description,能够安装在任何机器上的杰作游戏。,A game cartridge that Maki brought for everyone to play.,A lendária obra-prima dos videogames capaz de rodar em qualquer tela e aparelho existente!,Tựa game kiệt tác có thể cài đặt trên mọi thiết bị.,マキがみんなで遊ぶために持ってきたゲームカートリッジ。,마키가 다 같이 즐기기 위해 가져온 게임 카트리지입니다.,"Игровой картридж, который Маки принесла всем поиграть."
+boom_classic_edition_description,能够安装在任何机器上的杰作游戏。,A game cartridge that Maki brought for everyone to play.,A lendária obra-prima dos videogames capaz de rodar em qualquer tela e aparelho existente!,Siêu phẩm game có thể cài chạy trên bất kỳ cỗ máy nào!,マキがみんなで遊ぶために持ってきたゲームカートリッジ。,마키가 다 같이 즐기기 위해 가져온 게임 카트리지입니다.,"Игровой картридж, который Маки принесла всем поиграть."
 boom_classic_edition_forward,"独特
 近战击杀获得最大生命值10%的临时生命值","Unique
 Melee kills: +10% Max HP as Temp HP","Único
@@ -706,11 +706,11 @@ Kết liễu cận chiến nhận HP tạm thời bằng 10% HP tối đa","固�
 Убийства в ближнем бою: +10% от макс. ХП в виде врем. ХП"
 boom_classic_edition_negative,,,,,,,
 mustache_shampoo_name,胡子洗发剂,Mustache Shampoo,Shampoo de Bigode,Dầu Gội Râu,おひげシャンプー,수염 샴푸,Шампунь для усов
-mustache_shampoo_description,红冬联邦学园特制洗发剂，名字里有「胡子」，但似乎并不适合用来洗胡子。,President Cherino's favorite Red Winter Academy special shampoo.,"Shampoo especial da Federação Red Winter. Tem ""bigode"" no nome, mas não parece muito adequado para lavar bigodes de verdade...","Dầu gội đặc chế của Học viện Red Winter; dù tên có chữ ""Râu"" nhưng hình như không hợp để gội râu.",チェリノ会長お気に入りのレッドウィンター連邦学園特製シャンプー。,체리노 회장이 가장 좋아하는 붉은겨울 연방학원 특제 샴푸입니다.,"Фирменный шампунь Академии Красной Зимы, любимый президентом Черино."
+mustache_shampoo_description,红冬联邦学园特制洗发剂，名字里有「胡子」，但似乎并不适合用来洗胡子。,President Cherino's favorite Red Winter Academy special shampoo.,"Shampoo especial da Federação Red Winter. Tem ""bigode"" no nome, mas não parece muito adequado para lavar bigodes de verdade...","Dầu gội đặc chế của Học viện Red Winter. Tên có chữ ""Râu"" đấy, cơ mà hình như chẳng hợp dùng để gội râu tí nào.",チェリノ会長お気に入りのレッドウィンター連邦学園特製シャンプー。,체리노 회장이 가장 좋아하는 붉은겨울 연방학원 특제 샴푸입니다.,"Фирменный шампунь Академии Красной Зимы, любимый президентом Черино."
 mustache_shampoo_forward,+32%异常持续时间,+32% Anomaly Duration,+32% Duração das Anomalias,+32% Thời gian duy trì dị thường,+32% 状態異常継続時間,+32% 상태이상 지속 시간,+32% к длительности аномалий
 mustache_shampoo_negative,,,,,,,
 hot_spring_towel_name,温泉毛巾,Hot Spring Towel,Toalha de Águas Termais,Khăn Tắm Suối Nước Nóng,温泉タオル,온천 타월,Полотенце из горячих источников
-hot_spring_towel_description,227号温泉乡提供的毛巾，材质并不是很好，用于擦拭身体时请注意不要用力过度。,Basic towels provided by Hot Springs Resort No. 227. They're made from rough materials and may cause damage to the skin.,"Toalha oferecida pelo Resort Termal nº 227. O tecido é meio áspero, então evite esfregar o corpo com muita força!","Khăn tắm do khu suối nước nóng số 227 cung cấp; chất liệu không tốt lắm, xin đừng chà quá mạnh.",227号温泉郷で提供されるタオル。素材があまり良くないため、体を拭くときは強くこすりすぎないように。,227호 온천장에서 제공하는 수건입니다. 거친 소재로 만들어져 피부에 손상을 줄 수 있습니다.,Обычные полотенца из курорта горячих источников №227. Они сделаны из грубого материала и могут повредить кожу.
+hot_spring_towel_description,227号温泉乡提供的毛巾，材质并不是很好，用于擦拭身体时请注意不要用力过度。,Basic towels provided by Hot Springs Resort No. 227. They're made from rough materials and may cause damage to the skin.,"Toalha oferecida pelo Resort Termal nº 227. O tecido é meio áspero, então evite esfregar o corpo com muita força!","Khăn tắm phát ở Suối nước nóng số 227 — vải hơi ráp, lau người nhớ nhẹ tay thôi kẻo rát đấy!",227号温泉郷で提供されるタオル。素材があまり良くないため、体を拭くときは強くこすりすぎないように。,227호 온천장에서 제공하는 수건입니다. 거친 소재로 만들어져 피부에 손상을 줄 수 있습니다.,Обычные полотенца из курорта горячих источников №227. Они сделаны из грубого материала и могут повредить кожу.
 hot_spring_towel_forward,"最大持有2个
 +50%异常伤害","Max Stack: 2
 +50% Anomaly DMG","Acúmulo Máximo: 2
@@ -725,7 +725,7 @@ multivitamin_gummies_description,含有多种维生素的营养软糖。拥有�
 multivitamin_gummies_forward,+15%临时生命值上限,+15% Max Temp HP,+15% Limite de Vida Temporária,+15% Giới hạn HP tạm thời,+15% 一時HP上限,+15% 최대 임시 체력,+15% к макс. врем. ХП
 multivitamin_gummies_negative,,,,,,,
 mustache_crepe_name,胡子可丽饼,Mustache Crepe,Crepe com Bigodinho,Bánh Crepe Râu,おひげクレープ,수염 크레이프,Усатый креп
-mustache_crepe_description,在红冬各处有售的香甜可口可丽饼。,A sweet and soft crepe sold throughout Red Winter Academy.,"Crepe doce e crocante decorado com um simpático bigode, vendido por toda Red Winter.",Bánh Crepe ngọt ngào thơm ngon bán khắp nơi tại Red Winter. Có hơi dính một chút.,レッドウィンター連邦学園のあちこちで売られている、甘くて美味しいクレープ。,붉은겨울 연방학원 곳곳에서 판매하는 달콤하고 부드러운 크레페입니다.,"Сладкий и мягкий креп, продающийся по всей Академии Красной Зимы."
+mustache_crepe_description,在红冬各处有售的香甜可口可丽饼。,A sweet and soft crepe sold throughout Red Winter Academy.,"Crepe doce e crocante decorado com um simpático bigode, vendido por toda Red Winter.","Bánh crepe ngọt lịm, mềm thơm bày bán khắp nơi tại Red Winter.",レッドウィンター連邦学園のあちこちで売られている、甘くて美味しいクレープ。,붉은겨울 연방학원 곳곳에서 판매하는 달콤하고 부드러운 크레페입니다.,"Сладкий и мягкий креп, продающийся по всей Академии Красной Зимы."
 mustache_crepe_forward,"独特
 损失生命值时获得等量临时生命值","Unique
 Gain Temp HP equal to HP lost","Único
@@ -735,7 +735,7 @@ Khi mất HP sẽ nhận được lượng HP tạm thời tương đương","�
 잃은 체력과 동일한 임시 체력 획득","Уникальный
 Получаете врем. ХП, равное потерянному ХП"
 mustache_crepe_negative,,,,,,,
-wavecat_pillow_name,波浪猫枕,Wavecat Pillow,Almofada Wavecat,Gối Mèo MomoFriends,ウェーブキャットの枕,웨이브캣 베개,Подушка Wavecat
+wavecat_pillow_name,波浪猫枕,Wavecat Pillow,Almofada Wavecat,Gối Mèo Sóng Biển,ウェーブキャットの枕,웨이브캣 베개,Подушка Wavecat
 wavecat_pillow_description,热门Momo好友联名商品，第7弹！,The seventh product of the smash hit Momo Friends collaboration line-up!,O cobiçado 7º produto oficial da linha de colaboração de pelúcias Momo Amigos!,"Sản phẩm hợp tác MomoFriends nổi tiếng, đợt thứ 7!",大ヒットした「モモフレンズ」コラボ商品の第7弾！,대히트한 「모모프렌즈」 콜라보 상품 제7탄!,Седьмой продукт из суперпопулярной коллаборации Momo Friends!
 wavecat_pillow_forward,"独特
 暴击后2秒内提升35%近战伤害（可叠加）","Unique
@@ -761,7 +761,7 @@ kikyou_doll_name,桔梗人偶,Kikyou Doll,Boneco de Madeira da Kikyou,Búp Bê K
 kikyou_doll_description,"桔梗做的自己的木雕人偶。
 以人偶为中心发射一个范围脉冲，对波及的敌人施加40%子弹伤害的毒异常。","A wooden doll that Kikyou made to resemble herself.
 Radial pulse from doll: applies poison anomaly for 40% Bullet DMG in range.","Um boneco de madeira entalhado pela própria Kikyou à sua imagem.
-Emite pulsos radiais que aplicam veneno aos inimigos próximos equivalente a 40% do Dano de Projétil.","Búp bê gỗ do Kikyou tự khắc theo hình mình. Lấy búp bê làm tâm tỏa ra xung mạch, áp dụng dị thường độc bằng 40% sát thương đạn lên kẻ địch trúng phải.","キキョウが自分の姿を模して作った木彫りの人形。
+Emite pulsos radiais que aplicam veneno aos inimigos próximos equivalente a 40% do Dano de Projétil.","Búp bê gỗ do Kikyou tự khắc theo hình mình. Lấy búp bê làm tâm tỏa ra xung sóng, áp dụng dị thường độc bằng 40% sát thương đạn lên kẻ địch trúng phải.","キキョウが自分の姿を模して作った木彫りの人形。
 人形を中心にパルスを放ち、範囲内の敵に弾丸ダメージの40%の毒異常を付与する。","키쿄가 자신의 모습을 본떠 만든 나무 인형입니다.
 인형을 중심으로 파동을 발산하여 범위 내 적에게 총알 피해의 40%만큼 독 상태이상을 부여합니다.","Деревянная кукла, которую Кикё сделала по своему подобию.
 Радиальный импульс от куклы: накладывает на врагов в радиусе ядовитую аномалию с уроном 40% от урона пуль."
@@ -807,7 +807,7 @@ crystal_haniwa_negative,"-90%子弹飞行速度
 Bullet Speed capped at 150
 -50% Fire Rate","-90% Velocidade dos Tiros
 Velocidade dos tiros limitada a 150
--50% Cadência de Tiro","-90% Tốc độ đạn
+-50% Cadência de Tiro","-90% Tốc độ bay đạn
 Tốc độ đạn không thể vượt quá 150
 -50% Tốc độ bắn","-90% 弾丸速度
 弾丸速度は150を超えない
@@ -871,7 +871,7 @@ Cận chiến gây thêm sát thương theo HP hiện tại của kẻ địch (
 Атаки ближнего боя наносят бонусный урон в зависимости от текущего ХП цели (до 400%)"
 solvent_extraction_set_negative,,,,,,,
 peroro_wheel_name,佩洛洛健腹滚轮,Peroro Wheel,Rolo Abdominal do Peroro,Con Lăn Tập Bụng Peroro,ペロロの腹筋ローラー,페로로 휠 슬라이드,Ролик для пресса Пероро
-peroro_wheel_description,今年锻炼类商品排行榜荣获第一位的，佩洛洛样式的健腹滚轮！？,This Peroro-shaped exercise wheel is this year's most popular fitness accessory!,Eleito o produto fitness número 1 do ano: a incrível roda de exercícios temática do Peroro?!,Con lăn tập bụng hình Peroro đứng đầu bảng xếp hạng dụng cụ thể hình năm nay!?,今年の運動器具ランキング1位に輝いた、ペロロ様デザインの腹筋ローラー！？,"올해의 운동기구 랭킹 1위에 빛나는, 페로로 모양의 복근 롤러!?",Этот тренажёр в форме Пероро стал самым популярным фитнес-аксессуаром этого года!
+peroro_wheel_description,今年锻炼类商品排行榜荣获第一位的，佩洛洛样式的健腹滚轮！？,This Peroro-shaped exercise wheel is this year's most popular fitness accessory!,Eleito o produto fitness número 1 do ano: a incrível roda de exercícios temática do Peroro?!,Quán quân bảng xếp hạng dụng cụ tập luyện năm nay… lại là con lăn tập bụng hình Peroro sao!?,今年の運動器具ランキング1位に輝いた、ペロロ様デザインの腹筋ローラー！？,"올해의 운동기구 랭킹 1위에 빛나는, 페로로 모양의 복근 롤러!?",Этот тренажёр в форме Пероро стал самым популярным фитнес-аксессуаром этого года!
 peroro_wheel_forward,"独特
 近战攻击对满血的敌人造成双倍伤害","Unique
 Melee attacks deal double damage to enemies at full HP","Único
@@ -882,7 +882,7 @@ Cận chiến gây gấp đôi sát thương lên kẻ địch đầy HP","固�
 Атаки ближнего боя наносят двойной урон врагам с полным ХП"
 peroro_wheel_negative,,,,,,,
 roller_skates_name,空中轮鞋,Roller Skates,Air Trecks (Patins Aéreos),Giày Trượt Patin,ローラースケート,롤러스케이트,Роликовые коньки
-roller_skates_description,内含庞大动力的高科技直排轮，因为是仿制品，所以没办法飞行。,"High-tech inline skates packed with immense power. As a replica, they are unable to fly.","Patins in-line de alta tecnologia equipados com motores potentes. Por serem réplicas baratas, não conseguem voar de verdade!",Giày trượt công nghệ cao ẩn chứa động lực lớn; vì là hàng nhái nên không thể bay.,強大な動力を秘めたハイテクインラインスケート。レプリカなので空は飛べません。,강력한 동력을 품은 하이테크 인라인스케이트. 복제품이라 하늘을 날 수는 없습니다.,"Высокотехнологичные роликовые коньки, наполненные огромной мощью. Поскольку это реплика, они не способны летать."
+roller_skates_description,内含庞大动力的高科技直排轮，因为是仿制品，所以没办法飞行。,"High-tech inline skates packed with immense power. As a replica, they are unable to fly.","Patins in-line de alta tecnologia equipados com motores potentes. Por serem réplicas baratas, não conseguem voar de verdade!",Giày trượt công nghệ cao chứa nguồn động lực khủng — mỗi tội là hàng nhái nên chẳng bay được đâu.,強大な動力を秘めたハイテクインラインスケート。レプリカなので空は飛べません。,강력한 동력을 품은 하이테크 인라인스케이트. 복제품이라 하늘을 날 수는 없습니다.,"Высокотехнологичные роликовые коньки, наполненные огромной мощью. Поскольку это реплика, они не способны летать."
 roller_skates_forward,"独特
 +100%移动速度","Unique
 +100% Speed","Único
@@ -936,7 +936,7 @@ Xóa sạch khi kết thúc vòng","固有
 Сбрасывается в конце раунда"
 mx_ration_c_type_negative,受到伤害损失50%获得的护甲值,Taking damage removes 50% of gained Armor,Sofrer dano reduz em 50% a Armadura acumulada,Khi nhận sát thương mất 50% số Giáp đã nhận,ダメージを受けると獲得した防御力の50%を失う,피해를 입으면 획득한 방어력의 50%를 잃음,Получение урона снимает 50% полученной Брони
 peroro_kagami_mochi_name,佩洛洛镜饼,Peroro Kagami Mochi,Kagami Mochi do Peroro,Bánh Kagami Mochi Peroro,ペロロ餅,페로로 거울떡,Пероро-кагами-моти
-peroro_kagami_mochi_description,黑龟组贩卖的镜饼形装饰品，就是个装饰品，不能吃。,"Kagami mochi made in collaboration with the super popular mascot, Peroro, by the money-hungry Kurokame Gang.","Enfeite de Ano Novo em formato de kagami mochi vendido pela Gangue Kurokame. É puramente decorativo, favor não comer!","Vật trang trí hình bánh Kagami Mochi do băng Kurokame bán; chỉ là đồ trang trí thôi, không ăn được.",超人気マスコットのペロロ様と、守銭奴の黒亀組がコラボして作った鏡餅。,초인기 마스코트 페로로 님과 수전노인 검은거북파가 콜라보하여 만든 거울떡입니다.,"Кагами-моти, созданное в сотрудничестве с суперпопулярным талисманом Пероро и жадной бандой Курокаме."
+peroro_kagami_mochi_description,黑龟组贩卖的镜饼形装饰品，就是个装饰品，不能吃。,"Kagami mochi made in collaboration with the super popular mascot, Peroro, by the money-hungry Kurokame Gang.","Enfeite de Ano Novo em formato de kagami mochi vendido pela Gangue Kurokame. É puramente decorativo, favor não comer!","Đồ trang trí hình bánh Kagami Mochi do băng Kurokame bày bán — chỉ để ngắm thôi, đừng có ăn đấy!",超人気マスコットのペロロ様と、守銭奴の黒亀組がコラボして作った鏡餅。,초인기 마스코트 페로로 님과 수전노인 검은거북파가 콜라보하여 만든 거울떡입니다.,"Кагами-моти, созданное в сотрудничестве с суперпопулярным талисманом Пероро и жадной бандой Курокаме."
 peroro_kagami_mochi_forward,"独特
 爆炸范围内的敌人越多，该次爆炸伤害越高","Unique
 Explosion deals more damage for each enemy within its radius","Único
@@ -1057,7 +1057,7 @@ yukari_doll_forward,"最大持有5个
 재사용 대기시간 -1초","Макс. стаков: 5
 -1 сек. перезарядки"
 yukari_doll_negative,,,,,,,
-samuela_the_beyond_name,莎缪艾菈,"Samuela ""The Beyond""",Perfume Samuela the Beyond,Samuela the Beyond,サミュエラ「ザ・ビヨンド」,사무엘라 <더 비욘드>,"Samuela ""The Beyond"""
+samuela_the_beyond_name,莎缪艾菈,"Samuela ""The Beyond""",Perfume Samuela the Beyond,"Samuela ""The Beyond""",サミュエラ「ザ・ビヨンド」,사무엘라 <더 비욘드>,"Samuela ""The Beyond"""
 samuela_the_beyond_description,高级化妆品厂商「莎缪艾菈」发售的最高级香水。,"The finest perfume released by the high-end cosmetics brand Samuela ""The Beyond"".",A fragrância mais nobre e sofisticada lançada pela luxuosa grife de cosméticos Samuela the Beyond.,"Dòng nước hoa cao cấp nhất của thương hiệu mỹ phẩm sang trọng ""Samuela the Beyond"".",高級化粧品メーカー「サミュエラ」が発売した最高級香水。,고급 화장품 브랜드 '사뮤엘라'에서 출시한 최고급 향수입니다.,"Элитный парфюм от люксового косметического бренда Samuela ""The Beyond""."
 samuela_the_beyond_forward,"最大持有3个
 +60%召唤物伤害","Max Stack: 3
@@ -1069,7 +1069,7 @@ samuela_the_beyond_forward,"最大持有3个
 +60% к урону прислужников"
 samuela_the_beyond_negative,-20%子弹伤害,-20% Bullet DMG,-20% Dano de Projétil,-20% ST đạn,-20% 弾丸ダメージ,-20% 총알 피해,-20% к урону от пуль
 rapid_loader_name,快速装弹机,Rapid Loader,Carregador Rápido com Fita,Bộ Nạp Đạn Nhanh,クイックローダー,고속 장전기,Спидлоадер
-rapid_loader_description,能够快速进行换弹的装置，由于预算限制，实质就是用胶带绑住连个弹匣。,"A device that enables quick reloading. Due to budget constraints, it is essentially two magazines taped together.","Dispositivo para acelerar a recarga. Por falta de verba, na prática são apenas dois pentes grudados com fita isolante!",Thiết bị giúp nạp đạn nhanh chóng; do ngân sách hạn hẹp nên thực chất chỉ là hai băng đạn buộc lại bằng băng keo.,素早くリロードできる装置。予算不足のため、実態はマガジン2本をテープで巻いただけ。,빠르게 재장전할 수 있는 장치. 예산 부족으로 실상은 탄창 두 개를 테이프로 묶어 둔 것입니다.,"Устройство для быстрой перезарядки. Из-за нехватки бюджета это просто два магазина, смотанные скотчем."
+rapid_loader_description,能够快速进行换弹的装置，由于预算限制，实质就是用胶带绑住连个弹匣。,"A device that enables quick reloading. Due to budget constraints, it is essentially two magazines taped together.","Dispositivo para acelerar a recarga. Por falta de verba, na prática são apenas dois pentes grudados com fita isolante!",Thiết bị giúp nạp đạn siêu tốc — mà do thiếu kinh phí nên thực chất chỉ là hai băng đạn dán dính lại bằng băng keo thôi!,素早くリロードできる装置。予算不足のため、実態はマガジン2本をテープで巻いただけ。,빠르게 재장전할 수 있는 장치. 예산 부족으로 실상은 탄창 두 개를 테이프로 묶어 둔 것입니다.,"Устройство для быстрой перезарядки. Из-за нехватки бюджета это просто два магазина, смотанные скотчем."
 rapid_loader_forward,"独特
 射击时有概率进行一次快速换弹","Unique
 Chance to perform a quick reload when firing","Único
@@ -1182,7 +1182,7 @@ lace_pillow_forward,"最大持有3个
 +100% 추가 피해","Макс. стаков: 3
 +100% к доп. урону"
 lace_pillow_negative,,,,,,,
-lucky_egg_name,复古彩蛋,Antique Egg Handicraft,Ovo da Sorte Vintage,Trứng May Mắn Cổ Điển,レトロな卵の工芸品,고풍스러운 달걀 공예품,Антикварное расписное яйцо
+lucky_egg_name,复古彩蛋,Antique Egg Handicraft,Ovo da Sorte Vintage,Trứng Hoa Văn Cổ Điển,レトロな卵の工芸品,고풍스러운 달걀 공예품,Антикварное расписное яйцо
 lucky_egg_description,在卵形的主体上镶有美丽宝石并精心装饰了几何图案的工艺品，每次暴击暴击回复5%支援EX充能。,An oval ornament inlaid with beautiful gems and carefully decorated with geometric patterns. Each critical hit restores 5% support EX charge.,Um ornamento oval incrustado com belas gemas e decorado com padrões geométricos. Cada acerto crítico restaura 5% de carga da EX de apoio.,Món đồ thủ công hình trứng nạm đá quý và trang trí họa tiết hình học tinh xảo; mỗi lần chí mạng hồi 5% năng lượng EX hỗ trợ.,卵型の本体に美しい宝石と幾何学模様を丁寧に施した工芸品。会心が発生するたびに支援EXチャージを5%回復する。,달걀형 본체에 아름다운 보석과 기하학 무늬를 정교하게 장식한 공예품. 치명타가 발생할 때마다 지원 EX 충전을 5% 회복합니다.,Изящный сувенир с драгоценными камнями и геометрическим узором. Каждое критическое попадание восстанавливает 5% заряда EX поддержки.
 lucky_egg_forward,"最大持有 3 个
 +5%回复充能","Max Stack: 3
@@ -1194,7 +1194,7 @@ lucky_egg_forward,"最大持有 3 个
 +5% к восстановлению заряда"
 lucky_egg_negative,,,,,,,
 air_box_charger_name,A～Book Rare,Airbook Rare,A～Book Rare,A～Book Rare,エイ～ブックレア,에이~북 레어,Airbook Rare
-air_box_charger_description,排入了「基沃托斯的学生最想要的电子产品Top3」的著名笔记本电脑，每秒回复5%支援EX充能。,"A famous laptop ranked in the ""Top 3 electronics Kivotos students want most"". Restores 5% support EX charge per second.","Um laptop famoso, listado entre os ""3 eletrônicos mais desejados pelos estudantes de Kivotos"". Recupera 5% de carga da EX de apoio por segundo.","Chiếc laptop nổi tiếng lọt ""Top 3 thiết bị điện tử học sinh Kivotos mong muốn nhất""; mỗi giây hồi 5% năng lượng EX hỗ trợ.",「キヴォトスの生徒が最も欲しい電子機器Top3」に選ばれた有名ノートPC。毎秒支援EXチャージを5%回復する。,'키보토스 학생들이 가장 갖고 싶은 전자제품 Top3'에 오른 유명 노트북. 초당 지원 EX 충전을 5% 회복합니다.,Знаменитый ноутбук из топ-3 самых желанных гаджетов учениц Кивотоса. Восстанавливает 5% заряда EX поддержки в секунду.
+air_box_charger_description,排入了「基沃托斯的学生最想要的电子产品Top3」的著名笔记本电脑，每秒回复5%支援EX充能。,"A famous laptop ranked in the ""Top 3 electronics Kivotos students want most"". Restores 5% support EX charge per second.","Um laptop famoso, listado entre os ""3 eletrônicos mais desejados pelos estudantes de Kivotos"". Recupera 5% de carga da EX de apoio por segundo.","Chiếc laptop đình đám lọt ""Top 3 món đồ công nghệ học sinh Kivotos ao ước nhất""! Mỗi giây hồi 5% năng lượng EX hỗ trợ.",「キヴォトスの生徒が最も欲しい電子機器Top3」に選ばれた有名ノートPC。毎秒支援EXチャージを5%回復する。,'키보토스 학생들이 가장 갖고 싶은 전자제품 Top3'에 오른 유명 노트북. 초당 지원 EX 충전을 5% 회복합니다.,Знаменитый ноутбук из топ-3 самых желанных гаджетов учениц Кивотоса. Восстанавливает 5% заряда EX поддержки в секунду.
 air_box_charger_forward,"最大持有 3 个
 +5%每秒回复","Max Stack: 3
 +5% per second","Máximo: 3
@@ -1238,7 +1238,7 @@ return_handkerchief_forward,"最大持有 3 个
 +10% к возврату заряда"
 return_handkerchief_negative,,,,,,,
 recharge_cookie_name,能量饼干,Recharge Cookie,Biscoito de Energia,Bánh Quy Năng Lượng,エナジークッキー,충전용 쿠키,Энергопеченька
-recharge_cookie_description,用来恢复消耗的体力的饼干，大家都有份，每个召唤物+15%召唤伤害。,A cookie for restoring spent stamina. Everyone gets a share and each summon gains +15% Summon DMG.,Um biscoito para recuperar a resistência gasta. Há para todo mundo e cada invocação ganha +15% de dano de invocação.,"Bánh quy hồi phục thể lực, ai cũng có phần; mỗi vật triệu hồi cộng +15% sát thương triệu hồi.",消耗した体力を回復するためのクッキー。みんなの分もあり、召喚物1体につき召喚ダメージ+15%。,"소모한 체력을 회복하는 쿠키. 모두의 몫이 있으며, 소환물 1체당 소환 피해 +15%.","Печенье для восстановления сил, хватит каждому. Каждый прислужник даёт +15% к урону прислужников."
+recharge_cookie_description,用来恢复消耗的体力的饼干，大家都有份，每个召唤物+15%召唤伤害。,A cookie for restoring spent stamina. Everyone gets a share and each summon gains +15% Summon DMG.,Um biscoito para recuperar a resistência gasta. Há para todo mundo e cada invocação ganha +15% de dano de invocação.,"Bánh quy hồi phục thể lực, ai cũng có phần! Mỗi vật triệu hồi cộng +15% sát thương triệu hồi.",消耗した体力を回復するためのクッキー。みんなの分もあり、召喚物1体につき召喚ダメージ+15%。,"소모한 체력을 회복하는 쿠키. 모두의 몫이 있으며, 소환물 1체당 소환 피해 +15%.","Печенье для восстановления сил, хватит каждому. Каждый прислужник даёт +15% к урону прислужников."
 recharge_cookie_forward,"最大持有 5 个
 +5%每个召唤物伤害","Max Stack: 5
 +5% Summon DMG per summon","Máximo: 5
